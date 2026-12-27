@@ -1,10 +1,10 @@
-extend: Message
-
+!Message methodsFor: 'accessing'!
 selector
-    ^selector
+    ^selector!
 
 arguments
-    ^arguments
+    ^arguments! !
 
+!Message methodsFor: 'evaluating'!
 sendTo: anObject
-    ^anObject perform: selector withArguments: arguments
+    ^anObject perform: selector withArguments: arguments! !

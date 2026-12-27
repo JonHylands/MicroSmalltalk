@@ -1,27 +1,30 @@
-class: Leg
-superclass: Object
-variables: name angle
+"A pretend robot leg. It only remembers its angle and says what it does."!
 
-"A pretend robot leg. It only remembers its angle and says what it does."
+Object subclass: #Leg
+    instanceVariableNames: 'name angle'!
 
-class >> named: aString
-    ^self new setName: aString; yourself
+!Leg class methodsFor: 'instance creation'!
+named: aString
+    ^self new setName: aString; yourself! !
 
+!Leg methodsFor: 'initialization'!
 setName: aString
     name := aString.
-    angle := 0
+    angle := 0! !
 
+!Leg methodsFor: 'accessing'!
 angle
-    ^angle
+    ^angle! !
 
+!Leg methodsFor: 'moving'!
 moveTo: degrees
     "Refuse angles that would break the leg."
     (degrees between: -45 and: 45) ifFalse: [self error: 'angle out of range'].
     angle := degrees.
-    Transcript show: name; show: ' leg at '; print: angle; cr
+    Transcript show: name; show: ' leg at '; print: angle; cr!
 
 lift
-    self moveTo: 30
+    self moveTo: 30!
 
 lower
-    self moveTo: 0
+    self moveTo: 0! !

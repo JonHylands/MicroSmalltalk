@@ -1,7 +1,6 @@
-extend: Metaclass
-
+!Metaclass methodsFor: 'accessing'!
 soleInstance
-    ^thisClass
+    ^thisClass!
 
 name
-    ^thisClass name asString , ' class'
+    ^thisClass name asString , ' class'! !

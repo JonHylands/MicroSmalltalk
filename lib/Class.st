@@ -1,4 +1,3 @@
-extend: Class
-
+!Class methodsFor: 'accessing'!
 name
-    ^name
+    ^name! !

@@ -1,19 +1,19 @@
-extend: UndefinedObject
-
+!UndefinedObject methodsFor: 'testing'!
 isNil
-    ^true
+    ^true!
 
 notNil
-    ^false
+    ^false! !
 
+!UndefinedObject methodsFor: 'controlling'!
 ifNil: aBlock
-    ^aBlock value
+    ^aBlock value!
 
 ifNotNil: aBlock
-    ^nil
+    ^nil!
 
 ifNil: nilBlock ifNotNil: aBlock
-    ^nilBlock value
+    ^nilBlock value!
 
 ifNotNil: aBlock ifNil: nilBlock
-    ^nilBlock value
+    ^nilBlock value! !

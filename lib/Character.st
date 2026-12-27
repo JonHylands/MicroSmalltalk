@@ -1,19 +1,19 @@
-extend: Character
-
+!Character methodsFor: 'converting'!
 asCharacter
-    ^self
+    ^self!
 
 asInteger
-    ^self value
+    ^self value! !
 
+!Character methodsFor: 'comparing'!
 < other
-    ^self value < other value
+    ^self value < other value!
 
 > other
-    ^self value > other value
+    ^self value > other value!
 
 <= other
-    ^self value <= other value
+    ^self value <= other value!
 
 >= other
-    ^self value >= other value
+    ^self value >= other value! !

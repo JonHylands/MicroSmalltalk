@@ -22,57 +22,224 @@ static void *check_alloc(void *p)
     return p;
 }
 
-/* ---- Reading class files ------------------------------------------------ */
+/* ---- Reading class files ------------------------------------------------
+ *
+ * Smalltalk-80 chunk format: pieces of text that end with !, where a ! that
+ * belongs to the text is doubled. The files are not executed, only read. The
+ * chunks that have a meaning are
+ *
+ *     Object subclass: #Leg instanceVariableNames: 'angle'!
+ *     Smalltalk at: #Legs put: nil!
+ *     !Leg methodsFor: 'moving'!
+ *     lift ...!
+ *     lower ...! !
+ */
 
-static const char *line_end(const char *p) { return p + strcspn(p, "\n"); }
-static bool blank_line(const char *p) { p += strspn(p, " \t\r"); return *p == '\n' || !*p; }
+typedef struct {
+    char *text;        /* without outer space, ! no longer doubled; free it */
+    size_t start, end; /* where that was in the file */
+    int line;
+    bool quoted;       /* the chunk is empty, right in front of another: !X methodsFor: */
+} Chunk;
 
-/* The header is "key: value" lines up to the first blank line. */
-static bool parse_header(Builder *b, ClassFile *f)
+static bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+/* Reads from *p on; false at the end of the file. */
+static bool read_chunk(Builder *b, const SourceFile *f, const char **p, int *line, Chunk *c, bool *ok)
 {
+    const char *s = *p;
+    *ok = true;
+    for (; space(*s); s++) *line += *s == '\n';
+    *c = (Chunk){.start = (size_t)(s - f->text), .line = *line};
+    if (!*s) { *p = s; return false; }
+    const char *q = s;
+    size_t n = 0;
+    for (; *q && (*q != '!' || q[1] == '!'); q++, n++) {
+        *line += *q == '\n';
+        q += *q == '!';
+    }
+    if (!*q) {
+        *ok = fail(b, "%s: line %d: there is no ! at the end of this", f->name, c->line);
+        return false;
+    }
+    c->text = check_alloc(malloc(n + 1));
+    char *to = c->text;
+    for (const char *from = s; from < q; from++) {
+        *to++ = *from;
+        from += *from == '!';
+    }
+    while (to > c->text && space(to[-1])) to--;
+    *to = 0;
+    const char *end = q;
+    while (end > s && space(end[-1])) end--;
+    c->end = (size_t)(end - f->text);
+    c->quoted = q == s;
+    *p = q + 1;
+    return true;
+}
+
+char *chunk_quote(const char *s, size_t n)
+{
+    char *out = check_alloc(malloc(2 * n + 1)), *to = out;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] == '!') *to++ = '!';
+        *to++ = s[i];
+    }
+    *to = 0;
+    return out;
+}
+
+/* Just enough of a tokenizer for definitions. */
+typedef enum { TOK_END, TOK_NAME, TOK_KEYWORD, TOK_SYMBOL, TOK_STRING, TOK_OTHER } TokKind;
+typedef struct { TokKind kind; char text[MAX_NAMES]; bool too_long; } Tok;
+static bool name_char(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+static Tok next_tok(const char **p)
+{
+    Tok t = {.kind = TOK_OTHER};
+    const char *s = *p;
+    size_t n = 0;
+    for (;;) {
+        while (space(*s)) s++;
+        if (*s != '"') break;
+        const char *end = strchr(s + 1, '"');
+        if (!end) return t;
+        s = end + 1;
+    }
+    if (!*s) {
+        t.kind = TOK_END;
+    } else if (*s == '\'') {
+        for (s++; *s && (*s != '\'' || s[1] == '\''); s++) {
+            s += *s == '\'';
+            if (n < sizeof t.text - 1) t.text[n++] = *s;
+            else t.too_long = true;
+        }
+        if (*s) { t.kind = TOK_STRING; s++; }
+    } else if (name_char(*s) || (*s == '#' && name_char(s[1]))) {
+        t.kind = *s == '#' ? TOK_SYMBOL : TOK_NAME;
+        for (s += *s == '#'; name_char(*s); s++) {
+            if (n < 63) t.text[n++] = *s;
+            else t.too_long = true;
+        }
+        if (*s == ':' && t.kind == TOK_NAME) { t.kind = TOK_KEYWORD; t.text[n++] = *s++; }
+    }
+    *p = s;
+    return t;
+}
+static bool is_word(const Tok *t, TokKind kind, const char *text) { return t->kind == kind && strcmp(t->text, text) == 0; }
+
+/* X or X class, then methodsFor: 'category' and perhaps more */
+static bool methods_header(const char *s, BuiltMethod *m)
+{
+    Tok t = next_tok(&s);
+    if (t.kind != TOK_NAME || t.too_long) return false;
+    snprintf(m->class_name, sizeof m->class_name, "%.63s", t.text);
+    t = next_tok(&s);
+    m->meta = is_word(&t, TOK_NAME, "class");
+    if (m->meta) t = next_tok(&s);
+    if (!is_word(&t, TOK_KEYWORD, "methodsFor:")) return false;
+    t = next_tok(&s);
+    snprintf(m->category, sizeof m->category, "%.63s", t.text);
+    return t.kind == TOK_STRING;
+}
+
+static bool class_definition(Builder *b, const SourceFile *f, const Chunk *c, const char *super, const char *s)
+{
+    ClassDef d = {.file = (size_t)(f - b->files)};
+    Tok t = next_tok(&s);
+    if (t.kind != TOK_SYMBOL) return fail(b, "%s: line %d: subclass: needs a #Name", f->name, c->line);
+    snprintf(d.super, sizeof d.super, "%.63s", super);
+    snprintf(d.cls, sizeof d.cls, "%.63s", t.text);
+    bool too_long = t.too_long;
+    while ((t = next_tok(&s)).kind == TOK_KEYWORD) {
+        Tok v = next_tok(&s);
+        if (v.kind != TOK_STRING) return fail(b, "%s: line %d: %s needs a 'string'", f->name, c->line, t.text);
+        if (!strcmp(t.text, "instanceVariableNames:")) {
+            strcpy(d.vars, v.text);
+            too_long |= v.too_long;
+        } else if (!strcmp(t.text, "classVariableNames:") || !strcmp(t.text, "poolDictionaries:")) {
+            if (v.text[strspn(v.text, " \t\r\n")]) return fail(b, "%s: line %d: %s is not supported", f->name, c->line, t.text);
+        } else if (strcmp(t.text, "category:") && strcmp(t.text, "package:")) {
+            return fail(b, "%s: line %d: %s is not part of a class definition", f->name, c->line, t.text);
+        }
+    }
+    if (t.kind != TOK_END) return fail(b, "%s: line %d: this class definition is not understood", f->name, c->line);
+    if (too_long) return fail(b, "%s: line %d: a name or list of names is too long", f->name, c->line);
+    b->classes = check_alloc(realloc(b->classes, (b->nclasses + 1) * sizeof d));
+    b->classes[b->nclasses++] = d;
+    return true;
+}
+
+/* Any chunk that is not about methods */
+static bool definition(Builder *b, const SourceFile *f, const Chunk *c)
+{
+    const char *s = c->text;
+    BuiltMethod m;
+    if (methods_header(s, &m))
+        return fail(b, "%s: line %d: methodsFor: needs a ! in front, and the methods before it have to end with ! !", f->name, c->line);
+    Tok first = next_tok(&s), second = next_tok(&s);
+    if (first.kind == TOK_END) return true; /* only a comment */
+    if (first.kind == TOK_NAME && is_word(&second, TOK_KEYWORD, "subclass:")) return class_definition(b, f, c, first.text, s);
+    if (first.kind == TOK_NAME && is_word(&second, TOK_KEYWORD, "comment:")) return true;
+    if (is_word(&first, TOK_NAME, "Smalltalk") && is_word(&second, TOK_KEYWORD, "at:")) {
+        Tok name = next_tok(&s), put = next_tok(&s), nil = next_tok(&s), end = next_tok(&s);
+        if (name.kind == TOK_SYMBOL && !name.too_long && is_word(&put, TOK_KEYWORD, "put:") && is_word(&nil, TOK_NAME, "nil") && end.kind == TOK_END) {
+            Global g = {.file = (size_t)(f - b->files)};
+            snprintf(g.name, sizeof g.name, "%.63s", name.text);
+            b->globals = check_alloc(realloc(b->globals, (b->nglobals + 1) * sizeof g));
+            b->globals[b->nglobals++] = g;
+            return true;
+        }
+        return fail(b, "%s: line %d: a global is declared with Smalltalk at: #Name put: nil. Give it a value in a class-side initialize", f->name, c->line);
+    }
+    return fail(b, "%s: line %d: class files are read, not executed. They hold class definitions, globals, methods and comments", f->name, c->line);
+}
+
+static bool parse_file(Builder *b, size_t index)
+{
+    const SourceFile *f = &b->files[index];
     const char *p = f->text;
     int line = 1;
-    for (; *p && !blank_line(p); line++) {
-        const char *end = line_end(p), *colon = memchr(p, ':', (size_t)(end - p));
-        if (!colon) return fail(b, "%s: line %d: expected \"key: value\" or a blank line", f->name, line);
-        size_t key = (size_t)(colon - p);
-        const char *v = colon + 1;
-        while (v < end && isspace((unsigned char)*v)) v++;
-        size_t n = (size_t)(end - v);
-        while (n && isspace((unsigned char)v[n - 1])) n--;
-        char *to = NULL;
-        size_t room = sizeof f->cls;
-        if (key == 5 && !memcmp(p, "class", 5)) to = f->cls;
-        else if (key == 6 && !memcmp(p, "extend", 6)) { to = f->cls; f->extend = true; }
-        else if (key == 10 && !memcmp(p, "superclass", 10)) to = f->super;
-        else if (key == 9 && !memcmp(p, "variables", 9)) { to = f->vars; room = sizeof f->vars; }
-        else if (key == 7 && !memcmp(p, "globals", 7)) { to = f->globals; room = sizeof f->globals; }
-        else return fail(b, "%s: line %d: unknown key \"%.*s\"", f->name, line, (int)key, p);
-        if (*to) return fail(b, "%s: line %d: a second \"%.*s\"", f->name, line, (int)key, p);
-        if (n >= room) return fail(b, "%s: line %d: too long", f->name, line);
-        memcpy(to, v, n);
-        to[n] = 0;
-        p = *end ? end + 1 : end;
+    Chunk c;
+    bool ok;
+    while (read_chunk(b, f, &p, &line, &c, &ok)) {
+        if (!c.quoted) {
+            ok = definition(b, f, &c);
+            free(c.text);
+            if (!ok) return false;
+            continue;
+        }
+        free(c.text);
+        BuiltMethod m = {.file = index};
+        if (!read_chunk(b, f, &p, &line, &c, &ok)) break;
+        bool header = methods_header(c.text, &m);
+        free(c.text);
+        if (!header) return fail(b, "%s: line %d: expected something like !Leg methodsFor: 'moving'!", f->name, c.line);
+        while (read_chunk(b, f, &p, &line, &c, &ok)) {
+            if (c.quoted) { free(c.text); break; }
+            m.source = c.text;
+            m.length = (uint32_t)strlen(c.text);
+            m.line = c.line;
+            m.start = c.start;
+            m.end = c.end;
+            b->methods = check_alloc(realloc(b->methods, (b->nmethods + 1) * sizeof m));
+            b->methods[b->nmethods++] = m;
+        }
+        if (!ok) return false;
     }
-    if (!f->cls[0]) return fail(b, "%s: the header needs \"class:\" or \"extend:\"", f->name);
-    if (f->extend && (f->super[0] || f->vars[0])) return fail(b, "%s: \"extend:\" cannot change the superclass or variables", f->name);
-    if (!f->extend && !f->super[0]) return fail(b, "%s: the header needs \"superclass:\"", f->name);
-    f->body = p;
-    f->body_line = line;
-    return true;
+    return ok;
 }
 
 bool build_add(Builder *b, const char *name, const char *text, size_t n)
 {
     if (memchr(text, 0, n)) return fail(b, "%s: not a text file", name);
     b->files = check_alloc(realloc(b->files, (b->nfiles + 1) * sizeof *b->files));
-    ClassFile *f = &b->files[b->nfiles++];
-    memset(f, 0, sizeof *f);
+    SourceFile *f = &b->files[b->nfiles++];
     f->name = check_alloc(strdup(name));
     f->text = check_alloc(malloc(n + 1));
     memcpy(f->text, text, n);
     f->text[n] = 0;
-    return parse_header(b, f);
+    return parse_file(b, b->nfiles - 1);
 }
 
 void build_free(Builder *b)
@@ -81,7 +248,10 @@ void build_free(Builder *b)
         free(b->files[i].name);
         free(b->files[i].text);
     }
+    for (size_t i = 0; i < b->nmethods; i++) free(b->methods[i].source);
     free(b->files);
+    free(b->classes);
+    free(b->globals);
     free(b->methods);
 }
 
@@ -89,84 +259,40 @@ void build_free(Builder *b)
 
 static void define_class(VM *vm, void *ctx)
 {
-    ClassFile *f = ctx;
-    oop super = find_class(vm, f->super);
-    new_class(vm, intern_z(vm, f->cls), super, f->vars, (uint32_t)strlen(f->vars));
+    const ClassDef *d = ctx;
+    oop super = find_class(vm, d->super);
+    new_class(vm, intern_z(vm, d->cls), super, d->vars, (uint32_t)strlen(d->vars));
 }
 
-static void define_globals(VM *vm, void *ctx)
+static void declare_global(VM *vm, void *ctx)
 {
-    const char *p = ((ClassFile *)ctx)->globals;
-    while (*p) {
-        size_t n = strcspn(p, " \t");
-        if (n) {
-            oop name = intern(vm, p, (uint32_t)n);
-            if (idict_get(vm, vm->globals, name) == OOP_NONE) define_global(vm, name, OOP_NIL);
-        }
-        p += n + (p[n] != 0);
-    }
+    oop name = intern_z(vm, ((Global *)ctx)->name);
+    if (idict_get(vm, vm->globals, name) == OOP_NONE) define_global(vm, name, OOP_NIL);
 }
 
-typedef struct { const ClassFile *file; const char *src; size_t n; bool meta; BuiltMethod result; } Job;
-static void compile_job(VM *vm, void *ctx)
+static void compile_one(VM *vm, void *ctx)
 {
-    Job *job = ctx;
-    oop cls = find_class(vm, job->file->cls);
-    if (job->meta) cls = class_of(vm, cls);
-    oop m = compile_method(vm, cls, job->src, job->n);
-    job->result = (BuiltMethod){cls, om_get(vm, m, METHOD_SELECTOR), m, job->src, (uint32_t)job->n, 0, 0, job->meta};
+    BuiltMethod *m = ctx;
+    oop cls = find_class(vm, m->class_name);
+    if (m->meta) cls = class_of(vm, cls);
+    m->method = compile_method(vm, cls, m->source, m->length);
+    m->cls = cls;
+    m->selector = om_get(vm, m->method, METHOD_SELECTOR);
 }
 
-/* A method starts at the left margin and runs until the next line that has
- * something there. A comment at the margin belongs to the file only. */
-static bool compile_methods(Builder *b, const ClassFile *f)
+static bool compile_methods(Builder *b)
 {
-    static const char prefix[] = "class >> ";
-    const char *p = f->body;
-    int line = f->body_line;
-    while (*p) {
-        if (blank_line(p)) {
-            p = line_end(p);
-            if (*p) p++;
-            line++;
-            continue;
-        }
-        if (*p == '"') {
-            const char *end = strchr(p + 1, '"');
-            if (!end) return fail(b, "%s: line %d: comment has no closing quote", f->name, line);
-            for (; p <= end; p++) line += *p == '\n';
-            if (!blank_line(p)) return fail(b, "%s: line %d: a comment at the margin needs its own line", f->name, line);
-            continue;
-        }
-        if (isspace((unsigned char)*p)) return fail(b, "%s: line %d: a method must start at the left margin", f->name, line);
-        const char *end = line_end(p);
-        int lines = 1;
-        while (*end && (isspace((unsigned char)end[1]) || !end[1])) {
-            if (!end[1]) { end++; break; }
-            end = line_end(end + 1);
-            lines++;
-        }
-        Job job = {.file = f, .src = p, .n = (size_t)(end - p)};
-        while (isspace((unsigned char)p[job.n - 1])) job.n--;
-        if (strncmp(p, prefix, sizeof prefix - 1) == 0) {
-            job.meta = true;
-            job.src += sizeof prefix - 1;
-            job.n -= sizeof prefix - 1;
-        }
-        b->vm->line_offset = line - 1;
-        bool ok = vm_try(b->vm, compile_job, &job);
+    for (size_t i = 0; i < b->nmethods; i++) {
+        BuiltMethod *m = &b->methods[i];
+        const char *name = b->files[m->file].name;
+        b->vm->line_offset = m->line - 1;
+        bool ok = vm_try(b->vm, compile_one, m);
         b->vm->line_offset = 0;
-        if (!ok && strncmp(b->vm->error, "line ", 5) == 0) return fail(b, "%s: %s", f->name, b->vm->error);
-        if (!ok) return fail(b, "%s: line %d: %s", f->name, line, b->vm->error);
-        for (size_t i = 0; i < b->nmethods; i++)
-            if (b->methods[i].cls == job.result.cls && b->methods[i].selector == job.result.selector)
-                return fail(b, "%s: line %d: this method is defined twice", f->name, line);
-        b->methods = check_alloc(realloc(b->methods, (b->nmethods + 1) * sizeof *b->methods));
-        job.result.file = (size_t)(f - b->files);
-        job.result.line = line;
-        b->methods[b->nmethods++] = job.result;
-        p = *end ? end + 1 : end;
-        line += lines;
+        if (!ok && strncmp(b->vm->error, "line ", 5) == 0) return fail(b, "%s: %s", name, b->vm->error);
+        if (!ok) return fail(b, "%s: line %d: %s", name, m->line, b->vm->error);
+        for (size_t k = 0; k < i; k++)
+            if (b->methods[k].cls == m->cls && b->methods[k].selector == m->selector)
+                return fail(b, "%s: line %d: this method is defined twice", name, m->line);
     }
     return true;
 }
@@ -177,9 +303,8 @@ static void make_boot_list(VM *vm, void *ctx)
 {
     Builder *b = ctx;
     oop initialize = intern_z(vm, "initialize");
-    for (size_t i = 0; i < b->nfiles; i++) {
-        if (b->files[i].extend) continue;
-        oop cls = find_class(vm, b->files[i].cls), dict = om_get(vm, class_of(vm, cls), CLASS_METHODS);
+    for (size_t i = 0; i < b->nclasses; i++) {
+        oop cls = find_class(vm, b->classes[i].cls), dict = om_get(vm, class_of(vm, cls), CLASS_METHODS);
         if (dict != OOP_NIL && idict_get(vm, dict, initialize) != OOP_NONE) push(vm, cls);
     }
     vm->boot_list = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, vm->sp);
@@ -189,30 +314,31 @@ static void make_boot_list(VM *vm, void *ctx)
 bool build_compile(Builder *b)
 {
     b->vm->keep_source = false; /* b->methods refers to it */
-    for (size_t i = 0; i < b->nfiles; i++)
+#define FILE_OF(x) (b->files[(x).file].name)
+    for (size_t i = 0; i < b->nclasses; i++)
         for (size_t k = 0; k < i; k++)
-            if (!b->files[i].extend && !b->files[k].extend && strcmp(b->files[i].cls, b->files[k].cls) == 0)
-                return fail(b, "%s: class %s is already defined in %s", b->files[i].name, b->files[i].cls, b->files[k].name);
-    /* Files come in any order, so define classes in rounds, and sort the
-     * files that way, superclasses first. */
+            if (strcmp(b->classes[i].cls, b->classes[k].cls) == 0)
+                return fail(b, "%s: class %s is already defined in %s", FILE_OF(b->classes[i]), b->classes[i].cls, FILE_OF(b->classes[k]));
+    /* They come in any order, so define classes in rounds, and sort them that
+     * way, superclasses first. */
     size_t done = 0;
-    for (bool progress = true; progress && done < b->nfiles;) {
+    for (bool progress = true; progress && done < b->nclasses;) {
         progress = false;
-        for (size_t i = done; i < b->nfiles; i++) {
-            ClassFile f = b->files[i];
-            bool waits = false;
-            for (size_t k = done; k < b->nfiles; k++) waits |= k != i && !f.extend && !b->files[k].extend && strcmp(b->files[k].cls, f.super) == 0;
-            if (waits || (!f.extend && strcmp(f.cls, f.super) == 0)) continue;
-            if (!f.extend && !vm_try(b->vm, define_class, &f)) return fail(b, "%s: %s", f.name, b->vm->error);
-            memmove(&b->files[done + 1], &b->files[done], (i - done) * sizeof f);
-            b->files[done++] = f;
+        for (size_t i = done; i < b->nclasses; i++) {
+            ClassDef d = b->classes[i];
+            bool waits = false; /* for its superclass, or forever for itself */
+            for (size_t k = done; k < b->nclasses; k++) waits |= strcmp(b->classes[k].cls, d.super) == 0;
+            if (waits) continue;
+            if (!vm_try(b->vm, define_class, &d)) return fail(b, "%s: %s", FILE_OF(d), b->vm->error);
+            memmove(&b->classes[done + 1], &b->classes[done], (i - done) * sizeof d);
+            b->classes[done++] = d;
             progress = true;
         }
     }
-    if (done < b->nfiles) return fail(b, "%s: class %s inherits from itself", b->files[done].name, b->files[done].cls);
-    for (size_t i = 0; i < b->nfiles; i++)
-        if (!vm_try(b->vm, define_globals, &b->files[i])) return fail(b, "%s: %s", b->files[i].name, b->vm->error);
-    for (size_t i = 0; i < b->nfiles; i++) if (!compile_methods(b, &b->files[i])) return false;
+    if (done < b->nclasses) return fail(b, "%s: class %s inherits from itself", FILE_OF(b->classes[done]), b->classes[done].cls);
+    for (size_t i = 0; i < b->nglobals; i++)
+        if (!vm_try(b->vm, declare_global, &b->globals[i])) return fail(b, "%s: %s", FILE_OF(b->globals[i]), b->vm->error);
+    if (!compile_methods(b)) return false;
     if (!vm_try(b->vm, make_boot_list, b)) return fail(b, "%s", b->vm->error);
     return true;
 }

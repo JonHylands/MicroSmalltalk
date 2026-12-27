@@ -731,13 +731,15 @@ static const uint8_t *build(const Source *files, size_t n, bool with_source, siz
 }
 
 static const Source app[] = {
-    {"Knee.st", "class: Knee\nsuperclass: Leg\nvariables: lock\n\nclass >> initialize\n    Log := Log , 'knee '\n\n"
-                "lock: x\n    lock := x\n\nlock\n    ^lock\n"},
-    {"Main.st", "class: Main\nsuperclass: Object\nglobals: Log Shared\n\n\"A comment\n\nat the margin\"\n\n"
-                "class >> start\n    Log := Log , 'start'.\n    Shared at: 1 put: 'changed'\n\nclass >> words\n    ^#('one' 'two')"},
-    {"SmallInteger.st", "extend: SmallInteger\r\n\r\ntripled ^self * 3\r\n"},
-    {"Leg.st", "class: Leg\nsuperclass: Object\nvariables: angle\n\nclass >> initialize\n    Log := 'leg '.\n    Shared := #(1 2 3) , #()\n\n"
-               "angle\n    ^angle\n\nangle: a\n    \"it's \xc3\xa9t\xc3\xa9, \\\\ | ~\"\n    angle := a\n\n+ other\n    ^angle + other angle\n"},
+    {"Knee.st", "Leg subclass: #Knee instanceVariableNames: 'lock'!\n\n!Knee class methodsFor: 'x'!\ninitialize\n    Log := Log , 'knee '! !\n\n"
+                "!Knee methodsFor: 'x'!\nlock: x\n    lock := x!\n\nlock\n    ^lock! !\n"},
+    {"Main.st", "Object subclass: #Main\n  instanceVariableNames: ''\n  classVariableNames: ' '\n  category: 'Tests'!\n"
+                "Smalltalk at: #Log put: nil!Smalltalk at: #Shared put: nil!\n\n\"A comment!!\n\nof its own\"!\n\nMain comment: 'It''s the start'!\n"
+                "!Main class methodsFor: 'x' stamp: 'jh 1/1/2027'!\nstart\n    Log := Log , 'start'.\n    Shared at: 1 put: 'changed'!\n\nwords\n    ^#('one' 'two')!\n"
+                "shout\n^'stop!!\nnow!!!!' size! !"},
+    {"SmallInteger.st", "!SmallInteger methodsFor: 'x'!\r\ntripled ^self * 3! !\r\n"},
+    {"Leg.st", "Object subclass: #Leg instanceVariableNames: 'angle'!\n!Leg class methodsFor: 'x'!\ninitialize\n    Log := 'leg '.\n    Shared := #(1 2 3) , #()! !\n\n"
+               "!Leg methodsFor: 'x'!\nangle\n    ^angle!\n\nangle: a\n    \"it's \xc3\xa9t\xc3\xa9, \\\\ | ~\"\n    angle := a!\n\n+ other\n    ^angle + other angle! !\n"},
 };
 
 static void test_app(bool copy)
@@ -783,6 +785,8 @@ static void test_app(bool copy)
     vm = new_vm(20 * 1024, 2048);
     check(vm_load(vm, image, size) && vm_start(vm), "start again");
     expect(vm, "Main words", "('one' 'two')");
+    expect(vm, "Main shout", "11"); /* text at the margin, and doubled ! */
+    expect(vm, "(Main class >> #shout) source", "'shout\n^''stop!\nnow!!'' size'");
     expect(vm, "Knee new angle: 3; angle", "3");
     expect(vm, "k", "!undeclared");
     vm_delete(vm);
@@ -798,9 +802,9 @@ static void test_app(bool copy)
 
 static void test_startup_errors(void)
 {
-    static const Source broken_init[] = {{"A.st", "class: A\nsuperclass: Object\n\nclass >> initialize\n    self zork\n"},
-                                         {"Main.st", "class: Main\nsuperclass: Object\n\nclass >> start\n    Transcript show: 'never'\n"}};
-    static const Source endless[] = {{"Main.st", "class: Main\nsuperclass: Object\n\nclass >> start\n    [Transcript show: 'x'] repeat\n"}};
+    static const Source broken_init[] = {{"A.st", "Object subclass: #A!\n!A class methodsFor: 'x'!\ninitialize\n    self zork! !\n"},
+                                         {"Main.st", "Object subclass: #Main!\n!Main class methodsFor: 'x'!\nstart\n    Transcript show: 'never'! !\n"}};
+    static const Source endless[] = {{"Main.st", "Object subclass: #Main!\n!Main class methodsFor: 'x'!\nstart\n    [Transcript show: 'x'] repeat! !\n"}};
     size_t size;
     const uint8_t *image = build(broken_init, 2, true, &size);
     VM *vm = new_vm(64 * 1024, 4096);
@@ -832,7 +836,7 @@ static void expect_refused(const void *image, size_t size, const char *why)
 
 static void test_refusals(void)
 {
-    static const Source a[] = {{"A.st", "class: A\nsuperclass: Object\n\nx ^1\n"}};
+    static const Source a[] = {{"A.st", "Object subclass: #A!\n!A methodsFor: 'x'!\nx ^1! !\n"}};
     size_t size, base_size = mst_base_image_size;
     const uint8_t *image = build(a, 1, true, &size);
     uint32_t *copy = malloc(size), *base = malloc(base_size);
@@ -870,23 +874,40 @@ static void test_refusals(void)
 static void test_build_errors(void)
 {
     static const char *const cases[][2] = {
-        {"", "needs \"class:\""}, {"class: A\n", "needs \"superclass:\""}, {"class: A\nsuperclass: Zork\n", "Zork is not a class"},
-        {"hello\n", "line 1: expected"}, {"class: A\ncolour: red\n", "line 2: unknown key \"colour\""}, {"class: A\nclass: B\n", "line 2: a second"},
-        {"extend: Object\nvariables: x\n", "cannot change"}, {"extend: Zork\n\nx ^1\n", "Zork is not a class"},
-        {"class: A\nsuperclass: A\n", "inherits from itself"}, {"class: a\nsuperclass: Object\n", "capitalized"},
-        {"class: A\nsuperclass: Object\nvariables: x x\n", "already defined"}, {"class: Array\nsuperclass: Object\n", "part of the system"},
-        {"extend: Object\n\n  x ^1\n", "line 3: a method must start at the left margin"}, {"extend: Object\n\nx ^1\n\nx ^2\n", "line 5: this method is defined twice"},
-        {"extend: Object\n\nx\n    ^1\n\ny\n    ^self\n        foo: zork\n", "T.st: line 8, column 14: undeclared variable zork"},
-        {"extend: Object\n\n\"never closed\n", "line 3: comment has no closing quote"}, {"extend: Object\n\n\"a\" x\n", "needs its own line"},
-        {"extend: Object\n\nx\n    ^(\n", "T.st: line 4, column 7: expression expected"}, {"extend: Object\n\nx\n    ^'one\ntwo'\n", "no closing quote"},
+        {"Zork subclass: #A!", "Zork is not a class"},
+        {"hello!", "line 1: class files are read, not executed"},
+        {"3 + 4!", "read, not executed"},
+        {"\n\nTranscript show: 'x'!", "line 3: class files are read"},
+        {"Object subclass: #A", "line 1: there is no ! at the end"},
+        {"Object subclass: A!", "needs a #Name"},
+        {"Object subclass: #A colour: 'red'!", "colour: is not part of"},
+        {"Object subclass: #A instanceVariableNames: x!", "needs a 'string'"},
+        {"Object subclass: #A instanceVariableNames: 'x!", "needs a 'string'"},
+        {"Object subclass: #A classVariableNames: 'X'!", "classVariableNames: is not supported"},
+        {"Object subclass: #A; yourself!", "not understood"},
+        {"!Zork methodsFor: 'x'!\nx ^1! !", "line 2: Zork is not a class"},
+        {"A subclass: #A!", "inherits from itself"},
+        {"Object subclass: #a!", "capitalized"},
+        {"Object subclass: #A instanceVariableNames: 'x x'!", "already defined"},
+        {"Object subclass: #Array!", "part of the system"},
+        {"Smalltalk at: #X put: 3!", "a global is declared with"},
+        {"Object methodsFor: 'x'!\nx ^1! !", "needs a ! in front"},
+        {"!Object methodsFor: 'x'!\nx ^1!\n\n!Object methodsFor: 'y'!\ny ^1! !", "line 4: methodsFor: needs a ! in front"},
+        {"!Object methods!\nx ^1! !", "expected something like"},
+        {"!Object", "there is no ! at the end"},
+        {"!Object methodsFor: 'x'!\nx ^1!\n\nx ^2! !", "line 4: this method is defined twice"},
+        {"!Object methodsFor: 'x'!\n\nx\n    ^1!\n\ny\n    ^self\n        foo: zork! !", "T.st: line 8, column 14: undeclared variable zork"},
+        {"\"never closed!", "read, not executed"},
+        {"!Object methodsFor: 'x'!\nx\n    ^(! !", "T.st: line 3, column 7: expression expected"},
+        {"!Object methodsFor: 'x'!\nx ^1!\ny ^2", "line 3: there is no ! at the end"},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
         size_t size;
         const uint8_t *image = build(&(Source){"T.st", cases[i][0]}, 1, true, &size);
         check(!image && strncmp(out, "T.st: ", 6) == 0 && strstr(out, cases[i][1]), cases[i][1]);
     }
-    static const Source loop[] = {{"A.st", "class: A\nsuperclass: B\n"}, {"B.st", "class: B\nsuperclass: A\n"}};
-    static const Source twice[] = {{"A.st", "class: A\nsuperclass: Object\n"}, {"B.st", "class: A\nsuperclass: Object\n"}};
+    static const Source loop[] = {{"A.st", "B subclass: #A!"}, {"B.st", "A subclass: #B!"}};
+    static const Source twice[] = {{"A.st", "Object subclass: #A!"}, {"B.st", "Object subclass: #A!"}};
     size_t size;
     check(!build(loop, 2, true, &size) && strstr(out, "inherits from itself"), "a loop of classes");
     check(!build(twice, 2, true, &size) && strstr(out, "already defined in A.st"), "a class in two files");

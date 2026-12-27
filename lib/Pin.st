@@ -1,43 +1,47 @@
-class: Pin
-superclass: Object
-variables: number
+"A digital input or output, by GPIO number."!
 
-"A digital input or output, by GPIO number."
+Object subclass: #Pin
+    instanceVariableNames: 'number'!
 
-class >> output: aNumber
-    ^self new setNumber: aNumber mode: 3
+!Pin class methodsFor: 'instance creation'!
+output: aNumber
+    ^self new setNumber: aNumber mode: 3!
 
-class >> input: aNumber
-    ^self new setNumber: aNumber mode: 0
+input: aNumber
+    ^self new setNumber: aNumber mode: 0!
 
-class >> inputPullUp: aNumber
+inputPullUp: aNumber
     "Reads high unless something pulls it low, such as a button to ground."
-    ^self new setNumber: aNumber mode: 1
+    ^self new setNumber: aNumber mode: 1!
 
-class >> inputPullDown: aNumber
-    ^self new setNumber: aNumber mode: 2
+inputPullDown: aNumber
+    ^self new setNumber: aNumber mode: 2! !
 
+!Pin methodsFor: 'initialization'!
 setNumber: aNumber mode: mode
     number := aNumber.
-    Smalltalk pin: number mode: mode
+    Smalltalk pin: number mode: mode! !
 
+!Pin methodsFor: 'accessing'!
 number
-    ^number
+    ^number! !
 
+!Pin methodsFor: 'output'!
 high
-    Smalltalk pin: number put: true
+    Smalltalk pin: number put: true!
 
 low
-    Smalltalk pin: number put: false
+    Smalltalk pin: number put: false!
 
 value: aBoolean
-    Smalltalk pin: number put: aBoolean
-
-isHigh
-    ^Smalltalk pinAt: number
-
-isLow
-    ^self isHigh not
+    Smalltalk pin: number put: aBoolean!
 
 toggle
-    self value: self isHigh not
+    self value: self isHigh not! !
+
+!Pin methodsFor: 'input'!
+isHigh
+    ^Smalltalk pinAt: number!
+
+isLow
+    ^self isHigh not! !

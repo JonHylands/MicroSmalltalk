@@ -1,28 +1,28 @@
-extend: True
-
+!True methodsFor: 'logical operations'!
 not
-    ^false
+    ^false!
 
 & other
-    ^other
+    ^other!
 
 | other
-    ^true
+    ^true!
 
 and: aBlock
-    ^aBlock value
+    ^aBlock value!
 
 or: aBlock
-    ^true
+    ^true! !
 
+!True methodsFor: 'controlling'!
 ifTrue: aBlock
-    ^aBlock value
+    ^aBlock value!
 
 ifFalse: aBlock
-    ^nil
+    ^nil!
 
 ifTrue: trueBlock ifFalse: falseBlock
-    ^trueBlock value
+    ^trueBlock value!
 
 ifFalse: falseBlock ifTrue: trueBlock
-    ^trueBlock value
+    ^trueBlock value! !

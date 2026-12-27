@@ -1,4 +1,3 @@
-extend: ProtoObject
-
+!ProtoObject methodsFor: 'comparing'!
 ~~ other
-    ^(self == other) not
+    ^(self == other) not! !

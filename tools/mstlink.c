@@ -139,7 +139,7 @@ static bool log_change(const char *why, const char *head, const char *source)
 static bool log_method(const char *why, const char *cls, bool meta, const char *source)
 {
     char head[120];
-    snprintf(head, sizeof head, "%s%s methodsFor: 'mstlink'", cls, meta ? " class" : "");
+    snprintf(head, sizeof head, "%s%s methodsFor: 'as yet unclassified'", cls, meta ? " class" : "");
     return log_change(why, head, source);
 }
 
@@ -424,7 +424,7 @@ static const BuiltMethod *find_built(const Project *p, const char *cls, bool met
     char buf[256];
     for (size_t i = 0; i < p->b.nmethods; i++) {
         const BuiltMethod *m = &p->b.methods[i];
-        if (m->meta == meta && !strcmp(p->b.files[m->file].cls, cls) && !strcmp(selector_of(p, m, buf), selector)) return m;
+        if (m->meta == meta && !strcmp(m->class_name, cls) && !strcmp(selector_of(p, m, buf), selector)) return m;
     }
     return NULL;
 }
@@ -500,18 +500,16 @@ static bool send_method(const char *cls, bool meta, int line, const char *src, s
 
 typedef struct { unsigned sent, removed, waiting, refused; bool new_initialize; } Tally;
 
-static bool sync_class(Project *p, size_t f, Tally *t)
+static bool sync_class(Project *p, const char *cls, Tally *t)
 {
     static Data d;
-    const ClassFile *file = &p->b.files[f];
-    const char *cls = file->cls;
     BoardClass on_board = {0};
     if (!list_class(cls, &on_board)) return false;
     bool ok = true;
     for (size_t i = 0; ok && i < p->b.nmethods; i++) {
         const BuiltMethod *m = &p->b.methods[i];
         char sel[256];
-        if (strcmp(p->b.files[m->file].cls, cls)) continue;
+        if (strcmp(m->class_name, cls)) continue;
         selector_of(p, m, sel);
         const BoardMethod *there = NULL;
         for (size_t k = 0; k < on_board.n; k++)
@@ -560,48 +558,54 @@ static bool sync_all(Project *p, bool *lost)
     static Data d;
     Tally t = {0};
     *lost = false;
-    for (size_t i = 0; i < p->b.nfiles; i++) { /* superclasses come first */
-        const ClassFile *f = &p->b.files[i];
+    for (size_t i = 0; i < p->b.nclasses; i++) { /* superclasses come first */
+        const ClassDef *f = &p->b.classes[i];
         BoardClass c = {0};
-        if (!f->extend) {
-            if (!list_class(f->cls, &c)) { *lost = true; return false; }
-            bool same = !c.missing && !strcmp(c.super, f->super) && same_names(c.vars, f->vars), missing = c.missing;
-            free_class(&c);
-            if (!same) {
-                char text[900];
-                snprintf(text, sizeof text, "%s subclass: #%s instanceVariableNames: '%s'", f->super, f->cls, f->vars);
-                if (!log_change("sent", text, NULL)) return false;
-                d = (Data){0};
-                put_string(&d, f->cls);
-                put_string(&d, f->super);
-                put_string(&d, f->vars);
-                Outcome o = request(LINK_CLASS, &d, NULL);
-                if (o == REFUSED) note("%s: the board says: %s", f->name, (const char *)answer);
-                *lost = o == LOST;
-                if (o != ANSWERED) return false;
-                t.sent++;
-                note("%s class %s", missing ? "added" : "changed", f->cls);
-            }
-        }
-        for (const char *g = f->globals; *g;) {
-            size_t n = strcspn(g, " \t");
-            d = (Data){0};
-            put(&d, g, n);
-            if (n && request(LINK_GLOBAL, &d, NULL) != ANSWERED) { *lost = true; return false; }
-            g += n;
-            g += strspn(g, " \t");
-        }
+        if (!list_class(f->cls, &c)) { *lost = true; return false; }
+        bool same = !c.missing && !strcmp(c.super, f->super) && same_names(c.vars, f->vars), missing = c.missing;
+        free_class(&c);
+        if (same) continue;
+        char text[900];
+        snprintf(text, sizeof text, "%s subclass: #%s\n    instanceVariableNames: '%s'", f->super, f->cls, f->vars);
+        if (!log_change("sent", text, NULL)) return false;
+        d = (Data){0};
+        put_string(&d, f->cls);
+        put_string(&d, f->super);
+        put_string(&d, f->vars);
+        Outcome o = request(LINK_CLASS, &d, NULL);
+        if (o == REFUSED) note("%s: the board says: %s", p->b.files[f->file].name, (const char *)answer);
+        *lost = o == LOST;
+        if (o != ANSWERED) return false;
+        t.sent++;
+        note("%s class %s", missing ? "added" : "changed", f->cls);
     }
-    for (size_t i = 0; i < p->b.nfiles; i++) {
-        bool done = false; /* with another file about this class */
-        for (size_t k = 0; k < i; k++) done |= !strcmp(p->b.files[k].cls, p->b.files[i].cls);
-        if (!done && !sync_class(p, i, &t)) { *lost = fd < 0; return false; }
+    for (size_t i = 0; i < p->b.nglobals; i++) {
+        d = (Data){0};
+        put_string(&d, p->b.globals[i].name);
+        if (request(LINK_GLOBAL, &d, NULL) != ANSWERED) { *lost = true; return false; }
     }
+    /* Each class once: those with methods, those without, and those that had
+     * methods in the files the last time. */
+    size_t total = p->b.nmethods + p->b.nclasses + in_files.n;
+    const char **names = must(malloc((total + 1) * sizeof *names));
+    size_t n = 0;
+    for (size_t i = 0; i < total; i++) {
+        size_t k = i;
+        const char *name = k < p->b.nmethods ? p->b.methods[k].class_name
+                         : (k -= p->b.nmethods) < p->b.nclasses ? p->b.classes[k].cls : in_files.items[k - p->b.nclasses].cls;
+        bool done = false;
+        for (k = 0; k < n; k++) done |= !strcmp(names[k], name);
+        if (!done) names[n++] = name;
+    }
+    bool ok = true;
+    for (size_t i = 0; ok && i < n; i++) ok = sync_class(p, names[i], &t);
+    free(names);
+    if (!ok) { *lost = fd < 0; return false; }
     forget(&in_files);
     for (size_t i = 0; i < p->b.nmethods; i++) {
         char sel[256];
         const BuiltMethod *m = &p->b.methods[i];
-        remember(&in_files, p->b.files[m->file].cls, m->meta, selector_of(p, m, sel), hash_of(m));
+        remember(&in_files, m->class_name, m->meta, selector_of(p, m, sel), hash_of(m));
     }
     if (!t.sent && !t.removed && !t.refused && !t.waiting) note("the board has the same code as the files");
     if (t.waiting) note("%u method%s differ%s from the files because of edits on the board: -p puts the edits into the files, -f discards them",
@@ -612,41 +616,32 @@ static bool sync_all(Project *p, bool *lost)
 
 /* ---- Edits made on the board --------------------------------------------- */
 
-/* In a class file, all lines but the first have to be indented. */
-static char *for_file(const char *src)
-{
-    bool indent = false;
-    size_t lines = 0;
-    for (const char *p = strchr(src, '\n'); p; p = strchr(p + 1, '\n')) {
-        lines++;
-        indent |= p[1] && !strchr(" \t\r\n", p[1]);
-    }
-    char *out = must(malloc(strlen(src) + lines * 4 + 1)), *q = out;
-    for (const char *p = src; *p; p++) {
-        *q++ = *p;
-        if (*p == '\n' && indent && p[1] && !strchr("\r\n", p[1])) { memcpy(q, "    ", 4); q += 4; }
-    }
-    *q = 0;
-    return out;
-}
-
 /* Put a method into its class file, or make a file for it. */
 static bool pull_method(const char *cls, bool meta, const char *selector, const char *typed)
 {
     Project p;
     if (!open_project(&p)) return false;
-    char *src = for_file(typed), *text = NULL, *path = NULL;
-    const char *prefix = meta ? "class >> " : "";
-    const BuiltMethod *m = find_built(&p, cls, meta, selector);
-    const ClassFile *file = m ? &p.b.files[m->file] : NULL;
+    char *src = chunk_quote(typed, strlen(typed)), *text = NULL, *path = NULL;
+    const char *side = side_name(meta), unfiled[] = "as yet unclassified";
+    const BuiltMethod *m = find_built(&p, cls, meta, selector), *neighbor = NULL;
+    const SourceFile *file = m ? &p.b.files[m->file] : NULL;
     bool ok = true;
-    for (size_t i = 0; !file && i < p.b.nfiles; i++) if (!strcmp(p.b.files[i].cls, cls)) file = &p.b.files[i];
+    for (size_t i = 0; !m && i < p.b.nmethods; i++) {
+        const BuiltMethod *other = &p.b.methods[i];
+        if (strcmp(other->class_name, cls)) continue;
+        if (!file) file = &p.b.files[other->file];
+        if (other->meta == meta && !strcmp(other->category, unfiled)) neighbor = other;
+    }
+    for (size_t i = 0; !m && i < p.b.nclasses; i++) if (!strcmp(p.b.classes[i].cls, cls)) file = &p.b.files[p.b.classes[i].file];
+    if (neighbor) file = &p.b.files[neighbor->file];
     if (m) {
-        if (asprintf(&text, "%.*s%s%s", (int)(m->source - file->text), file->text, src, m->source + m->length) < 0) must(NULL);
+        if (asprintf(&text, "%.*s%s%s", (int)m->start, file->text, src, file->text + m->end) < 0) must(NULL);
+    } else if (neighbor) {
+        if (asprintf(&text, "%.*s!\n\n%s%s", (int)neighbor->end, file->text, src, file->text + neighbor->end) < 0) must(NULL);
     } else if (file) {
         size_t n = strlen(file->text);
         while (n && strchr(" \t\r\n", file->text[n - 1])) n--;
-        if (asprintf(&text, "%.*s\n\n%s%s\n", (int)n, file->text, prefix, src) < 0) must(NULL);
+        if (asprintf(&text, "%.*s\n\n!%s%s methodsFor: '%s'!\n%s! !\n", (int)n, file->text, cls, side, unfiled, src) < 0) must(NULL);
     } else {
         /* A class that no file is about. */
         BoardClass c = {0};
@@ -661,9 +656,9 @@ static bool pull_method(const char *cls, bool meta, const char *selector, const 
         if (asprintf(&path, "%.*s%s%s%s.st", n, dir, n ? "/" : "", cls, extend ? "Extensions" : "") < 0) must(NULL);
         ok = extend || list_class(cls, &c);
         if (ok && access(path, F_OK) == 0) { note("%s exists, but is not one of the files in use", path); ok = false; }
-        if (ok && (extend ? asprintf(&text, "extend: %s\n\n%s%s\n", cls, prefix, src)
-                          : asprintf(&text, "class: %s\nsuperclass: %s\n%s%s%s\n%s%s\n", cls, c.super, c.vars[0] ? "variables: " : "", c.vars,
-                                     c.vars[0] ? "\n" : "", prefix, src)) < 0) must(NULL);
+        char definition[900] = "";
+        if (!extend) snprintf(definition, sizeof definition, "%s subclass: #%s\n    instanceVariableNames: '%s'!\n\n", c.super, cls, c.vars);
+        if (ok && asprintf(&text, "%s!%s%s methodsFor: '%s'!\n%s! !\n", definition, cls, side, unfiled, src) < 0) must(NULL);
         free_class(&c);
         if (ok && !is_dir) {
             args = must(memcpy(must(malloc((nargs + 1) * sizeof *args)), args, nargs * sizeof *args));
@@ -701,7 +696,7 @@ static bool collect(bool *changed_files)
         remember(&seen_typed, cls, meta, selector, hash);
         if (pull && nargs) {
             if (!pull_method(cls, meta, selector, src)) continue;
-            /* The file counts from now on, even if it was indented on the way. */
+            /* The file counts from now on. */
             remember(&in_files, cls, meta, selector, hash);
             *changed_files = true;
         } else note("%s%s>>%s was edited on the board; it is now in %s", cls, side_name(meta), selector, changes_path);
@@ -773,8 +768,8 @@ static int session(void)
                     char sel[256];
                     for (size_t i = 0; i < p.b.nmethods; i++) {
                         const BuiltMethod *m = &p.b.methods[i];
-                        if (!known(&in_files, p.b.files[m->file].cls, m->meta, selector_of(&p, m, sel)))
-                            remember(&in_files, p.b.files[m->file].cls, m->meta, sel, hash_of(m));
+                        if (!known(&in_files, m->class_name, m->meta, selector_of(&p, m, sel)))
+                            remember(&in_files, m->class_name, m->meta, sel, hash_of(m));
                     }
                     close_project(&p);
                 }

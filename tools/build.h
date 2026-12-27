@@ -5,29 +5,33 @@
 
 #include "../src/vm.h"
 
-typedef struct {
-    char *name, *text;      /* file name and contents */
-    char cls[64], super[64], vars[MAX_NAMES], globals[MAX_NAMES];
-    bool extend, defined;
-    const char *body;       /* where the methods start, */
-    int body_line;          /* and on which line */
-} ClassFile;
+typedef struct { char *name, *text; } SourceFile;
 
 typedef struct {
-    oop cls, selector, method;
-    const char *source;
-    uint32_t length;
-    size_t file; /* index of its ClassFile, */
-    int line;    /* and where it starts there */
+    char cls[64], super[64], vars[MAX_NAMES];
+    size_t file; /* index of its SourceFile */
+} ClassDef;
+
+typedef struct { char name[64]; size_t file; } Global;
+
+typedef struct {
+    char class_name[64], category[64];
     bool meta;
+    char *source;      /* as compiled: without the doubling of ! */
+    uint32_t length;
+    size_t file;       /* index of its SourceFile, */
+    int line;          /* where it is in there: the line, */
+    size_t start, end; /* and offsets, not counting space around it */
+    oop cls, selector, method; /* once compiled */
 } BuiltMethod;
 
 typedef struct {
     VM *vm;
-    ClassFile *files;
-    size_t nfiles;
+    SourceFile *files;
+    ClassDef *classes; /* superclasses first, after build_compile */
+    Global *globals;
     BuiltMethod *methods;
-    size_t nmethods;
+    size_t nfiles, nclasses, nglobals, nmethods;
     char error[400];
 } Builder;
 
@@ -36,5 +40,6 @@ bool build_add(Builder *b, const char *name, const char *text, size_t n);
 bool build_compile(Builder *b); /* after adding every file */
 bool build_image(Builder *b, bool with_source, uint8_t **image, size_t *size); /* free the image */
 void build_free(Builder *b);
+char *chunk_quote(const char *s, size_t n); /* with every ! doubled; free it */
 
 #endif

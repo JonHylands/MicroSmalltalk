@@ -1,7 +1,9 @@
-class: Main
-superclass: Object
-globals: Light
+Object subclass: #Main
+    instanceVariableNames: ''!
 
-class >> start
+Smalltalk at: #Light put: nil!
+
+!Main class methodsFor: 'startup'!
+start
     Light := Blinker new.
-    Light run
+    Light run! !

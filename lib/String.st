@@ -1,4 +1,3 @@
-extend: String
-
+!String methodsFor: 'converting'!
 asString
-    ^self
+    ^self! !

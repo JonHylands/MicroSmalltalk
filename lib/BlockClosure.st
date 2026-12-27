@@ -1,23 +1,23 @@
-extend: BlockClosure
-
+!BlockClosure methodsFor: 'controlling'!
 whileTrue: aBlock
     [self value] whileTrue: [aBlock value].
-    ^nil
+    ^nil!
 
 whileFalse: aBlock
     [self value] whileFalse: [aBlock value].
-    ^nil
+    ^nil!
 
 whileTrue
     [self value] whileTrue.
-    ^nil
+    ^nil!
 
 whileFalse
     [self value] whileFalse.
-    ^nil
+    ^nil!
 
 repeat
-    [self value] repeat
+    [self value] repeat! !
 
+!BlockClosure methodsFor: 'evaluating'!
 cull: anObject
-    ^self numArgs = 0 ifTrue: [self value] ifFalse: [self value: anObject]
+    ^self numArgs = 0 ifTrue: [self value] ifFalse: [self value: anObject]! !

@@ -1,10 +1,9 @@
-extend: Association
-
+!Association methodsFor: 'accessing'!
 key
-    ^key
+    ^key!
 
 value
-    ^value
+    ^value!
 
 value: anObject
-    value := anObject
+    value := anObject! !

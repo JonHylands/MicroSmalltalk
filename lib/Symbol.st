@@ -1,7 +1,7 @@
-extend: Symbol
-
+!Symbol methodsFor: 'converting'!
 asSymbol
-    ^self
+    ^self! !
 
+!Symbol methodsFor: 'private'!
 species
-    ^String
+    ^String! !

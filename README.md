@@ -16,24 +16,32 @@ Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
 
 ## Applications
 
-An application is a set of class files, one class each:
+An application is a set of class files in Smalltalk-80 chunk format, by convention
+one per class:
 
-    class: Leg
-    superclass: Object
-    variables: name angle
+    "A pretend robot leg."!
 
-    "A comment at the left margin stays in the file."
+    Object subclass: #Leg
+        instanceVariableNames: 'name angle'!
 
-    class >> named: aString
-        ^self new setName: aString; yourself
+    !Leg class methodsFor: 'instance creation'!
+    named: aString
+        ^self new setName: aString; yourself! !
 
-    angle
-        ^angle
+    !Leg methodsFor: 'moving'!
+    lift
+        self moveTo: 30!
 
-A method starts at the left margin and lasts until the next line that does; its
-other lines must be indented. `class >>` marks class methods. `globals: A B` in
-the header declares global variables, and `extend: Object` instead of `class:`
-adds methods to a class that exists. Build and run it with
+    lower
+        self moveTo: 0! !
+
+A chunk ends with `!`, and a `!` that belongs to the text is doubled. Layout means
+nothing. The files are read, not executed, and can hold only class definitions,
+methods, comments, and declarations of globals: `Smalltalk at: #Legs put: nil!`.
+Give globals their values in a class-side `initialize`. Methods can be for any
+class, so a file with just `!Integer methodsFor: 'x'!` extends a class of the
+system. Categories stay in the files; the board does not know them. Build and run
+it with
 
     ./build/mstc -b build/base.img -o app.img Leg.st Main.st
     ./build/mst app.img

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """End to end: mstlink keeps a program running in build/mst up to date."""
+import atexit
 import os
 import pathlib
 import pty
@@ -29,6 +30,7 @@ class Process:
         else:
             self.process = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.read_fd, self.write_fd = self.process.stdout.fileno(), self.process.stdin.fileno()
+        atexit.register(self.process.kill)  # even if a test breaks off
         self.queue, self.text = queue.Queue(), ""
         threading.Thread(target=self.collect, daemon=True).start()
 
@@ -79,9 +81,9 @@ def main():
         code = folder / "code"
         code.mkdir()
         ticker = code / "Ticker.st"
-        ticker.write_text("class: Ticker\nsuperclass: Object\nvariables: n\n\nword\n    ^'one'\n\nold\n    ^1\n\n"
-                          "run\n    [true] whileTrue: [Transcript show: self word; cr. Smalltalk wait: 20]\n")
-        (code / "Main.st").write_text("class: Main\nsuperclass: Object\nglobals: T\n\nclass >> start\n    T := Ticker new.\n    T run\n")
+        ticker.write_text("Object subclass: #Ticker\n    instanceVariableNames: 'n'!\n\n!Ticker methodsFor: 'x'!\nword\n    ^'one'!\n\nold\n    ^1!\n\n"
+                          "run\n    [true] whileTrue: [Transcript show: self word; cr. Smalltalk wait: 20]! !\n")
+        (code / "Main.st").write_text("Object subclass: #Main!\nSmalltalk at: #T put: nil!\n!Main class methodsFor: 'x'!\nstart\n    T := Ticker new.\n    T run! !\n")
         subprocess.run([ROOT / "build/mstc", "-b", ROOT / "build/base.img", "-o", folder / "app.img", ticker, code / "Main.st"], check=True, stdout=subprocess.DEVNULL)
         vm = Process(ROOT / "build/mst", "-l", port, folder / "app.img", tty=True)
         vm.wait_for("one")
@@ -99,14 +101,14 @@ def main():
         check(result == (0, "the board has the same code as the files\n"), "nothing to send", result)
 
         # Without a restart
-        edit("'one'", "'two!'")
-        edit("old\n    ^1\n\n", "")
+        edit("'one'", "'two!!'")
+        edit("old\n    ^1!\n\n", "")
         result = link_once()
         check(result[0] == 0 and "changed Ticker>>word" in result[1] and "removed Ticker>>old" in result[1] and "run" not in result[1], "only what changed", result)
         vm.wait_for("two!")
 
         # Mistakes: found here, with a line number, and not sent
-        edit("'two!'", "zork")
+        edit("'two!!'", "zork")
         result = link_once()
         check(result[0] == 1 and "Ticker.st: line 6, column 6: undeclared variable zork" in result[1], "mistakes are reported", result)
         edit("zork", "'three'")
@@ -115,12 +117,12 @@ def main():
         link = Process(ROOT / "build/mstlink", "-d", "localhost:" + port, "code", cwd=folder)
         link.wait_for("changed Ticker>>word")
         vm.wait_for("three")
-        edit("variables: n", "variables: n more")
+        edit("'n'", "'n more'")
         edit("^'three'", "more := (more isNil ifTrue: [0] ifFalse: [more]) + 1.\n    ^'four ', more printString")
         link.wait_for("changed class Ticker")
         link.wait_for("changed Ticker>>word")
         vm.wait_for("four 3")
-        (code / "Extra.st").write_text("class: Extra\nsuperclass: Ticker\n\nclass >> initialize\n    ^self\n\nword\n    ^super word, '!'\n")
+        (code / "Extra.st").write_text("Ticker subclass: #Extra!\n!Extra class methodsFor: 'x'!\ninitialize\n    ^self! !\n!Extra methodsFor: 'x'!\nword\n    ^super word, '!!'! !\n")
         link.wait_for("added class Extra")
         link.wait_for("runs at the next boot")
         link.process.kill()
@@ -129,7 +131,7 @@ def main():
         vm.process.send_signal(signal.SIGINT)
         vm.wait_for("Error: interrupted")
         vm.wait_for("st> ")
-        vm.type("Ticker compile: 'word ^''five'''. Ticker compile: 'extra ^\n6'. Integer compile: 'half ^self // 2'\n")
+        vm.type("Ticker compile: 'word ^''five'''. Ticker compile: 'extra ^''\nsix!'' size'. Integer compile: 'half ^self // 2'\n")
         vm.wait_for("#half")
         result = link_once()
         check(result[0] == 1 and "1 method differs" in result[1], "edits on the board are not overwritten", result)
@@ -138,10 +140,15 @@ def main():
         result = link_once("-p")
         check(result[0] == 0, "pulling edits", result)
         text = ticker.read_text()
-        check("word ^'five'\n" in text and "extra ^\n    6\n" in text and "more isNil" not in text, "edits are in the file", text)
-        check((code / "IntegerExtensions.st").read_text() == "extend: Integer\n\nhalf ^self // 2\n", "a file for the extension")
+        check("\nword ^'five'!\n" in text and "!Ticker methodsFor: 'as yet unclassified'!\nextra ^'\nsix!!' size! !\n" in text and "more isNil" not in text, "edits are in the file", text)
+        check((code / "IntegerExtensions.st").read_text() == "!Integer methodsFor: 'as yet unclassified'!\nhalf ^self // 2! !\n", "a file for the extension")
         result = link_once()
         check(result == (0, "the board has the same code as the files\n"), "in step again", result)
+        vm.type("Ticker compile: 'more2 ^2'. Ticker new extra\n")
+        vm.wait_for("5\n")
+        link_once("-p")
+        text = ticker.read_text()
+        check("size!\n\nmore2 ^2! !\n" in text and text.count("unclassified") == 1, "pulled methods share a section", text)
         vm.type("Ticker compile: 'word ^''six'''\n")
         vm.wait_for("#word")
         result = link_once("-f")
@@ -163,8 +170,8 @@ def main():
 
         # Everything is in the changes file.
         changes = (folder / "changes.st").read_text()
-        for want in ("!Ticker methodsFor: 'mstlink'!\nword\n    ^'two!!'! !", "Ticker removeSelector: #old!", "word ^'six'! !", "typed on the board",
-                     "Object subclass: #Ticker instanceVariableNames: 'n more'!"):
+        for want in ("!Ticker methodsFor: 'as yet unclassified'!\nword\n    ^'two!!'! !", "Ticker removeSelector: #old!", "word ^'six'! !", "typed on the board",
+                     "Object subclass: #Ticker\n    instanceVariableNames: 'n more'!"):
             check(want in changes, f"in the changes file: {want!r}", changes)
         vm.process.kill()
     print(f"mstlink: {checks} checks, {failures} failures")

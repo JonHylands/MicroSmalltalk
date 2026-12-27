@@ -1,11 +1,14 @@
-class: Main
-superclass: Object
-globals: Legs
+"Main start runs after every boot, like MicroPython's main.py."!
 
-"Main start runs after every boot, like MicroPython's main.py."
+Object subclass: #Main
+    instanceVariableNames: ''!
 
-class >> initialize
-    Legs := #('left' 'right') collect: [:each | Leg named: each]
+Smalltalk at: #Legs put: nil!
 
-class >> start
-    Legs do: [:each | each lift; lower]
+!Main class methodsFor: 'class initialization'!
+initialize
+    Legs := #('left' 'right') collect: [:each | Leg named: each]! !
+
+!Main class methodsFor: 'startup'!
+start
+    Legs do: [:each | each lift; lower]! !
