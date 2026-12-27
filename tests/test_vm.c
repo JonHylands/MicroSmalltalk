@@ -30,6 +30,7 @@ static void capture(void *ctx, const char *s, size_t n)
 
 extern const uint32_t mst_base_image[];
 extern const size_t mst_base_image_size;
+#define BASE_OBJECTS (((const ImageHeader *)mst_base_image)->ot_used) /* the least there can be */
 static bool copied; /* run with classes copied to RAM */
 static bool flat;   /* run without a memory for young objects */
 
@@ -343,6 +344,19 @@ static void test_cache(VM *vm)
     uint32_t before = vm->cache_misses;
     run(vm, "1 to: 1000 do: [:i | i even]");
     check(vm->cache_misses - before < 5, "repeated sends hit the method cache");
+    /* Whichever two they are */
+    oop cls = vm->cls[C_SmallInteger], dict = om_get(vm, cls, CLASS_METHODS);
+    uint32_t worst = 0;
+    for (uint32_t i = 1; i < om_size(vm, dict); i += 2)
+        for (uint32_t k = 1; k < i; k += 2) {
+            oop a = om_get(vm, dict, i), b = om_get(vm, dict, k);
+            if (a == OOP_NIL || b == OOP_NIL) continue;
+            flush_cache(vm);
+            before = vm->cache_misses;
+            for (int n = 0; n < 10; n++) { lookup(vm, cls, a); lookup(vm, cls, b); }
+            if (vm->cache_misses - before > worst) worst = vm->cache_misses - before;
+        }
+    check(worst == 2, "two methods do not push each other out");
     /* An override installed after the inherited method was cached */
     run(vm, "Object subclass: #Base");
     run(vm, "Base subclass: #Derived");
@@ -660,7 +674,7 @@ static void test_random_exceptions(int rounds, uint32_t seed)
             fuzz_vm = NULL;
             vm_delete(vm);
             /* Sometimes there is hardly any memory. */
-            vm = i % 600 == 0 ? new_vm(64 * 1024, 4096) : i % 600 == 200 ? new_vm(3000 + random_below(&seed, 4000), 4096) : new_vm(32 * 1024, 1115 + random_below(&seed, 150));
+            vm = i % 600 == 0 ? new_vm(64 * 1024, 4096) : i % 600 == 200 ? new_vm(3000 + random_below(&seed, 4000), 4096) : new_vm(32 * 1024, BASE_OBJECTS + 60 + random_below(&seed, 150));
             run(vm, "n := x := y := 0. m := Semaphore forMutualExclusion");
             run(vm, "SmallInteger compile: 'deep ^self deep'");
             run(vm, "SmallInteger compile: 'try: aBlock [aBlock value. ^1] on: Error do: [:e | ^e signal]. ^3'");
@@ -1231,6 +1245,22 @@ static void test_hardware(void)
     expect(vm, "p pulse: -1", "!shorter than 0");
     expect(vm, "PWM pin: 5 frequency: 0", "!must be 1 or more");
     expect(vm, "PWM pin: 77 frequency: 50", "!cannot do PWM");
+    expect(vm, "p := PulseInput servo: 5. {p width. p period. p frequency. p duty. p hasSignal}", "(nil nil nil nil false)");
+    hal_linux_pulse(5, 1500, 20000);
+    expect(vm, "p timeout: 60 seconds. {p width. p period. p frequency. p duty. p hasSignal}", "(1500 20000 50 75 true)");
+    hal_linux_pulse(5, 3000, 20000);
+    expect(vm, "p width", "1500"); /* that one was too long */
+    expect(vm, "p timeout: 1 ms. Smalltalk wait: 5. {p width. p hasSignal}", "(nil false)");
+    hal_linux_pulse(5, 900, 0);
+    expect(vm, "p timeout: 60 seconds. {p width. p period. p duty}", "(900 nil nil)"); /* only one so far */
+    expect(vm, "[PulseInput pin: 77] on: DeviceError do: [:e | e messageText]", "'SystemDictionary>>#pulsesOn:from:to:: this pin cannot measure pulses'");
+    expect(vm, "PulseInput pin: 5 from: 10 to: 5", "!widths of pulses");
+    expect(vm, "Smalltalk pulseAt: 6 within: 100", "!something else now");
+    expect(vm, "e := Encoder a: 6 b: 7. x := e value. e value: -5. {x. e value. e value: 1073741823. e value}", "(0 -5 an Encoder 1073741823)");
+    expect(vm, "e reset. e value", "0");
+    expect(vm, "Encoder a: 6 b: 6", "!cannot read an encoder");
+    expect(vm, "Smalltalk encoderAt: 9", "!something else now");
+    expect(vm, "e value: nil", "!must be an integer");
     hal_linux_analog(3, 1650);
     expect(vm, "a := AnalogInput pin: 3. {a value. a millivolts. a millivoltsOf: 10}", "(2047 1650 1650)");
     expect(vm, "AnalogInput pin: 88", "!not an analog pin");
@@ -1290,6 +1320,28 @@ static const char *const process_snippets[][2] = {
     {"log := ''. #(20 5 12) do: [:ms | [Smalltalk wait: ms. log := log , ms printString , ' '] fork]. Smalltalk wait: 30. log", "'5 12 20 '"},
     {"Smalltalk wait: 0. Smalltalk wait: -1", "!must be a positive integer"},
     {"n := 0. p := [[n := n + 1. Smalltalk wait: 2] repeat] forkAt: 60. 1 to: 10 do: [:i | 15 fib. Smalltalk wait: 2]. p terminate. n >= 10", "true"},
+    /* Timers */
+    {"{5 ms. 5 milliseconds. 1.5 seconds. 1 second. 2 minutes. 1 minute. 0.5 hours. 1 hour. 1 day. 12 days. 0.4 ms}", "(5 5 1500 1000 120000 60000 1800000 3600000 86400000 1036800000 0)"},
+    {"13 days", "!too large"},
+    {"n := Smalltalk milliseconds. (Delay for: 0.02 seconds) wait. Smalltalk milliseconds - n between: 20 and: 35", "true"},
+    {"n := 0. p := Timer every: 5 ms do: [n := n + 1. Smalltalk wait: 3]. Smalltalk wait: 103. p stop. n between: 1 and: 40", "true"},
+    {"n := 0. Smalltalk wait: 15. {n. p isRunning. p error. Processor processes size}", "(0 false nil 1)"},
+    {"p start. Smalltalk wait: 12. x := p isRunning. p stop. {x. n > 0}", "(true true)"},
+    {"x := Smalltalk milliseconds. log := Array new: 5. n := 0. p := Timer every: 10 ms do: [:me | n := n + 1. log at: n put: Smalltalk milliseconds - x. Smalltalk wait: 4. n = 5 ifTrue: [me stop. log at: 5 put: 0]]. Smalltalk wait: 100. {n. (log at: 4) between: 39 and: 60. log at: 5. p isRunning}", "(5 true 0 false)"},
+    {"n := 0. p := Timer every: 4 ms do: [n := n + 1. Smalltalk wait: 6]. Smalltalk wait: 82. p stop. n between: 1 and: 30", "true"},
+    {"n := 0. p := Timer after: 10 ms do: [n := n + 1]. x := p isRunning. Smalltalk wait: 30. {x. n. p isRunning}", "(true 1 false)"},
+    {"n := 0. p := Timer after: 60 ms do: [n := n + 1]. 1 to: 5 do: [:i | Smalltalk wait: 20. p restart]. x := n. Smalltalk wait: 80. {x. n}", "(0 1)"},
+    {"n := 0. p := Timer after: 5 ms do: [n := n + 1]. p stop. Smalltalk wait: 12. {n. p isRunning}", "(0 false)"},
+    {"n := 0. p := Timer after: 2 ms do: [:me | n := n + 1. n < 3 ifTrue: [me restart]]. Smalltalk wait: 40. {n. p isRunning. Processor processes size}", "(3 false 1)"},
+    {"n := 0. p := Timer every: 1 ms do: [n := 1. [Smalltalk wait: 1 second] ensure: [n := 2]]. Smalltalk wait: 15. p stop. n", "2"},
+    {"n := 0. p := Timer every: 3 ms do: [n := n + 1. n = 2 ifTrue: [nil zork]]. Smalltalk wait: 30. {n. p isRunning. p error}", "?(2 false 'UndefinedObject doesNotUnderstand: #zork')"},
+    {"p start. Smalltalk wait: 12. x := p isRunning. p stop. {x. n > 2. p error}", "(true true nil)"},
+    {"p := Timer every: 5 ms do: []. p priority: 45. x := Processor processes last priority. p stop. x", "45"},
+    {"Timer every: 0 do: []", "!1 ms or more"},
+    {"Timer every: 'a' do: []", "!doesNotUnderstand: #rounded"},
+    {"Smalltalk waitForTick: 0 after: 0", "!must be a positive integer"},
+    {"Smalltalk waitForTick: 5 after: nil", "!must be an integer"},
+    {"n := Smalltalk milliseconds. x := Smalltalk waitForTick: 10 after: n - 34. {x - n. Smalltalk milliseconds - x < 10}", "(6 true)"},
     /* Errors stop only one process */
     {"n := 0. p := [n := 1. nil zork. n := 2] newProcess name: 'bad'; resume. q := [Smalltalk wait: 1. n := n + 10] fork. Smalltalk wait: 100. n", "?11"},
     {"p", "a Process (bad, 40, failed)"}, {"p error", "'UndefinedObject doesNotUnderstand: #zork'"}, {"p resume", "!because of an error"}, {"p terminate. Processor processes size", "1"},
@@ -1434,6 +1486,10 @@ static void test_processes(void)
     VM *vm = new_vm(256 * 1024, 8192);
     for (int again = 0; again < 2; again++)
         for (size_t i = 0; i < sizeof process_snippets / sizeof process_snippets[0]; i++) expect_process(vm, process_snippets[i][0], process_snippets[i][1]);
+    if (!stress) { /* which is too slow for these */
+        expect(vm, "n := 0. p := Timer every: 5 ms do: [n := n + 1. Smalltalk wait: 3]. Smalltalk wait: 203. p stop. n between: 30 and: 40", "true");
+        expect(vm, "n := 0. p := Timer every: 4 ms do: [n := n + 1. Smalltalk wait: 6]. Smalltalk wait: 162. p stop. n between: 14 and: 20", "true");
+    }
     for (int again = 0; again < 2; again++)
         for (size_t i = 0; i < sizeof unwind_snippets / sizeof unwind_snippets[0]; i++) expect_process(vm, unwind_snippets[i][0], unwind_snippets[i][1]);
     for (int again = 0; again < 2; again++)
@@ -1507,7 +1563,7 @@ static void test_processes(void)
     /* Memory running out at any moment */
     int failed = 0, fine = 0;
     for (uint32_t heap = 0; heap < 16000; heap += stress ? 1300 : 60) {
-        vm = new_vm(heap, 1200);
+        vm = new_vm(heap, BASE_OBJECTS + 145);
         static const char *const lines[] = {
             "n := 0. s := Semaphore new. SmallInteger compile: 'deep self = 0 ifTrue: [Processor yield. ^0]. ^(self - 1) deep + 1'",
             "1 to: 8 do: [:k | [k * 5 timesRepeat: [n := n + (k * 5) deep. Smalltalk wait: 0]. s signal] fork]",
@@ -1807,6 +1863,7 @@ static void test_link_requests(void)
     expect(vm, "4 isNil", "false");
     check(strstr(ask(vm, LINK_LIST, "Object", 7), "|i|f|") != NULL, "methods of the firmware are marked");
     check(strncmp(ask(vm, LINK_INFO, "", 0), "1|" MST_VERSION "|", 6) == 0, "info");
+    check(strstr(ask(vm, LINK_INFO, "", 0), "|Linux|") != NULL, "what it runs on");
     expect(vm, "Pump removeSelector: #nope", "!does not define");
     expect(vm, "Pump compile: 'a ^1'. Pump compile: 'b ^2'. Pump removeSelector: #a. {Pump selectors. Pump new b}", "((#b) 2)");
 
@@ -1829,7 +1886,7 @@ static void test_link_requests(void)
     vm_delete(vm);
 
     /* Not much memory: requests may fail, but nothing breaks. */
-    vm = new_vm(9000, 1140);
+    vm = new_vm(9000, BASE_OBJECTS + 85);
     vm->serve = serve_test;
     int refused = 0;
     ask(vm, LINK_CLASS, "Big\0Object\0\0", 13);

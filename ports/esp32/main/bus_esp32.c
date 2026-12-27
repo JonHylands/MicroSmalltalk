@@ -97,6 +97,13 @@ const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns)
 
 /* ---- Analog --------------------------------------------------------------- */
 
+/* The chip could, but nobody has written it yet. */
+const char *hal_pulses(uint32_t pin, uint32_t min_us, uint32_t max_us) { (void)pin; (void)min_us; (void)max_us; return "pulses cannot be measured on the ESP32-S3 yet"; }
+bool hal_pulse(uint32_t pin, HalPulse *pulse) { (void)pin; (void)pulse; return false; }
+const char *hal_encoder(uint32_t a, uint32_t b) { (void)a; (void)b; return "encoders cannot be read on the ESP32-S3 yet"; }
+bool hal_encoder_read(uint32_t a, int32_t *count) { (void)a; (void)count; return false; }
+bool hal_encoder_set(uint32_t a, int32_t count) { (void)a; (void)count; return false; }
+
 const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)
 {
     static adc_oneshot_unit_handle_t units[2];

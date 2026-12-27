@@ -117,7 +117,8 @@ static CacheEntry *find_method(VM *vm, oop start, oop selector)
         if (dict == OOP_NIL) continue;
         oop m = idict_get(vm, dict, selector);
         if (m == OOP_NONE) continue;
-        *other = *e;
+        /* But not one that was only a guest here, or it would push out what belongs there. */
+        if (e->cls && cache_entry(vm, e->cls, e->selector) == e) *other = *e;
         *e = (CacheEntry){start, selector, m, (uint32_t)oop_int(om_get(vm, m, METHOD_SHAPE)),
                           (uint32_t)oop_int(om_get(vm, m, METHOD_LIMITS))};
         return e;

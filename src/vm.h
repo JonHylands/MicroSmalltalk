@@ -503,6 +503,7 @@ const char *process_terminate(VM *vm, oop p);
 const char *process_set_priority(VM *vm, oop p, oop priority);
 void process_yield(VM *vm);
 void process_sleep(VM *vm, uint32_t milliseconds);
+void process_sleep_until(VM *vm, uint64_t at);
 void semaphore_wait(VM *vm, oop semaphore);
 void semaphore_signal(VM *vm, oop semaphore);
 oop process_list(VM *vm);
@@ -609,6 +610,7 @@ typedef struct {
     void (*serve)(void *ctx, VM *vm);
     void *serve_ctx;
 } VMConfig;
+extern const char *vm_machine; /* what this runs on, such as "STM32F405" */
 #define MST_VERSION "0.8" /* 0.milestone */
 
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */

@@ -2,6 +2,8 @@
 #include "board.h"
 #include "hal.h"
 
+#include <string.h>
+
 #define APB1 (SystemCoreClock / 4)
 #define APB2 (SystemCoreClock / 2)
 #define P(port, bit) ((#port[0] - 'A') * 16u + (bit))
@@ -46,12 +48,46 @@ bool hal_line_open(uint32_t pin)
 void hal_line(uint32_t pin, bool high) { pin_port(pin)->BSRR = 1u << (pin % 16 + (high ? 0 : 16)); }
 bool hal_line_read(uint32_t pin) { return pin_port(pin)->IDR >> pin % 16 & 1; }
 
-/* ---- PWM ------------------------------------------------------------------ */
+/* ---- Timers: PWM, pulses that arrive, encoders ---------------------------- */
 
-/* TIM2 is the clock. The pins of a timer share its frequency. */
-static struct { TIM_TypeDef *tim; uint8_t function; bool apb2; uint32_t hz; uint8_t users; /* bit per channel */ } timers[] = {
-    {TIM1, 1, true, 0, 0}, {TIM3, 2, false, 0, 0}, {TIM4, 2, false, 0, 0}, {TIM5, 2, false, 0, 0}, {TIM8, 3, true, 0, 0}, {TIM12, 9, false, 0, 0},
+/* A timer does one of these at a time. TIM2 is the clock, and also captures. */
+typedef enum { T_PWM, T_PULSES, T_ENCODER } TimerUse;
+enum { CLOCK_TIMER = 6, NTIMERS };
+static struct {
+    TIM_TypeDef *tim;
+    uint8_t function;
+    bool apb2;
+    uint8_t irq, irq2; /* for its channels, and when it wraps */
+    uint32_t hz;       /* of the PWM */
+    uint8_t users;     /* bit per channel */
+    TimerUse use;
+} timers[NTIMERS] = {
+    {TIM1, 1, true, TIM1_CC_IRQn, TIM1_UP_TIM10_IRQn, 0, 0, T_PWM},
+    {TIM3, 2, false, TIM3_IRQn, TIM3_IRQn, 0, 0, T_PWM},
+    {TIM4, 2, false, TIM4_IRQn, TIM4_IRQn, 0, 0, T_PWM},
+    {TIM5, 2, false, TIM5_IRQn, TIM5_IRQn, 0, 0, T_PWM},
+    {TIM8, 3, true, TIM8_CC_IRQn, TIM8_UP_TIM13_IRQn, 0, 0, T_PWM},
+    {TIM12, 9, false, TIM8_BRK_TIM12_IRQn, TIM8_BRK_TIM12_IRQn, 0, 0, T_PWM},
+    {TIM2, 1, false, TIM2_IRQn, TIM2_IRQn, 0, 0, T_PULSES},
 };
+static uint32_t timer_clock(uint32_t t) { return timers[t].apb2 ? 2 * APB2 : 2 * APB1; }
+
+/* Stop it and forget what it did before. Not for the clock. */
+static void timer_reset(uint32_t t)
+{
+    TIM_TypeDef *tim = timers[t].tim;
+    RCC->APB1ENR |= RCC_APB1ENR_TIM3EN | RCC_APB1ENR_TIM4EN | RCC_APB1ENR_TIM5EN | RCC_APB1ENR_TIM12EN;
+    RCC->APB2ENR |= RCC_APB2ENR_TIM1EN | RCC_APB2ENR_TIM8EN;
+    (void)RCC->APB2ENR;
+    tim->CR1 = 0;
+    tim->DIER = 0;
+    tim->CCER = 0;
+    tim->SMCR = 0;
+    tim->CCMR1 = tim->CCMR2 = 0;
+    tim->SR = 0;
+    timers[t].users = 0;
+}
+
 static const struct { uint8_t pin, timer, channel; } pwm_pins[] = {
     {P(A, 0), 3, 0}, {P(A, 1), 3, 1}, {P(A, 2), 3, 2}, {P(A, 3), 3, 3},
     {P(A, 6), 1, 0}, {P(A, 7), 1, 1}, {P(B, 0), 1, 2}, {P(B, 1), 1, 3}, {P(B, 4), 1, 0}, {P(B, 5), 1, 1},
@@ -63,7 +99,7 @@ static const struct { uint8_t pin, timer, channel; } pwm_pins[] = {
 #define NPWM (sizeof pwm_pins / sizeof pwm_pins[0])
 static bool pwm_on[NPWM];
 
-void pwm_release(uint32_t pin) /* it is used for something else now */
+static void pwm_release(uint32_t pin)
 {
     for (uint32_t i = 0; i < NPWM; i++) {
         if (pwm_pins[i].pin != pin || !pwm_on[i]) continue;
@@ -85,21 +121,20 @@ const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns)
     if (i == NPWM) return "this pin cannot do PWM";
     uint32_t t = pwm_pins[i].timer, ch = pwm_pins[i].channel;
     TIM_TypeDef *tim = timers[t].tim;
-    uint32_t clock = timers[t].apb2 ? 2 * APB2 : 2 * APB1;
+    uint32_t clock = timer_clock(t);
     if (hz > clock / 20) return "this PWM frequency is too high";
+    if (!pwm_on[i]) timer_release(pin);
+    if (timers[t].users && timers[t].use != T_PWM) return "the timer of this pin is in use, for pulses or an encoder";
     if (timers[t].hz != hz || !timers[t].users) {
         for (uint32_t k = 0; k < NPWM; k++) /* B4 and A6 are the same channel, for example */
             if (k != i && pwm_on[k] && pwm_pins[k].timer == t) return "another pin of the same timer has a different PWM frequency; stop that first";
-        RCC->APB1ENR |= RCC_APB1ENR_TIM3EN | RCC_APB1ENR_TIM4EN | RCC_APB1ENR_TIM5EN | RCC_APB1ENR_TIM12EN;
-        RCC->APB2ENR |= RCC_APB2ENR_TIM1EN | RCC_APB2ENR_TIM8EN;
-        (void)RCC->APB2ENR;
+        timer_reset(t);
         uint32_t ticks = clock / hz, divide = ticks / 65535 + 1;
         tim->CR1 = TIM_CR1_ARPE;
         tim->PSC = divide - 1;
         tim->ARR = ticks / divide - 1;
-        tim->CCER = 0;
         pwm_on[i] = false;
-        timers[t].users = 0;
+        timers[t].use = T_PWM;
         timers[t].hz = hz;
     }
     for (uint32_t k = 0; k < NPWM; k++)
@@ -122,6 +157,259 @@ const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns)
     }
     return NULL;
 }
+
+/* Pulses. The timer counts microseconds and takes the time of each edge by itself, so
+ * it does not matter if the interrupt comes late, as long as that is before the next edge. */
+
+static const struct { uint8_t pin, channel; } clock_pins[] = { /* channel 0 is for the alarm */
+    {P(A, 1), 1}, {P(A, 2), 2}, {P(A, 3), 3}, {P(B, 3), 1}, {P(B, 10), 2}, {P(B, 11), 3},
+};
+#define NCLOCK (sizeof clock_pins / sizeof clock_pins[0])
+static struct {
+    uint8_t pin;
+    bool high;          /* it has seen the start of a pulse */
+    uint32_t min, max;
+    uint32_t edge;      /* the start: what the timer said, */
+    uint64_t start, last; /* and in hal_microseconds, which may be off by 1; that of the last good one */
+    uint32_t last_edge;
+    HalPulse pulse;
+} captures[NTIMERS][4]; /* if timers[].users says so, and it is for pulses */
+
+/* From one edge to another, exactly: a timer of 16 bits wraps, so the clock is needed too. */
+static uint32_t between(uint32_t from, uint32_t to, uint64_t about)
+{
+    return (uint32_t)about + (uint32_t)(int16_t)(to - from - (uint32_t)about);
+}
+
+static void take_captures(uint32_t t)
+{
+    TIM_TypeDef *tim = timers[t].tim;
+    for (uint32_t ch = 0; ch < 4; ch++) {
+        uint32_t flag = TIM_SR_CC1IF << ch, missed = TIM_SR_CC1OF << ch;
+        if (!(timers[t].users >> ch & 1) || !(tim->SR & flag)) continue;
+        uint32_t edge = (&tim->CCR1)[ch]; /* clears the flag */
+        bool high = pin_port(captures[t][ch].pin)->IDR >> captures[t][ch].pin % 16 & 1;
+        uint32_t since = tim->CNT - edge, status = tim->SR;
+        uint64_t at = hal_microseconds() - (t == CLOCK_TIMER || timers[t].tim == TIM5 ? since : since & 0xFFFF);
+        if (status & (missed | flag)) { /* too fast: what the pin says is not about this edge */
+            tim->SR = ~missed;
+            captures[t][ch].high = false;
+        } else if (high) {
+            captures[t][ch].high = true;
+            captures[t][ch].edge = edge;
+            captures[t][ch].start = at;
+        } else if (captures[t][ch].high) {
+            captures[t][ch].high = false;
+            uint32_t width = between(captures[t][ch].edge, edge, at - captures[t][ch].start);
+            if (width < captures[t][ch].min || width > captures[t][ch].max) continue;
+            uint64_t period = captures[t][ch].start - captures[t][ch].last;
+            HalPulse *p = &captures[t][ch].pulse;
+            p->period = p->width && period < 1u << 30 ? between(captures[t][ch].last_edge, captures[t][ch].edge, period) : 0;
+            p->width = width;
+            p->end = at;
+            captures[t][ch].last = captures[t][ch].start;
+            captures[t][ch].last_edge = captures[t][ch].edge;
+        }
+    }
+}
+void clock_captures(void) { take_captures(CLOCK_TIMER); }
+
+static void captures_release(uint32_t pin)
+{
+    for (uint32_t t = 0; t < NTIMERS; t++)
+        for (uint32_t ch = 0; ch < 4; ch++) {
+            if (timers[t].use != T_PULSES || !(timers[t].users >> ch & 1) || captures[t][ch].pin != pin) continue;
+            uint32_t mask = __get_PRIMASK();
+            __disable_irq(); /* the alarm uses these registers of TIM2 too */
+            timers[t].tim->DIER &= ~(TIM_DIER_CC1IE << ch);
+            timers[t].tim->CCER &= ~(15u << ch * 4);
+            timers[t].users &= (uint8_t)~(1u << ch);
+            __set_PRIMASK(mask);
+        }
+}
+
+/* Whether this channel could be used for that */
+static bool channel_free(uint32_t t, uint32_t ch, TimerUse use)
+{
+    return !timers[t].users || (timers[t].use == use && !(timers[t].users >> ch & 1));
+}
+
+const char *hal_pulses(uint32_t pin, uint32_t min_us, uint32_t max_us)
+{
+    int t = -1;
+    uint32_t ch = 0;
+    bool possible = false;
+    if (!pin_usable(pin)) return "this pin cannot measure pulses; the README has a list";
+    timer_release(pin);
+    for (uint32_t i = 0; i < NCLOCK; i++) {
+        if (clock_pins[i].pin != pin) continue;
+        possible = true;
+        if (channel_free(CLOCK_TIMER, clock_pins[i].channel, T_PULSES)) { t = CLOCK_TIMER; ch = clock_pins[i].channel; }
+    }
+    for (uint32_t i = 0; i < NPWM && t < 0; i++) {
+        if (pwm_pins[i].pin != pin) continue;
+        possible = true;
+        if (channel_free(pwm_pins[i].timer, pwm_pins[i].channel, T_PULSES)) { t = pwm_pins[i].timer; ch = pwm_pins[i].channel; }
+    }
+    if (!possible) return "this pin cannot measure pulses; the README has a list";
+    if (t < 0) return "the timer of this pin is in use for something else";
+    TIM_TypeDef *tim = timers[t].tim;
+    if (!timers[t].users && t != CLOCK_TIMER) {
+        timer_reset((uint32_t)t);
+        timers[t].use = T_PULSES;
+        tim->PSC = timer_clock((uint32_t)t) / 1000000 - 1;
+        tim->ARR = tim == TIM5 ? 0xFFFFFFFF : 0xFFFF;
+        tim->EGR = TIM_EGR_UG;
+        tim->SR = 0;
+        tim->CR1 = TIM_CR1_CEN;
+        NVIC_SetPriority(timers[t].irq, 1);
+        NVIC_EnableIRQ(timers[t].irq);
+    }
+    connect(pin, timers[t].function, false);
+    pin_port(pin)->PUPDR |= 2u << pin % 16 * 2; /* down, so that nothing connected means no pulses */
+    memset(&captures[t][ch], 0, sizeof captures[t][ch]);
+    captures[t][ch].pin = (uint8_t)pin;
+    captures[t][ch].min = min_us;
+    captures[t][ch].max = max_us;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    volatile uint32_t *mode = ch < 2 ? &tim->CCMR1 : &tim->CCMR2;
+    *mode = (*mode & ~(0xFFu << ch % 2 * 8)) | 0x31u << ch % 2 * 8; /* its own pin, if stable for 8 cycles */
+    tim->CCER |= 11u << ch * 4;                                     /* both edges */
+    (void)(&tim->CCR1)[ch];
+    tim->SR = ~((TIM_SR_CC1IF | TIM_SR_CC1OF) << ch);
+    timers[t].users |= (uint8_t)(1u << ch);
+    tim->DIER |= TIM_DIER_CC1IE << ch;
+    __set_PRIMASK(mask);
+    return NULL;
+}
+
+bool hal_pulse(uint32_t pin, HalPulse *pulse)
+{
+    for (uint32_t t = 0; t < NTIMERS; t++)
+        for (uint32_t ch = 0; ch < 4; ch++) {
+            if (timers[t].use != T_PULSES || !(timers[t].users >> ch & 1) || captures[t][ch].pin != pin) continue;
+            uint32_t mask = __get_PRIMASK();
+            __disable_irq();
+            *pulse = captures[t][ch].pulse;
+            __set_PRIMASK(mask);
+            return true;
+        }
+    return false;
+}
+
+/* Encoders. The timer counts every edge of both signals. Most have only 16 bits, so
+ * the count is kept here, and brought up to date at least three times each round. */
+
+static struct { uint8_t a, b; uint32_t seen; int32_t count; } encoders[NTIMERS]; /* if timers[].use says so */
+
+static void count_edges(uint32_t t)
+{
+    TIM_TypeDef *tim = timers[t].tim;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    uint32_t now = tim->CNT, moved = now - encoders[t].seen;
+    encoders[t].seen = now;
+    encoders[t].count = (int32_t)((uint32_t)encoders[t].count + (tim == TIM5 ? moved : (uint32_t)(int16_t)moved));
+    __set_PRIMASK(mask);
+}
+
+static int encoder_timer(uint32_t pin) /* or -1 */
+{
+    for (uint32_t t = 0; t < CLOCK_TIMER; t++)
+        if (timers[t].use == T_ENCODER && timers[t].users && (encoders[t].a == pin || encoders[t].b == pin)) return (int)t;
+    return -1;
+}
+
+const char *hal_encoder(uint32_t a, uint32_t b)
+{
+    int t = -1;
+    bool swapped = false;
+    for (uint32_t i = 0; i < NPWM; i++)
+        for (uint32_t k = 0; k < NPWM; k++) {
+            if (pwm_pins[i].pin != a || pwm_pins[k].pin != b || pwm_pins[i].timer != pwm_pins[k].timer) continue;
+            if (pwm_pins[i].channel + pwm_pins[k].channel != 1 || timers[pwm_pins[i].timer].tim == TIM12) continue;
+            t = pwm_pins[i].timer;
+            swapped = pwm_pins[i].channel == 1;
+        }
+    if (t < 0) return "these pins cannot read an encoder; the README has a list";
+    timer_release(a);
+    timer_release(b);
+    if (timers[t].users) return "the timer of these pins is in use for something else";
+    TIM_TypeDef *tim = timers[t].tim;
+    bool wide = tim == TIM5;
+    timer_reset((uint32_t)t);
+    connect(a, timers[t].function, true); /* many have open outputs */
+    connect(b, timers[t].function, true);
+    encoders[t].a = (uint8_t)a;
+    encoders[t].b = (uint8_t)b;
+    encoders[t].seen = 0;
+    encoders[t].count = 0;
+    timers[t].use = T_ENCODER;
+    timers[t].users = 3;
+    tim->PSC = 0;
+    tim->ARR = wide ? 0xFFFFFFFF : 0xFFFF;
+    tim->CCR3 = wide ? 0x55555555 : 0x5555;
+    tim->CCR4 = wide ? 0xAAAAAAAA : 0xAAAA;
+    tim->CCMR1 = 0x3131;                     /* their own pins, if stable for 8 cycles */
+    tim->CCER = swapped ? TIM_CCER_CC1P : 0; /* one signal upside down is the other direction */
+    tim->SMCR = 3;                           /* edges of both */
+    tim->EGR = TIM_EGR_UG;
+    tim->SR = 0;
+    tim->DIER = TIM_DIER_UIE | TIM_DIER_CC3IE | TIM_DIER_CC4IE;
+    tim->CR1 = TIM_CR1_CEN;
+    NVIC_SetPriority(timers[t].irq, 1);
+    NVIC_SetPriority(timers[t].irq2, 1);
+    NVIC_EnableIRQ(timers[t].irq);
+    NVIC_EnableIRQ(timers[t].irq2);
+    return NULL;
+}
+bool hal_encoder_read(uint32_t a, int32_t *count)
+{
+    int t = encoder_timer(a);
+    if (t < 0 || encoders[t].a != a) return false;
+    count_edges((uint32_t)t);
+    *count = encoders[t].count;
+    return true;
+}
+bool hal_encoder_set(uint32_t a, int32_t count)
+{
+    int t = encoder_timer(a);
+    if (t < 0 || encoders[t].a != a) return false;
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    count_edges((uint32_t)t);
+    encoders[t].count = count;
+    __set_PRIMASK(mask);
+    return true;
+}
+
+void timer_release(uint32_t pin)
+{
+    pwm_release(pin);
+    captures_release(pin);
+    int t = encoder_timer(pin);
+    if (t >= 0) timer_reset((uint32_t)t);
+}
+
+static void timer_interrupt(uint32_t t)
+{
+    if (timers[t].use == T_ENCODER) {
+        timers[t].tim->SR = 0;
+        if (timers[t].users) count_edges(t);
+    } else if (timers[t].use == T_PULSES) {
+        take_captures(t);
+    }
+    __DSB();
+}
+void TIM1_CC_IRQHandler(void) { timer_interrupt(0); }
+void TIM1_UP_TIM10_IRQHandler(void) { timer_interrupt(0); }
+void TIM3_IRQHandler(void) { timer_interrupt(1); }
+void TIM4_IRQHandler(void) { timer_interrupt(2); }
+void TIM5_IRQHandler(void) { timer_interrupt(3); }
+void TIM8_CC_IRQHandler(void) { timer_interrupt(4); }
+void TIM8_UP_TIM13_IRQHandler(void) { timer_interrupt(4); }
+void TIM8_BRK_TIM12_IRQHandler(void) { timer_interrupt(5); }
 
 /* ---- Analog --------------------------------------------------------------- */
 

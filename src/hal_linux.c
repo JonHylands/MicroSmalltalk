@@ -187,6 +187,48 @@ const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns)
     return NULL;
 }
 
+static struct { bool on; uint32_t min, max; HalPulse last; } pulses[PINS];
+const char *hal_pulses(uint32_t pin, uint32_t min_us, uint32_t max_us)
+{
+    if (pin >= PINS) return "this pin cannot measure pulses";
+    memset(&pulses[pin], 0, sizeof pulses[pin]);
+    pulses[pin].on = true;
+    pulses[pin].min = min_us;
+    pulses[pin].max = max_us;
+    return NULL;
+}
+void hal_linux_pulse(uint32_t pin, uint32_t width, uint32_t period)
+{
+    if (pulses[pin].on && width >= pulses[pin].min && width <= pulses[pin].max) pulses[pin].last = (HalPulse){width, period, hal_microseconds()};
+}
+bool hal_pulse(uint32_t pin, HalPulse *pulse)
+{
+    if (pin >= PINS || !pulses[pin].on) return false;
+    *pulse = pulses[pin].last;
+    return true;
+}
+
+static struct { bool on; int32_t count; } encoders[PINS];
+const char *hal_encoder(uint32_t a, uint32_t b)
+{
+    if (a >= PINS || b >= PINS || a == b) return "these pins cannot read an encoder";
+    encoders[a].on = true;
+    encoders[a].count = 0;
+    return NULL;
+}
+bool hal_encoder_read(uint32_t a, int32_t *count)
+{
+    if (a >= PINS || !encoders[a].on) return false;
+    *count = encoders[a].count;
+    return true;
+}
+bool hal_encoder_set(uint32_t a, int32_t count)
+{
+    if (a >= PINS || !encoders[a].on) return false;
+    encoders[a].count = count;
+    return true;
+}
+
 static int32_t analog[PINS];
 void hal_linux_analog(uint32_t pin, int32_t value) { analog[pin] = value; }
 const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)

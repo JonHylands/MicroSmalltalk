@@ -19,7 +19,7 @@
  * instance or "c" for class methods, numbers are in decimal. */
 enum {
     LINK_INFO = 'I',   /* -> protocol, version, checksums of firmware and bundle, a number
-                        * that changes with the methods typed (0: none), ms since boot */
+                        * that changes with the methods typed (0: none), ms since boot, what it runs on */
     LINK_LIST = 'L',   /* class -> superclass, variables, then per method: side, origin, hash, selector */
     LINK_CLASS = 'C',  /* class, superclass, variables: define or change */
     LINK_GLOBAL = 'G', /* name: define unless it exists */

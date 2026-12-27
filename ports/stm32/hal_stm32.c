@@ -34,7 +34,7 @@ static void two_bits(volatile uint32_t *reg, uint32_t bit, uint32_t value)
 bool hal_pin_mode(uint32_t pin, HalPinMode mode)
 {
     if (!pin_usable(pin)) return false;
-    pwm_release(pin);
+    timer_release(pin);
     GPIO_TypeDef *port = ports[pin / 16];
     uint32_t bit = pin % 16;
     two_bits(&port->PUPDR, bit, mode == HAL_INPUT_PULLUP ? 1 : mode == HAL_INPUT_PULLDOWN ? 2 : 0);
@@ -115,6 +115,7 @@ void TIM2_IRQHandler(void)
         wraps++;
     }
     if (TIM2->SR & TIM_SR_CC1IF) TIM2->SR = ~TIM_SR_CC1IF;
+    clock_captures();
     /* It matches once in 71 minutes; the alarm may be for a later one. */
     if (alarm_at && hal_microseconds() >= alarm_at) {
         alarm_at = 0;

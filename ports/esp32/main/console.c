@@ -49,10 +49,20 @@ void console_discard_input(void) { xStreamBufferReset(input); }
 void console_attach(VM *vm) { attached = vm; }
 void console_busy(bool b) { busy = b; }
 
+/* The driver can say no for a moment while a PC is there: it looks for the signal
+ * that comes every millisecond, and sometimes just misses it. */
+static bool somebody_there(void)
+{
+    static int64_t seen = -1000000;
+    int64_t now = esp_timer_get_time();
+    if (usb_serial_jtag_is_connected()) seen = now;
+    return now - seen < 100000;
+}
+
 void console_put(const char *s, size_t n)
 {
     /* With nobody listening, output is dropped instead of waited for. */
-    while (n && usb_serial_jtag_is_connected()) {
+    while (n && somebody_there()) {
         int sent = usb_serial_jtag_write_bytes(s, n, pdMS_TO_TICKS(100));
         if (sent <= 0) return;
         s += sent;

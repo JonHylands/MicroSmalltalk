@@ -226,6 +226,18 @@ static const char *find_board(bool list, bool *several)
     return n == 1 || (n > 1 && still) ? board : NULL;
 }
 
+/* What is at the other end: the port, the full name of the board, what it runs on. */
+static char port_name[PATH_MAX], port_title[300], machine[80], board_version[16];
+static uint32_t uptime;
+
+static void name_port(const char *path)
+{
+    char real[PATH_MAX];
+    snprintf(port_title, sizeof port_title, "%s", path);
+    snprintf(port_name, sizeof port_name, "%s", path[0] == '/' && realpath(path, real) ? real : path);
+    machine[0] = board_version[0] = 0; /* until it says so */
+}
+
 static bool open_line(void)
 {
     bool several;
@@ -248,6 +260,7 @@ static bool open_line(void)
     }
     int error = errno;
     if (!ok) hang_up();
+    if (ok) name_port(path);
     if (ok) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     incoming.pos = 0;
     link_done(&incoming);
@@ -1172,6 +1185,15 @@ static void keep_debugging(void)
     request(LINK_PROCESSES, &d, NULL);
 }
 
+/* In a header a newline would start another one. */
+static void add_header(Text *t, const char *name, const char *value)
+{
+    append(t, name, strlen(name));
+    append(t, ": ", 2);
+    for (; *value; value++) append(t, *value >= 32 && *value < 127 ? value : "?", 1);
+    append(t, "\r\n", 2);
+}
+
 static void web_events(const WebRequest *r)
 {
     size_t from = strtoul(r->query, NULL, 10);
@@ -1179,9 +1201,21 @@ static void web_events(const WebRequest *r)
     if (said_total - from > sizeof said) from = said_total - sizeof said;
     Text t = {0};
     for (size_t i = from; i < said_total; i++) append(&t, &said[i % sizeof said], 1);
-    char headers[200];
-    snprintf(headers, sizeof headers, "X-Next: %zu\r\nX-Board: %s\r\nX-Code: %llx\r\n", said_total, fd >= 0 ? "yes" : "no", (unsigned long long)fingerprint());
-    web_reply(r, 200, "text/plain; charset=utf-8", headers, t.s ? t.s : "", t.n);
+    char numbers[200];
+    snprintf(numbers, sizeof numbers, "X-Next: %zu\r\nX-Board: %s\r\nX-Code: %llx\r\n", said_total, fd >= 0 ? "yes" : "no", (unsigned long long)fingerprint());
+    Text headers = {0};
+    append(&headers, numbers, strlen(numbers));
+    if (fd >= 0) {
+        add_header(&headers, "X-Port", port_name);
+        add_header(&headers, "X-Port-Title", port_title);
+        add_header(&headers, "X-Machine", machine);
+        add_header(&headers, "X-Version", board_version);
+    } else if (device) {
+        add_header(&headers, "X-Port", device);
+    }
+    append(&headers, "", 1);
+    web_reply(r, 200, "text/plain; charset=utf-8", headers.s, t.s ? t.s : "", t.n);
+    clear(&headers);
     clear(&t);
 }
 
@@ -1208,7 +1242,6 @@ static void serve_page(void)
 
 /* ---- Main ---------------------------------------------------------------- */
 
-static uint32_t uptime;
 static bool greet(char typed[32])
 {
     Reader r;
@@ -1219,11 +1252,12 @@ static bool greet(char typed[32])
         restore_terminal();
         exit(1);
     }
-    next(&r); /* version */
+    snprintf(board_version, sizeof board_version, "%s", next(&r));
     next(&r); /* firmware */
     next(&r); /* bundle */
     snprintf(typed, 32, "%s", next(&r));
     uptime = (uint32_t)strtoul(next(&r), NULL, 10);
+    snprintf(machine, sizeof machine, "%s", next(&r)); /* empty from older firmware */
     return true;
 }
 

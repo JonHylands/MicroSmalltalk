@@ -77,3 +77,35 @@ exp
 
 ln
     ^self asFloat ln! !
+
+!Number methodsFor: 'time'!
+milliseconds
+    "All times are whole milliseconds, up to 12 days: Smalltalk wait: 1.5 seconds."
+    ^self rounded!
+
+ms
+    ^self rounded!
+
+second
+    ^self seconds!
+
+seconds
+    ^(self * 1000) rounded!
+
+minute
+    ^self minutes!
+
+minutes
+    ^(self * 60000) rounded!
+
+hour
+    ^self hours!
+
+hours
+    ^(self * 3600000) rounded!
+
+day
+    ^self days!
+
+days
+    ^(self * 86400000) rounded! !

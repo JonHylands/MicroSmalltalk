@@ -21,7 +21,8 @@ bool pin_usable(uint32_t pin);
 GPIO_TypeDef *pin_port(uint32_t pin); /* of one that is */
 
 /* bus_stm32.c */
-void pwm_release(uint32_t pin);
+void timer_release(uint32_t pin); /* it is used for something else now */
+void clock_captures(void);        /* from the interrupt of the clock, TIM2 */
 
 /* console.c */
 void console_init(void);

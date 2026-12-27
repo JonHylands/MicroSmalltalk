@@ -161,6 +161,8 @@ static uint32_t typed_methods(VM *vm, Request *r)
     return sum;
 }
 
+const char *vm_machine = "Linux";
+
 static void carry_out(VM *vm, void *ctx)
 {
     Request *r = ctx;
@@ -177,6 +179,7 @@ static void carry_out(VM *vm, void *ctx)
         add_string(r, text);
         snprintf(text, sizeof text, "%u", (unsigned)(hal_microseconds() / 1000));
         add_string(r, text);
+        add_string(r, vm_machine);
         break;
     case LINK_LIST: list_class(vm, r); break;
     case LINK_CLASS: {

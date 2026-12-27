@@ -55,7 +55,7 @@ source of every method is in the bundle, compressed: `(Leg >> #angle) source`.
 ## Processes
 
     blinker := [[light toggle. Smalltalk wait: 500] repeat] fork
-    balance := [[self balance. (Delay forMilliseconds: 5) wait] repeat] forkAt: 60
+    gps := [[self position: gps nextLine] repeat] forkAt: 45
 
 The rules are those of Smalltalk-80. The process with the highest priority runs,
 and takes over at once when it stops waiting. Equals take turns only when one of
@@ -70,13 +70,32 @@ stays usable whatever ordinary processes do.
 | `state`, `error` | `#running #ready #sleeping #waiting #suspended #failed #terminated` |
 | `Semaphore new`, `signal`, `wait` | First come, first served |
 | `Semaphore forMutualExclusion`, `critical:` | One process at a time |
-| `Smalltalk wait: ms`, `(Delay forMilliseconds: 5) wait` | Others run meanwhile |
+| `Smalltalk wait: 5 ms`, `(Delay for: 2 seconds) wait` | Others run meanwhile |
 | `Processor processes`, `activeProcess`, `yield`, `terminateOthers` | |
 
 An error that nobody handles stops only the process it happens in. It is reported, and the process stays
 in `Processor processes` as `failed`, with its `error`; the last 8 are kept.
 Ctrl-C stops what was typed at the prompt, not the other processes. But if one with a
 higher priority keeps the prompt from running for half a second, it stops that one.
+
+### Timers
+
+    balance := Timer every: 5 ms do: [self balance]
+    light := Timer after: 10 seconds do: [lamp low]
+
+`stop`, `start`, `restart`, `period:`, `priority:`, `isRunning` and `error` are for
+later. `light restart` makes it wait another 10 seconds, so `after:do:` is also
+good for noticing that something has stopped coming.
+
+- Ticks come at fixed times: every 5 ms means 200 in a second, however long the block
+  takes. If it takes longer than that, the ticks it misses are left out.
+- Each timer has its own process, so a block that waits holds up no other. But one
+  that computes does hold up other timers: they all have priority 60 at first.
+- An error in the block stops that timer, and is reported.
+- They are good to about a millisecond, but garbage collections can delay a tick.
+
+`ms`, `milliseconds`, `seconds`, `minutes`, `hours` and `days` answer whole
+milliseconds: `1.5 seconds` is 1500. The largest is 12 days.
 
 `[self run] ensure: [motor off]` turns the motor off however `run` ends: normally, by
 `^`, by an error, by Ctrl-C or because the process is terminated. `ifCurtailed:` is for
@@ -151,6 +170,11 @@ handled. With a debugger connected, only errors that nobody handles stop in it.
     motor := PWM pin: 7 frequency: 20000. motor duty: 300.  "of 1000"
     battery := AnalogInput pin: 10. battery millivolts.
 
+    "Measured by the hardware in the background; STM32F405 only so far"
+    wheel := Encoder a: #A0 b: #A1. wheel value.    "every edge counts; wheel reset"
+    throttle := PulseInput servo: #A3.              "from an RC receiver"
+    throttle width.                                 "microseconds, or nil if there is no signal"
+
 I2C is done in software (`src/i2c.c`), the same on all chips. Nothing else runs during an
 I2C or SPI transfer; reading 14 bytes at 400 kHz takes about half a millisecond. I2C needs
 pull-up resistors, which most sensor boards have; those in the chip are too weak
@@ -169,6 +193,20 @@ without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F
 | SPI, sck mosi miso | A5 or B3, A7 or B5, A6 or B4; B10 or B13, B15 or C3, B14 or C2; C10 or B3, C12 or B5, C11 or B4 |
 | PWM | A0 to A3; A6 A7 B0 B1 B4 B5; A8 A9 A10; B6 to B9; C6 to C9; B14 B15. Pins of one group have the same frequency |
 | Analog | A0 to A7, B0, B1, C0 to C5 |
+| Encoder, a b | A0 A1, A6 A7, B4 B5, B6 B7, C6 C7, A8 A9; or the other way round, to count the other way |
+| PulseInput | A1 A2 A3 B3 B10 B11, and the pins for PWM |
+
+A group of PWM pins shares one timer, and that can do only one of the last three things and PWM
+at a time. A1, A2, A3, B3, B10 and B11 can measure pulses besides, but only one of each of A1 or B3,
+A2 or B10, A3 or B11. So an encoder on A0 and A1, a receiver on A2 and A3, and servos on A6
+and A7 go together.
+
+A `PulseInput` measures to a microsecond, also when Smalltalk is busy. `servo:` ignores
+pulses that are not between 800 and 2200 microseconds; `pin:` takes any, and
+`pin:from:to:` has its own limits. `width`, `period`, `frequency` and `duty` answer nil if
+no good pulse has come for 100 ms, or `timeout:`. The pin is pulled down, so that without a
+cable there is no signal. An `Encoder` wraps after a billion edges in either direction;
+its pins are pulled up.
 
 Its slowest SPI is 328 kHz on the first of those three groups and 164 kHz on the others;
 asking for less is an error.
@@ -298,6 +336,9 @@ time, and Stop ends it; Ctrl-C in the terminal does not. What it has forked goes
 Global variables stay, temporary ones do not.
 
 **Transcript.** What the board prints. Expand gives it the place of the browser.
+
+The top right corner says what it is connected to, and on which port. Point at it for the
+full name of the board and its version.
 
 **Debugger.** A process that stops at an error or a `self halt` opens in it.
 

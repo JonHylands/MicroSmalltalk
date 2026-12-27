@@ -832,9 +832,9 @@ void process_yield(VM *vm)
     vm->attention = true;
 }
 
-void process_sleep(VM *vm, uint32_t milliseconds)
+void process_sleep(VM *vm, uint32_t milliseconds) { process_sleep_until(vm, hal_microseconds() + (uint64_t)milliseconds * 1000); }
+void process_sleep_until(VM *vm, uint64_t at) /* in hal_microseconds */
 {
-    uint64_t at = hal_microseconds() + (uint64_t)milliseconds * 1000;
     enter(vm, vm->active, P_SLEEPING);
     set_field(vm, vm->active, PROCESS_WAKE_HIGH, (int32_t)(at >> 30 & 0x3FFFFFFF));
     set_field(vm, vm->active, PROCESS_WAKE_LOW, (int32_t)(at & 0x3FFFFFFF));

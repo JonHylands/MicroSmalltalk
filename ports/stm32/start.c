@@ -16,6 +16,14 @@ void Reset_Handler(void);
 void OTG_FS_IRQHandler(void);
 void TIM2_IRQHandler(void);
 void PendSV_Handler(void);
+void TIM1_CC_IRQHandler(void);
+void TIM1_UP_TIM10_IRQHandler(void);
+void TIM3_IRQHandler(void);
+void TIM4_IRQHandler(void);
+void TIM5_IRQHandler(void);
+void TIM8_CC_IRQHandler(void);
+void TIM8_UP_TIM13_IRQHandler(void);
+void TIM8_BRK_TIM12_IRQHandler(void);
 void USART1_IRQHandler(void);
 void USART2_IRQHandler(void);
 void USART3_IRQHandler(void);
@@ -134,6 +142,14 @@ __attribute__((section(".vectors"), used)) const Handler vectors[16 + 82] = {
     [14] = PendSV_Handler,
     [15 ... 97] = fault,
     [16 + TIM2_IRQn] = TIM2_IRQHandler,
+    [16 + TIM1_CC_IRQn] = TIM1_CC_IRQHandler,
+    [16 + TIM1_UP_TIM10_IRQn] = TIM1_UP_TIM10_IRQHandler,
+    [16 + TIM3_IRQn] = TIM3_IRQHandler,
+    [16 + TIM4_IRQn] = TIM4_IRQHandler,
+    [16 + TIM5_IRQn] = TIM5_IRQHandler,
+    [16 + TIM8_CC_IRQn] = TIM8_CC_IRQHandler,
+    [16 + TIM8_UP_TIM13_IRQn] = TIM8_UP_TIM13_IRQHandler,
+    [16 + TIM8_BRK_TIM12_IRQn] = TIM8_BRK_TIM12_IRQHandler,
     [16 + OTG_FS_IRQn] = OTG_FS_IRQHandler,
     [16 + USART1_IRQn] = USART1_IRQHandler,
     [16 + USART2_IRQn] = USART2_IRQHandler,

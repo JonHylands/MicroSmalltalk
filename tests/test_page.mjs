@@ -103,7 +103,8 @@ try {
   await cdp('Page.navigate', {url: `http://localhost:${web}/`});
 
   /* Browsing */
-  await until(`document.getElementById('board')?.textContent === 'Connected'`);
+  await until(`/^Connected to Linux on localhost:[0-9]+$/.test(document.getElementById('board')?.textContent)`, 'says what it is connected to');
+  await until(`document.getElementById('board').title.includes('Micro Smalltalk 0.')`, 'and the version');
   await until(has('classes', 'Motor'));
   await choose('classes', 'Motor');
   await until(has('categories', 'broken'));

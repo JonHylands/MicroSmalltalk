@@ -695,6 +695,54 @@ PRIM(p_pwm) /* pin, frequency, nanoseconds */
     if (error) RAISE(C_DeviceError, error);
     ANSWER(args[0]);
 }
+PRIM(p_pulses) /* pin, shortest, longest */
+{
+    uint32_t pin;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (!is_int(args[2]) || !is_int(args[3]) || oop_int(args[2]) < 1 || oop_int(args[3]) < oop_int(args[2])) FAIL("the widths of pulses must be positive integers");
+    const char *error = hal_pulses(pin, (uint32_t)oop_int(args[2]), (uint32_t)oop_int(args[3]));
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(args[0]);
+}
+/* nil if there was none so recently, or no two for the period */
+static bool pulse(VM *vm, const oop *args, oop *result, bool period)
+{
+    uint32_t pin;
+    HalPulse p;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (!is_int(args[2]) || oop_int(args[2]) < 0) FAIL("milliseconds must be a positive integer");
+    if (!hal_pulse(pin, &p)) RAISE(C_DeviceError, "this pin is used for something else now");
+    uint32_t value = period ? p.period : p.width;
+    bool good = value && value <= INT_MAX_ST && hal_microseconds() - p.end <= (uint64_t)oop_int(args[2]) * 1000;
+    ANSWER(good ? int_oop((int32_t)value) : OOP_NIL);
+}
+PRIM(p_pulseAt) { return pulse(vm, args, result, false); }
+PRIM(p_periodAt) { return pulse(vm, args, result, true); }
+
+PRIM(p_encoder)
+{
+    uint32_t a, b;
+    if (!pin_arg(vm, args[1], &a) || !pin_arg(vm, args[2], &b)) return false;
+    const char *error = hal_encoder(a, b);
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(args[0]);
+}
+PRIM(p_encoderAt)
+{
+    uint32_t a;
+    int32_t count;
+    if (!pin_arg(vm, args[1], &a)) return false;
+    if (!hal_encoder_read(a, &count)) RAISE(C_DeviceError, "this pin is used for something else now");
+    ANSWER(int_oop((int32_t)((uint32_t)count << 1) >> 1)); /* it wraps: a SmallInteger has 31 bits */
+}
+PRIM(p_encoderAtPut)
+{
+    uint32_t a;
+    if (!pin_arg(vm, args[1], &a)) return false;
+    if (!is_int(args[2])) FAIL("the count must be an integer");
+    if (!hal_encoder_set(a, oop_int(args[2]))) RAISE(C_DeviceError, "this pin is used for something else now");
+    ANSWER(args[2]);
+}
 static bool analog(VM *vm, const oop *args, oop *result, bool millivolts)
 {
     uint32_t pin;
@@ -798,6 +846,19 @@ PRIM(p_wait)
     if (!is_int(args[1]) || oop_int(args[1]) < 0) FAIL("milliseconds must be a positive integer");
     process_sleep(vm, (uint32_t)oop_int(args[1]));
     ANSWER(args[0]);
+}
+
+/* Ticks are a period apart, and one was at that time of the clock. Waits for the
+ * next one and answers its time. The clock starts again at 0 after 12 days. */
+PRIM(p_waitForTick)
+{
+    if (!is_int(args[1]) || oop_int(args[1]) < 1) FAIL("the period must be a positive integer");
+    if (!is_int(args[2])) FAIL("the time must be an integer");
+    uint64_t now = hal_microseconds() / 1000;
+    uint32_t period = (uint32_t)oop_int(args[1]), since = ((uint32_t)now - (uint32_t)oop_int(args[2])) & 0x3FFFFFFF;
+    uint64_t at = now + period - since % period;
+    process_sleep_until(vm, at * 1000);
+    ANSWER(int_oop((int32_t)(at & 0x3FFFFFFF)));
 }
 
 /* ---- Table -------------------------------------------------------------
@@ -905,6 +966,7 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "milliseconds", p_milliseconds},
     {C_SystemDictionary, "microseconds", p_microseconds},
     {C_SystemDictionary, "wait:", p_wait},
+    {C_SystemDictionary, "waitForTick:after:", p_waitForTick},
     {C_BlockClosure, "newProcess", p_newProcess},
     {C_BlockClosure, "unwindTo:id:with:", p_unwindTo},
     {C_Object, "halt", p_halt},
@@ -930,6 +992,12 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "uartNext:", p_uartNext},
     {C_SystemDictionary, "uartAvailable:", p_uartAvailable},
     {C_SystemDictionary, "pwm:frequency:nanoseconds:", p_pwm},
+    {C_SystemDictionary, "pulsesOn:from:to:", p_pulses},
+    {C_SystemDictionary, "pulseAt:within:", p_pulseAt},
+    {C_SystemDictionary, "pulsePeriodAt:within:", p_periodAt},
+    {C_SystemDictionary, "encoderOn:and:", p_encoder},
+    {C_SystemDictionary, "encoderAt:", p_encoderAt},
+    {C_SystemDictionary, "encoderAt:put:", p_encoderAtPut},
     {C_SystemDictionary, "analogAt:", p_analogAt},
     {C_SystemDictionary, "millivoltsAt:", p_millivoltsAt},
     {C_Exception, "findHandler", p_findHandler},

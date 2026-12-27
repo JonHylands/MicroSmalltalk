@@ -112,6 +112,7 @@ void port_run(VM *vm, const char *chip, const void *bundle, size_t size, const c
         }
     }
     the_vm = vm;
+    vm_machine = chip;
     console_attach(vm);
     console_busy(true);
     if (bundle && !vm_load(vm, bundle, size)) {

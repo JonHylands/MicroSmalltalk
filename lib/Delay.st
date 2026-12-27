@@ -2,6 +2,10 @@ Object subclass: #Delay
     instanceVariableNames: 'milliseconds'!
 
 !Delay class methodsFor: 'instance creation'!
+for: milliseconds
+    "(Delay for: 2 seconds) wait"
+    ^self new setMilliseconds: milliseconds!
+
 forMilliseconds: aNumber
     ^self new setMilliseconds: aNumber!
 

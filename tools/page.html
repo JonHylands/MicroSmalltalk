@@ -616,7 +616,9 @@ async function look() {
     if (end) out.scrollTop = out.scrollHeight;
   }
   online = events.headers.get('X-Board') === 'yes';
-  status(online ? 'Connected' : 'Waiting for the board');
+  const about = name => events.headers.get('X-' + name) || '';
+  status(online ? 'Connected to ' + (about('Machine') || 'the board') + ' on ' + about('Port') : 'Waiting for ' + (about('Port') || 'the board'),
+    online, online ? [about('Port-Title'), about('Version') && 'Micro Smalltalk ' + about('Version')].filter(Boolean).join('\n') : '');
   if (events.headers.get('X-Code') !== codeVersion) await loadCode();
   if (!online) { processes = []; drawProcesses(); return; }
   await loadProcesses();
@@ -630,7 +632,7 @@ async function look() {
   }
   if (!$('debugger').hidden) await refreshDebugger();
 }
-function status(text) { $('board').textContent = text; $('board').classList.toggle('off', text !== 'Connected'); }
+function status(text, good = false, title = '') { Object.assign($('board'), {textContent: text, title}); $('board').classList.toggle('off', !good); }
 
 tab('browser');
 (async () => { for (;;) { await run(look); await sleep(700); } })();

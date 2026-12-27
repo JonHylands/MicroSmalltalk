@@ -27,6 +27,17 @@ void hal_pace(uint32_t ns); /* wait until so much time has passed since the last
 /* These answer NULL, or what is wrong. */
 /* High for high_ns out of each 1/hz second. hz 0: stop, low. */
 const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns);
+/* Have the hardware measure the pulses, high, that arrive at a pin. Those that are
+ * shorter or longer than this are ignored. Until the pin is used for something else. */
+const char *hal_pulses(uint32_t pin, uint32_t min_us, uint32_t max_us);
+/* The last one: its width, and the time from the one before; 0 if there was none.
+ * False if the pin does not do this. */
+typedef struct { uint32_t width, period; uint64_t end; /* hal_microseconds */ } HalPulse;
+bool hal_pulse(uint32_t pin, HalPulse *pulse);
+/* Have the hardware count the edges of a quadrature encoder. It is known by pin a. */
+const char *hal_encoder(uint32_t a, uint32_t b);
+bool hal_encoder_read(uint32_t a, int32_t *count); /* false if there is none */
+bool hal_encoder_set(uint32_t a, int32_t count);
 /* 0 to 4095, or millivolts */
 const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value);
 #define HAL_NO_PIN UINT32_MAX
