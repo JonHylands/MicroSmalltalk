@@ -131,6 +131,30 @@ try {
   await click('print-it');
   await until(`document.getElementById('workspace-text').value === '3 + 4 7'`, 'print it');
 
+  /* Something endless, and the transcript */
+  await type('workspace-text', "[Smalltalk wait: 20] repeat");
+  await click('do-it');
+  await js(`document.getElementById('transcript').textContent = 'tick '.repeat(2000)`); /* this VM prints elsewhere */
+  await click('expand');
+  await until(`document.querySelector('main').firstElementChild.id === 'transcript-pane' && document.getElementById('browser').offsetWidth === 0 && document.getElementById('transcript').offsetWidth > 700`, 'expanded');
+  await until(`!document.getElementById('stop-it').disabled`, 'stop can be used');
+  await until(has('workspace-message', 'still running'));
+  await shot('transcript');
+  await click('stop-it');
+  await until(`document.getElementById('stop-it').disabled && document.getElementById('workspace-message').hidden`, 'stopped');
+  await click('clear');
+  await until(`document.getElementById('transcript').textContent === ''`, 'cleared');
+  await click('expand');
+  await until(`document.getElementById('browser').offsetWidth > 700 && document.getElementById('side').lastElementChild.id === 'transcript-pane'`, 'shrunk');
+  await type('workspace-text', '5 + 4');
+  await click('print-it');
+  await until(`document.getElementById('workspace-text').value === '5 + 4 9'`, 'the workspace is free again');
+  await type('workspace-text', '[true] whileTrue');
+  await click('do-it');
+  await until(`!document.getElementById('stop-it').disabled`, 'a loop that never waits');
+  await click('stop-it');
+  await until(`document.getElementById('stop-it').disabled`, 'stopped as well');
+
   /* An error in a process opens the debugger. */
   await type('workspace-text', "p := [M safely: [M start: 9]] newProcess. p name: 'job'; resume");
   await click('do-it');

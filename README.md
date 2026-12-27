@@ -157,6 +157,9 @@ pull-up resistors, which most sensor boards have; those in the chip are too weak
 for more than a quick try. A sensor that does not answer is a `DeviceError`, which
 `on:do:` can handle (see "Exceptions"); `isThere:` answers a Boolean instead.
 
+`examples/imu` is a class for a real sensor, the ICM20948: acceleration, rotation and
+magnetic field.
+
 On the ESP32-S3 any free pin can do any of this, except that analog inputs are pins 1 to 20
 without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F405:
 
@@ -266,7 +269,8 @@ its file as well.
 
 Every change, in either direction, is first added to `changes.st`, in Smalltalk-80
 chunk format (`-l` for another name). `-1` sends the changes once and exits, for use
-in scripts and by other tools. `-d` chooses the device.
+in scripts and by other tools. With several boards on USB, `-d` chooses one by a part of
+its name, such as `-d ESP` or `-d STM32`, or by its device.
 
 The same works with a program running on Linux:
 
@@ -289,8 +293,11 @@ a new class gets its own file. Methods added to base classes go to a file such a
 edited elsewhere; the page follows. A class can only be deleted by deleting its file.
 
 **Workspace.** Do it, print it or inspect it: the selection, or the line of the cursor.
-Each runs in a process of its own, so an error in it can be debugged. Global variables
-stay, temporary ones do not.
+Each runs in a process of its own, so an error in it can be debugged. Only one runs at a
+time, and Stop ends it; Ctrl-C in the terminal does not. What it has forked goes on.
+Global variables stay, temporary ones do not.
+
+**Transcript.** What the board prints. Expand gives it the place of the browser.
 
 **Debugger.** A process that stops at an error or a `self halt` opens in it.
 

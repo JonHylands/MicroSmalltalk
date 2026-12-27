@@ -198,17 +198,39 @@ static bool open_socket(const char *name)
     return fd >= 0;
 }
 
-static bool open_line(void)
+static bool is_place(const char *s) { return s[0] == '/' || strchr(s, ':'); }
+
+/* The board on USB that -d means, or the only one. If there are several, the one
+ * from before, but never a guess: *several is set, and they are listed if `list`. */
+static char board[300];
+static const char *find_board(bool list, bool *several)
 {
     glob_t g = {0};
-    const char *path = device;
-    /* An STM32, or else an ESP32-S3 */
-    if (!path) {
-        glob("/dev/serial/by-id/usb-MicroSmalltalk_*", 0, NULL, &g);
-        glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*", GLOB_APPEND, NULL, &g);
-        if (g.gl_pathc) path = g.gl_pathv[0];
+    char before[sizeof board];
+    size_t n = 0;
+    bool still = false;
+    glob("/dev/serial/by-id/usb-MicroSmalltalk_*", 0, NULL, &g);
+    glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*", GLOB_APPEND, NULL, &g);
+    strcpy(before, board);
+    for (size_t i = 0; i < g.gl_pathc; i++) {
+        const char *name = strrchr(g.gl_pathv[i], '/') + 1;
+        if (device && !strcasestr(name, device)) continue;
+        n++;
+        still = still || strcmp(g.gl_pathv[i], before) == 0;
+        snprintf(board, sizeof board, "%s", g.gl_pathv[i]);
+        if (list) fprintf(stderr, "  %s\n", name);
     }
-    if (!path) { errno = ENOENT; return false; }
+    globfree(&g);
+    if (n != 1) strcpy(board, before);
+    *several = n > 1 && !still;
+    return n == 1 || (n > 1 && still) ? board : NULL;
+}
+
+static bool open_line(void)
+{
+    bool several;
+    const char *path = device && is_place(device) ? device : find_board(false, &several);
+    if (!path) { errno = several ? ENOTUNIQ : ENOENT; return false; }
     bool ok;
     if (path[0] != '/' && strchr(path, ':')) {
         ok = open_socket(path);
@@ -225,7 +247,6 @@ static bool open_line(void)
         }
     }
     int error = errno;
-    globfree(&g);
     if (!ok) hang_up();
     if (ok) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     incoming.pos = 0;
@@ -1221,7 +1242,7 @@ static int session(void)
     bool told = false, lost = false;
     for (;;) {
         while (!quit && !open_line()) {
-            if (once || !told) note("%s: %s%s", device ? device : "the board", errno == EBUSY ? "in use by another program" : strerror(errno),
+            if (once || !told) note("%s: %s%s", device ? device : "the board", errno == EBUSY ? "in use by another program" : errno == ENOTUNIQ ? "there are several boards; choose one with -d" : strerror(errno),
                                     once ? "" : "; waiting for it");
             told = true;
             if (once) return 1;
@@ -1238,7 +1259,7 @@ static int session(void)
         uint32_t asked = 0, uptime_before = 0;
         bool changed = false, ok = true;
         if (greet(typed)) {
-            if (told || !once) note("connected to %s", device ? device : "the board");
+            if (told || !once) note("connected to %s", device && is_place(device) ? device : strrchr(board, '/') + 1);
             told = false;
             uptime_before = uptime;
             forget(&seen_typed);
@@ -1316,8 +1337,8 @@ int main(int argc, char **argv)
                             "  -p         put methods that were edited on the board into the files\n"
                             "  -f         discard such edits when they differ from the files\n"
                             "  -l FILE    where to log every change (default changes.st)\n"
-                            "  -d DEVICE  serial device, or host:port of \"mst -l port\"; the default is\n"
-                            "             the first board on USB\n", argv[0]);
+                            "  -d DEVICE  serial device, part of the name of a board on USB, or host:port of\n"
+                            "             \"mst -l port\"; not needed if there is only one board\n", argv[0]);
             return 2;
         }
     }
@@ -1325,7 +1346,12 @@ int main(int argc, char **argv)
     nargs = (size_t)(argc - optind);
     if (pull && force) { fputs("-p and -f contradict each other\n", stderr); return 2; }
     if (once && !nargs) { fputs("-1 needs class files\n", stderr); return 2; }
-    if (device && device[0] != '/' && !strchr(device, ':')) { fputs("-d needs /dev/... or host:port\n", stderr); return 2; }
+    bool several = false;
+    if (!(device && is_place(device)) && !find_board(false, &several) && several) {
+        fputs("There are several boards. Choose one with -d and a part of its name, such as -d ESP or -d STM32:\n", stderr);
+        find_board(true, &several);
+        return 2;
+    }
     if (port < 0) { fputs("-w needs a port number, such as 8001\n", stderr); return 2; }
     if (once && port) { fputs("-1 and -w do not go together\n", stderr); return 2; }
     web = port && web_open(port);

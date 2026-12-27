@@ -53,7 +53,9 @@ td.empty{white-space:normal}
 tr[data-go]{cursor:pointer}tr[data-go]:hover{background:var(--faint)}
 .value{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
 tr[aria-selected=true]{background:var(--ink)!important;color:var(--paper)}tr[aria-selected=true] .bad{color:inherit}
-#output{margin:0;padding:7px 10px;font:13px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;flex:1}
+h2 span{display:flex;gap:6px}h2 button{background:none;border-color:var(--paper);padding:0 8px;font-size:13px;font-weight:400}h2 button:hover:enabled{background:var(--paper);color:var(--ink)}
+main.expanded>#browser,main.expanded>#debugger{display:none}main.expanded>#side{grid-template-rows:minmax(110px,1fr) minmax(150px,1.3fr)}
+#transcript{margin:0;padding:7px 10px;font:13px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;flex:1}
 #debug-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(100px,30%) minmax(0,1fr) minmax(110px,34%);flex:1;min-height:0}
 #debug-body>div{display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--rule)}
 #debug-body>.wide{grid-column:1/-1}#inspect{border-left:1px solid var(--rule)}
@@ -105,8 +107,8 @@ tr[aria-selected=true]{background:var(--ink)!important;color:var(--paper)}tr[ari
 <div id="side">
 <section class="pane"><h2>Processes</h2><div class="scroll"><table><tbody id="processes"></tbody></table></div></section>
 <section class="pane"><h2>Workspace</h2><div class="edit" id="workspace"></div><div class="message" id="workspace-message" role="status" hidden></div>
-<div class="row"><button id="do-it" title="Ctrl-D">Do it</button><button id="print-it" title="Ctrl-P">Print it</button><button id="inspect-it">Inspect it</button></div></section>
-<section class="pane"><h2>Output</h2><pre id="output"></pre></section>
+<div class="row"><button id="do-it" title="Ctrl-D">Do it</button><button id="print-it" title="Ctrl-P">Print it</button><button id="inspect-it">Inspect it</button><button id="stop-it" title="End what was started here and is still running" disabled>Stop</button></div></section>
+<section class="pane" id="transcript-pane"><h2>Transcript <span><button id="clear">Clear</button><button id="expand" aria-pressed="false">Expand</button></span></h2><pre id="transcript"></pre></section>
 </div>
 </main>
 <script>
@@ -328,6 +330,9 @@ async function loadProcesses() {
   for (let i = 0; i + 5 < f.length; i += 6) processes.push({handle: f[i], name: f[i + 1], priority: f[i + 2], state: f[i + 3], stops: f[i + 4], error: f[i + 5]});
   drawProcesses();
 }
+/* What the workspace started. One that stands at an error belongs to the debugger. */
+const stillRunning = 'It is still running. Stop ends it.';
+const evaluating = () => processes.filter(p => p.name === 'evaluation' && !stopped(p) && p.state !== 'failed');
 function drawProcesses() {
   fill($('processes'), processes.length ? processes.map(p => {
     const row = el('tr', {}, el('td', {textContent: p.name || 'process ' + p.handle}), el('td', {textContent: p.state, className: p.state === 'halted' || p.error ? 'bad' : '', title: p.error}),
@@ -340,11 +345,29 @@ function drawProcesses() {
     return row;
   }) : [el('tr', {}, el('td', {textContent: online ? 'Nothing runs.' : 'No board.', className: 'empty'}))]);
   const n = processes.filter(p => p.state === 'halted').length;
+  $('stop-it').disabled = !evaluating().length;
+  if ($('stop-it').disabled && $('workspace-message').textContent === stillRunning) message('workspace-message', '');
   $('tab-debugger').textContent = n ? `Debugger (${n})` : 'Debugger';
 }
 
+/* ---- The transcript, which can take the place of the browser and debugger ---- */
+const atEnd = e => e.scrollHeight - e.scrollTop - e.clientHeight < 30;
+function expand(yes) {
+  const main = document.querySelector('main'), pane = $('transcript-pane'), out = $('transcript');
+  if (main.classList.contains('expanded') === yes) return;
+  const end = atEnd(out), top = out.scrollTop;
+  main.classList.toggle('expanded', yes);
+  if (yes) main.prepend(pane); else $('side').append(pane);
+  out.scrollTop = end ? out.scrollHeight : top;
+  $('expand').textContent = yes ? 'Shrink' : 'Expand';
+  $('expand').ariaPressed = String(yes);
+}
+$('expand').onclick = () => expand($('expand').ariaPressed !== 'true');
+$('clear').onclick = () => { $('transcript').textContent = ''; };
+
 /* ---- The debugger ---- */
 function tab(name) {
+  expand(false);
   for (const t of ['browser', 'debugger']) { $(t).hidden = t !== name; $('tab-' + t).ariaSelected = String(t === name); }
   (name === 'browser' ? code : frameCode).draw();
 }
@@ -511,7 +534,7 @@ function fixAndRestart() {
 $('frame-accept').onclick = fixAndRestart;
 
 /* ---- Evaluating ---- */
-let evaluation = Math.floor(Math.random() * 1e8);
+let evaluation = Math.floor(Math.random() * 1e8), stopping = false;
 async function evaluate(text, process = '', frame = 0) {
   const number = ++evaluation;
   await link('E', number, process, frame, text);
@@ -519,7 +542,7 @@ async function evaluate(text, process = '', frame = 0) {
     const r = await link('V', number);
     if (r[0] === 'done') return {handle: r[1], text: r[2]};
     if (r[0] === 'error') throw new Error(r[1]);
-    if (i > 40) return null;
+    if (i > 40 || stopping) return null;
     await sleep(i < 10 ? 10 : 50);
   }
 }
@@ -533,26 +556,39 @@ $('frame-eval-go').onclick = () => run(async () => {
 });
 $('frame-eval').onkeydown = e => { if (e.key === 'Enter') $('frame-eval-go').onclick(); };
 
-async function workspace(what) {
+/* What is selected at the click counts, though its turn may come later. */
+function workspace(what) {
   const a = space.area;
   let from = a.selectionStart, to = a.selectionEnd;
   if (from === to) { from = a.value.lastIndexOf('\n', from - 1) + 1; to = (a.value + '\n').indexOf('\n', to); }
   const text = a.value.slice(from, to).trim();
-  if (!text) return;
+  if (text) run(() => workspaceEvaluate(what, text, to));
+}
+async function workspaceEvaluate(what, text, to) {
+  const a = space.area;
   message('workspace-message', '');
   try {
     const r = await evaluate(text);
-    if (!r) message('workspace-message', 'It is still running; see the processes.');
+    if (!r) { message('workspace-message', stillRunning); await loadProcesses(); }
     else if (what === 'print') { a.setRangeText(' ' + r.text, to, to, 'select'); a.focus(); space.draw(); localStorage.workspace = a.value; }
     else if (what === 'inspect') { debug.inspect = r.handle ? {handle: r.handle, title: 'result', path: []} : null; tab('debugger'); await drawInspector(); if (!r.handle) message('workspace-message', r.text); }
   } catch (e) { message('workspace-message', e.message, true); }
 }
-$('do-it').onclick = () => run(() => workspace('do'));
-$('print-it').onclick = () => run(() => workspace('print'));
-$('inspect-it').onclick = () => run(() => workspace('inspect'));
+$('stop-it').onclick = () => {
+  stopping = true;
+  run(async () => {
+    stopping = false;
+    await loadProcesses();
+    for (const p of evaluating()) await link('A', p.handle, p.stops, 't', 0);
+    await loadProcesses();
+  });
+};
+$('do-it').onclick = () => workspace('do');
+$('print-it').onclick = () => workspace('print');
+$('inspect-it').onclick = () => workspace('inspect');
 space.area.addEventListener('keydown', e => {
   const what = (e.ctrlKey || e.metaKey) && {d: 'do', p: 'print', i: 'inspect'}[e.key];
-  if (what) { e.preventDefault(); run(() => workspace(what)); }
+  if (what) { e.preventDefault(); workspace(what); }
 });
 space.area.addEventListener('input', () => { localStorage.workspace = space.value; });
 space.set(localStorage.workspace ?? '"Select code, or put the cursor in a line"\n3 + 4\nProcessor processes');
@@ -573,9 +609,9 @@ async function look() {
   let events;
   try { events = await fetch('/events?' + next); } catch { online = false; processes = []; status('mstlink is not running'); drawProcesses(); return; }
   next = +events.headers.get('X-Next');
-  const text = await events.text(), out = $('output');
+  const text = await events.text(), out = $('transcript');
   if (text) {
-    const end = out.scrollHeight - out.scrollTop - out.clientHeight < 30;
+    const end = atEnd(out);
     out.textContent = (out.textContent + text).slice(-60000);
     if (end) out.scrollTop = out.scrollHeight;
   }

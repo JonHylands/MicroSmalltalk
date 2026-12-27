@@ -1,0 +1,104 @@
+"An ICM20948 motion sensor: acceleration, rotation and magnetic field. They all use the
+same axes, which are right-handed: with x to the right and z towards you, y points up.
+On Adafruit's board the arrow for y is printed the other way round."!
+
+Object subclass: #ICM20948
+    instanceVariableNames: 'i2c address offset'!
+
+!ICM20948 class methodsFor: 'instance creation'!
+on: anI2C
+    ^self on: anI2C address: 16r69!
+
+on: anI2C address: aNumber
+    "The address is 16r68 if the pin AD0 is low."
+    ^self new setI2C: anI2C address: aNumber; start; yourself! !
+
+!ICM20948 methodsFor: 'initialization'!
+setI2C: anI2C address: aNumber
+    i2c := anI2C.
+    address := aNumber.
+    offset := #(0 0 0)!
+
+start
+    "Up to 4 g, 500 degrees a second, and about 50 Hz of bandwidth."
+    self bank: 0.
+    (self register: 0) = 16rEA ifFalse: [^DeviceError signal: 'this is not an ICM20948'].
+    self register: 16r06 put: 16r80. "reset"
+    Smalltalk wait: 100.
+    self register: 16r06 put: 16r01. "awake, best clock"
+    Smalltalk wait: 40.
+    self bank: 2.
+    self register: 16r01 put: 16r1B. "gyroscope"
+    self register: 16r14 put: 16r1B. "accelerometer"
+    self bank: 0.
+    self register: 16r0F put: 16r02. "the magnetometer is a device of its own, on the same bus"
+    (i2c byteFrom: 16r0C register: 16r01) = 16r09 ifFalse: [^DeviceError signal: 'the magnetometer does not answer'].
+    i2c byte: 16r01 to: 16r0C register: 16r32. "reset"
+    Smalltalk wait: 10.
+    i2c byte: 16r08 to: 16r0C register: 16r31. "100 readings a second"
+    Smalltalk wait: 50! !
+
+!ICM20948 methodsFor: 'reading'!
+acceleration
+    "x y z in thousandths of g. At rest, the axis that points up reads 1000."
+    ^(self three: 16r2D) collect: [:each | each * 1000 // 8192]!
+
+rotation
+    "x y z in thousandths of a degree per second."
+    | raw |
+    raw := self three: 16r33.
+    ^{self rate: raw at: 1. self rate: raw at: 2. self rate: raw at: 3}!
+
+magneticField
+    "x y z in nanotesla. The earth's is 25000 to 65000, but metal and motors nearby add
+    their own."
+    | bytes |
+    bytes := i2c read: 8 from: 16r0C register: 16r11. "the last byte lets it go on"
+    ((bytes at: 8) bitAnd: 8) = 0 ifFalse: [^DeviceError signal: 'the magnetic field is too strong'].
+    ^{(bytes shortAt: 1 bigEndian: false) * 150.
+      (bytes shortAt: 3 bigEndian: false) * -150.
+      (bytes shortAt: 5 bigEndian: false) * -150}!
+
+temperature
+    "Of the chip, in thousandths of a degree Celsius."
+    ^((i2c read: 2 from: address register: 16r39) shortAt: 1 bigEndian: true) * 1000 // 334 + 21000! !
+
+!ICM20948 methodsFor: 'calibration'!
+calibrate
+    "Keep it still for a second. What the gyroscope shows now is zero."
+    | x y z raw |
+    x := y := z := 0.
+    200 timesRepeat: [
+        raw := self three: 16r33.
+        x := x + (raw at: 1).
+        y := y + (raw at: 2).
+        z := z + (raw at: 3).
+        Smalltalk wait: 5].
+    offset := {x. y. z}! !
+
+!ICM20948 methodsFor: 'showing'!
+show
+    "Five times a second, until Ctrl-C."
+    [Transcript show: 'acceleration ' , self acceleration printString ,
+        ' rotation ' , self rotation printString ,
+        ' field ' , self magneticField printString; cr.
+     Smalltalk wait: 200] repeat! !
+
+!ICM20948 methodsFor: 'private'!
+bank: aNumber
+    self register: 16r7F put: aNumber * 16!
+
+register: aNumber
+    ^i2c byteFrom: address register: aNumber!
+
+register: aNumber put: aByte
+    i2c byte: aByte to: address register: aNumber!
+
+three: register
+    | bytes |
+    bytes := i2c read: 6 from: address register: register.
+    ^{bytes shortAt: 1 bigEndian: true. bytes shortAt: 3 bigEndian: true. bytes shortAt: 5 bigEndian: true}!
+
+rate: raw at: i
+    "offset is the sum of 200 readings, and 65.5 are a degree per second."
+    ^(raw at: i) * 200 - (offset at: i) * 10 // 131! !
