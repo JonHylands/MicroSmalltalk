@@ -244,7 +244,7 @@ static void take_interrupt(VM *vm, uint64_t now)
     if (!vm->idle) {
         if (vm->active == vm->prompt) {
             vm->interrupt = false;
-            vm_error(vm, "interrupted");
+            vm_raise(vm, ERROR_FINAL, "interrupted");
         }
         if (state(vm, vm->prompt) != P_READY) enter(vm, vm->prompt, P_READY);
     }
@@ -253,7 +253,7 @@ static void take_interrupt(VM *vm, uint64_t now)
     } else if (now - vm->interrupt_at >= HOG_MICROSECONDS && vm->active && vm->active != vm->prompt && runnable(vm, vm->active)) {
         vm->interrupt = false;
         vm->interrupt_at = 0;
-        vm_error(vm, "interrupted");
+        vm_raise(vm, ERROR_FINAL, "interrupted");
     }
 }
 
@@ -389,6 +389,12 @@ static void keep_error(VM *vm, void *ctx)
     om_store(vm, vm->active, PROCESS_ERROR, new_string(vm, C_String, why, (uint32_t)strlen(why)));
 }
 
+void process_ready(VM *vm)
+{
+    set_field(vm, vm->active, PROCESS_STATE, P_READY);
+    om_store(vm, vm->active, PROCESS_SUSPENDED, OOP_FALSE);
+}
+
 /* The active process, not the prompt, called vm_error. Afterwards it is
  * failed, or on its way there. */
 void process_failed(VM *vm)
@@ -405,8 +411,7 @@ void process_failed(VM *vm)
     vm->write(vm->write_ctx, "\n", 1);
     traceback(vm);
     if (ending(vm, p) != END_UNDERWAY || om_get(vm, p, PROCESS_ERROR) == OOP_NIL) (void)vm_inside(vm, keep_error, why); /* if there is memory */
-    set_field(vm, p, PROCESS_STATE, P_READY); /* it may have been about to wait */
-    om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+    process_ready(vm);
     /* If it comes here again without having run, there is no memory to hold it. */
     if (debugger_there(vm) && om_get(vm, p, PROCESS_HOLD) == OOP_NIL && ending(vm, p) != END_UNDERWAY && vm->nframes) {
         hold(vm, HOLD_ERROR);
@@ -438,17 +443,18 @@ static void set_goal(oop *temps, uint32_t home, int32_t goal)
     temps[UNWIND_GOAL] = int_oop(goal);
 }
 
-static void restart_frame(VM *vm, uint32_t i);
+static void restart_frame(VM *vm, uint32_t i, oop receiver);
+static bool for_frame(int32_t goal) { return goal > 0 || goal == UNWIND_RESTART || goal == UNWIND_HANDLE; }
 
 void unwind(VM *vm, uint32_t home, int32_t goal, oop value)
 {
-    for (uint32_t i = vm->nframes; i-- > (goal > 0 || goal == UNWIND_RESTART ? home + 1 : 0);) {
+    for (uint32_t i = vm->nframes; i-- > (for_frame(goal) ? home + 1 : 0);) {
         const Frame *f = &vm->frames[i];
         if (f->is_block || !unwinds(vm, f->method)) continue;
         oop *temps = &vm->stack[f->base + 1], before = temps[UNWIND_GOAL];
         if (temps[UNWIND_DONE] != OOP_NIL) {
-            /* Leaving a cleanup block. A ^ there does not stop what it is part of. */
-            if (goal > 0 && is_int(before) && oop_int(before) <= 0) goal = oop_int(before);
+            /* Leaving a cleanup block. That does not stop the end of the process it is part of. */
+            if (for_frame(goal) && is_int(before) && !for_frame(oop_int(before))) goal = oop_int(before);
             continue;
         }
         set_goal(temps, home, goal);
@@ -467,7 +473,11 @@ void unwind(VM *vm, uint32_t home, int32_t goal, oop value)
         return;
     }
     if (goal == UNWIND_RESTART) {
-        restart_frame(vm, home);
+        restart_frame(vm, home, value);
+        return;
+    }
+    if (goal == UNWIND_HANDLE) {
+        handle_here(vm, home, value);
         return;
     }
     vm->sp = vm->nframes = 0;
@@ -484,7 +494,7 @@ static void unwind_from_outside(VM *vm)
         const Frame *f = &vm->frames[i];
         oop *temps = &vm->stack[f->base + 1];
         if (f->is_block || !unwinds(vm, f->method) || temps[UNWIND_DONE] == OOP_NIL) continue;
-        if (!is_int(temps[UNWIND_GOAL]) || oop_int(temps[UNWIND_GOAL]) > 0 || oop_int(temps[UNWIND_GOAL]) == UNWIND_RESTART) set_goal(temps, 0, UNWIND_TERMINATE);
+        if (!is_int(temps[UNWIND_GOAL]) || for_frame(oop_int(temps[UNWIND_GOAL]))) set_goal(temps, 0, UNWIND_TERMINATE);
         return;
     }
     unwind(vm, 0, UNWIND_TERMINATE, OOP_NIL);
@@ -643,8 +653,9 @@ bool step_here(VM *vm)
     return true;
 }
 
-/* All above has been unwound. If the method has been changed, use the new one. */
-static void restart_frame(VM *vm, uint32_t i)
+/* All above has been unwound. If the method has been changed, use the new one.
+ * A receiver comes from retry, and nil from the debugger. */
+static void restart_frame(VM *vm, uint32_t i, oop receiver)
 {
     Frame *f = &vm->frames[i];
     oop m = f->method, cls = om_get(vm, m, METHOD_CLASS), selector = om_get(vm, m, METHOD_SELECTOR);
@@ -655,9 +666,13 @@ static void restart_frame(VM *vm, uint32_t i)
     MethodInfo info = method_info(vm, m);
     vm->nframes = i + 1;
     vm->sp = f->base + 1 + info.nargs;
-    if (vm->sp + (info.ntemps - info.nargs) + info.maxstack > STACK_OOPS) vm_error(vm, "stack overflow (recursion too deep)");
+    if (vm->sp + (info.ntemps - info.nargs) + info.maxstack > STACK_OOPS) vm_raise(vm, ERROR_ROOM, "stack overflow (recursion too deep)");
     while (vm->sp < f->base + 1 + info.ntemps) vm->stack[vm->sp++] = OOP_NIL;
     *f = (Frame){.method = m, .env = OOP_NIL, .home = (uint16_t)i, .code = (uint16_t)((METHOD_FIXED + info.nlits) * 4), .base = f->base};
+    if (receiver != OOP_NIL) {
+        vm->stack[f->base] = receiver;
+        return;
+    }
     vm->stepper = vm->active;
     vm->step_frame = i;
     vm->step_fresh = false;

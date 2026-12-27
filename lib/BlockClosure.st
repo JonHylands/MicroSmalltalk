@@ -50,3 +50,12 @@ ifCurtailed: aBlock
     done := true.
     id == nil ifFalse: [aBlock value. self unwindTo: home id: id with: result].
     ^result! !
+
+!BlockClosure methodsFor: 'exceptions'!
+on: exceptionClass do: handlerBlock
+    "Answer my value. If an exception of that class, or ExceptionSet, is signaled
+    meanwhile, evaluate handlerBlock with it; I answer the value of that instead,
+    unless it resumes, retries or passes. The VM knows this method and its variable,
+    see exceptions.c."
+    | done |
+    ^self value! !

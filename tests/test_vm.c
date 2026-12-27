@@ -580,6 +580,59 @@ static void interrupt_soon(VM *vm)
     setitimer(ITIMER_REAL, &once, NULL);
 }
 
+/* Random code that signals, handles, returns, cleans up and switches in every
+ * combination. Again the sanitizers and asserts are the test. */
+static uint32_t random_below(uint32_t *seed, uint32_t n) { return (*seed = *seed * 1664525u + 1013904223u) >> 8 & 0xFFFF ? (*seed >> 8 & 0xFFFF) % n : 0; }
+static void random_code(char *to, size_t size, int depth, bool handler, uint32_t *seed)
+{
+    static const char *const leaves[] = {"3", "(1 / 0)", "nil foo", "(Notification signal: 'a')", "Error signal", "Processor yield", "(Array new: 90)", "7 deep", "(x := 'a' , 'b')", "(Smalltalk garbageCollect. 1)"};
+    static const char *const shapes[] = {
+        "([%s. 2] on: Error do: [:e | %s])", "([%s] on: Notification, ZeroDivide do: [:e | %s])", "([%s] on: Exception do: [:e | %s])", "([%s] on: Error do: [:e | %s])",
+        "([%s. 5] ensure: [%s])", "([%s] ifCurtailed: [%s])", "(5 try: [%s. %s])", "[^%s + %s] value", "{%s. %s}", "([%s. %s] fork)", "(m critical: [%s. %s])",
+    };
+    static const char *const handlers[] = {"(e return: %s)", "(e retryUsing: [%s])", "(e resume: %s)", "{e pass. %s}", "{e outer. %s}", "{e signal. %s}", "(n := n + 1. n < 4 ifTrue: [e retry]. %s)", "(y := e. %s)"};
+    char a[1500], b[1500];
+    if (depth == 0) { snprintf(to, size, "%s", leaves[random_below(seed, sizeof leaves / sizeof *leaves)]); return; }
+    if (handler && random_below(seed, 3)) {
+        random_code(a, sizeof a, depth - 1, true, seed);
+        snprintf(to, size, handlers[random_below(seed, sizeof handlers / sizeof *handlers)], a);
+        return;
+    }
+    uint32_t shape = random_below(seed, sizeof shapes / sizeof *shapes);
+    random_code(a, sizeof a, (int)random_below(seed, (uint32_t)depth), handler, seed);
+    random_code(b, sizeof b, depth - 1, handler || shape < 4, seed);
+    snprintf(to, size, shapes[shape], a, b);
+}
+static void test_random_exceptions(int rounds, uint32_t seed)
+{
+    signal(SIGALRM, on_timer);
+    setitimer(ITIMER_REAL, &(struct itimerval){{0, 5000}, {0, 5000}}, NULL);
+    VM *vm = NULL;
+    int good = 0;
+    for (int i = 0; i < rounds; i++) {
+        if (i % 200 == 0) {
+            fuzz_vm = NULL;
+            vm_delete(vm);
+            /* Sometimes there is hardly any memory. */
+            vm = i % 600 == 0 ? new_vm(64 * 1024, 4096) : i % 600 == 200 ? new_vm(3000 + random_below(&seed, 4000), 4096) : new_vm(32 * 1024, 1000 + random_below(&seed, 150));
+            run(vm, "n := x := y := 0. m := Semaphore forMutualExclusion");
+            run(vm, "SmallInteger compile: 'deep ^self deep'");
+            run(vm, "SmallInteger compile: 'try: aBlock [aBlock value. ^1] on: Error do: [:e | ^e signal]. ^3'");
+            fuzz_vm = vm;
+        }
+        char code[1500], line[1600];
+        random_code(code, sizeof code, 1 + (int)random_below(&seed, 6), false, &seed);
+        snprintf(line, sizeof line, "n := 0. m := Semaphore forMutualExclusion. Processor terminateOthers. %s", code);
+        good += run(vm, line);
+        checks++;
+    }
+    setitimer(ITIMER_REAL, &(struct itimerval){{0, 0}, {0, 0}}, NULL);
+    fuzz_vm = NULL;
+    vm_delete(vm);
+    printf("random exceptions: %d of %d evaluated without error\n", good, rounds);
+    check(good > rounds / 20 && good < rounds, "both kinds happened");
+}
+
 /* Random token soup: the sanitizers and asserts are the test. */
 static void test_fuzz(int rounds, uint32_t seed)
 {
@@ -1080,6 +1133,8 @@ static void test_hardware(void)
     expect(vm, "i scan", "(104)");
     expect_hw(vm, "i read: 2 from: 50 register: 1", "!no I2C device answers", "[64- ];");
     expect(vm, "i write: #[1] to: 50", "!no I2C device answers");
+    expect(vm, "[i read: 2 from: 50] on: DeviceError do: [:e | e class]", "DeviceError");
+    expect(vm, "[i read: 2 from: 500] on: DeviceError do: [:e | e class]", "!address is 0 to 127");
     expect(vm, "i read: 2 from: 128", "!0 to 127");
     expect(vm, "i read: -1 from: 104", "!count must be");
     expect(vm, "i read: 1 from: 104 register: 256", "!a register number");
@@ -1246,6 +1301,70 @@ static const char *const unwind_snippets[][2] = {
     {"BlockClosure compile: 'ensure: aBlock | r | r := self value. aBlock value. ^r'. log := ''. {[3] ensure: [t value: 1]. log}", "(3 '1 ')"}, {"BlockClosure removeSelector: #ensure:. 1", "1"},
 };
 
+/* And these. */
+static const char *const exception_snippets[][2] = {
+    {"log := ''. t := [:x | log := log , x printString , ' ']. s := Semaphore new. p := q := x := n := nil. 0", "0"},
+    {"[3] on: Error do: [:e | 4]", "3"}, {"[1 / 0. 3] on: Error do: [:e | 4]", "4"}, {"[1 / 0] on: Error do: [5]", "5"}, {"[nil foo] on: ZeroDivide do: [5]", "!#foo"},
+    {"[1 / 0] on: Exception do: [:e | {e class. e messageText. e description}]", "(ZeroDivide 'SmallInteger>>#/: division by zero' 'SmallInteger>>#/: division by zero')"},
+    {"[nil foo: 3 bar: 4] on: Error do: [:e | {e class. e message selector. e message arguments. e receiver}]", "(MessageNotUnderstood #foo:bar: (3 4) nil)"},
+    {"[#(1 2) at: 3] on: Error do: [:e | e messageText]", "'Array>>#at:: index out of bounds'"}, {"[self error: 'oh'] on: Error do: [:e | e messageText]", "'oh'"},
+    {"[Error signal: 'a'] on: Error do: [:e | e messageText]", "'a'"}, {"[Error new signal: 'b'] on: Error do: [:e | e messageText]", "'b'"},
+    {"[Error signal] on: Error do: [:e | {e messageText. e description}]", "(nil 'Error')"}, {"[Error new messageText: 'c'; signal] on: Error do: [:e | e description]", "'c'"},
+    {"[nil ifTrue: [3]] on: Error do: [:e | e messageText]", "'UndefinedObject is not a Boolean'"}, {"[[:a | a] value] on: Error do: [:e | e messageText]", "'block takes 1 argument, not 0'"},
+    {"[SmallInteger compile: 'x ^('] on: Error do: [:e | 6]", "6"}, {"[3 foo. 4] on: Error do: [:e | e resume: 5]", "4"},
+    /* Without a handler */
+    {"Error signal: 'd'", "!d"}, {"Error signal", "!Error"}, {"ZeroDivide signal: 'e'", "!e"}, {"Exception signal: 'f'", "!Exception: f"}, {"[1 / 0] on: Error do: [:e | e pass]", "!SmallInteger>>#/: division by zero"},
+    {"Notification signal", "nil"}, {"[Notification signal. 3] on: Error do: [:e | 4]", "3"},
+    {"Exception subclass: #Odd instanceVariableNames: 'why'. 0", "0"}, {"Odd subclass: #Odder. 0", "0"}, {"Odd signal: 'g'", "!Odd: g"}, {"[Odder signal: 'h'] on: Odd do: [:e | e class]", "Odder"}, {"[Odd signal: 'h'] on: Odder do: [:e | 1]", "!Odd: h"},
+    /* Which handler */
+    {"[[1 / 0] on: MessageNotUnderstood do: [:e | 1]] on: ZeroDivide do: [:e | 2]", "2"}, {"[[1 / 0] on: Error do: [:e | 1]] on: ZeroDivide do: [:e | 2]", "1"},
+    {"[1 / 0] on: MessageNotUnderstood , ZeroDivide do: [:e | 1]", "1"}, {"[nil foo] on: Notification , ZeroDivide , MessageNotUnderstood do: [:e | 2]", "2"}, {"[nil foo] on: Notification , (ZeroDivide , DeviceError) do: [:e | 2]", "!#foo"},
+    {"[1 / 0] on: 5 do: [:e | 1]", "!division by zero"}, {"[1 / 0] on: Error do: 5", "!#cull:"}, {"[1 / 0] on: Error do: [:a :b | 5]", "!takes 2 arguments"},
+    /* An error in a handler is for those outside */
+    {"[[1 / 0] on: Error do: [:e | nil bar]] on: Error do: [:e | e messageText]", "'UndefinedObject doesNotUnderstand: #bar'"}, {"[1 / 0] on: Error do: [:e | nil bar]", "!#bar"},
+    {"[[[1 / 0] on: Error do: [:e | nil bar]] on: ZeroDivide do: [:e | 1]] on: Error do: [:e | 2]", "2"}, {"[1 / 0] on: Error do: [:e | [nil bar] on: Error do: [:f | {e class. f class}]]", "(ZeroDivide MessageNotUnderstood)"},
+    {"[[1 / 0] on: Error do: [:e | [nil bar] on: ZeroDivide do: [:f | 1]]] on: Error do: [:e | e class]", "MessageNotUnderstood"},
+    /* return, resume, retry */
+    {"[1 / 0. 3] on: Error do: [:e | e return: 7. 8]", "7"}, {"[1 / 0. 3] on: Error do: [:e | e return. 8]", "nil"},
+    {"[(Notification signal: 'x') + 1] on: Notification do: [:e | e resume: 7. 9]", "8"}, {"[Notification signal. 5] on: Notification do: [:e | e resume]", "5"},
+    {"[Odd signal + 1] on: Odd do: [:e | e resume: 5]", "6"}, {"[1 + nil foo * 2] on: MessageNotUnderstood do: [:e | e resume: 5]", "12"}, {"[{1. nil foo: 2 bar: 3. 4}] on: Error do: [:e | e resume: 5]", "(1 5 4)"},
+    {"[1 / 0] on: Error do: [:e | e resume: 5]", "!cannot be resumed: SmallInteger"}, {"[[Error signal] on: Error do: [:e | e resume: 5]] on: Error do: [:e | 6]", "6"},
+    {"n := 0. [n := n + 1. n < 4 ifTrue: [1 / 0]. n] on: Error do: [:e | e retry]", "4"}, {"[1 / 0] on: Error do: [:e | e retryUsing: [99]]", "99"},
+    {"n := 0. [1 / 0] on: Error do: [:e | e retryUsing: [n := n + 1. n < 3 ifTrue: [1 / 0]. n]]", "3"},
+    {"x := nil. [1 / 0] on: Error do: [:e | x := e]. x return: 3", "!not being handled any more"}, {"x retry", "!not being handled any more"}, {"x pass", "!division by zero"}, {"Error new return: 3", "!not being handled"}, {"Error new retry", "!not being handled"},
+    {"x := Odd new. n := 0. 1 to: 50 do: [:i | [x signal] on: Odd do: [:e | n := n + 1]]. {n. [x signal] on: Odd do: [:e | e resume: 5]}", "(50 5)"},
+    /* pass and outer */
+    {"[[1 / 0] on: ZeroDivide do: [:e | e pass. 1]] on: Error do: [:e | {e class. 2}]", "(ZeroDivide 2)"}, {"[[Notification signal + 1] on: Notification do: [:e | e pass. 1]] on: Notification do: [:e | e resume: 5]", "6"},
+    {"[[Notification signal] on: Notification do: [:e | {e outer}]] on: Notification do: [:e | e resume: 5]", "(5)"}, {"[Notification signal] on: Notification do: [:e | {e outer}]", "(nil)"}, {"[{Notification signal}] on: Notification do: [:e | e pass]", "(nil)"},
+    {"[[{Odd signal}] on: Odd do: [:e | e resume: e outer + 1]] on: Odd do: [:e | e resume: 5]", "(6)"}, {"[[{Odd signal}] on: Odd do: [:e | e outer. e return: 3]] on: Odd do: [:e | e resume: 5]", "3"},
+    {"[[[{Odd signal}] on: Odd do: [:e | e pass]] on: Odd do: [:e | e pass]] on: Odd do: [:e | e resume: 5]", "(5)"}, {"n := 0. [[Odd signal] on: Odd do: [:e | n := n + 1. e pass]] on: Odd do: [:e | n < 3 ifTrue: [e retry]. n]", "3"},
+    /* ensure: runs after the handler has decided, before on:do: answers */
+    {"log := ''. x := [[1 / 0] ensure: [t value: 2]] on: Error do: [:e | t value: 1. 3]. {x. log}", "(3 '1 2 ')"}, {"log := ''. x := [[1 / 0] ifCurtailed: [t value: 2]] on: Error do: [:e | t value: 1. 3]. {x. log}", "(3 '1 2 ')"},
+    {"log := ''. x := [[Odd signal. 4] ensure: [t value: 2]] on: Odd do: [:e | t value: 1. e resume]. {x. log}", "(4 '1 2 ')"},
+    {"log := ''. n := 0. x := [[n := n + 1. n < 3 ifTrue: [1 / 0]. n] ensure: [t value: n]] on: Error do: [:e | e retry]. {x. log}", "(3 '1 2 3 ')"},
+    {"log := ''. x := [[1 / 0] on: Error do: [:e | [nil bar] ensure: [t value: 2]]] on: Error do: [:e | t value: 1. 3]. {x. log}", "(3 '1 2 ')"},
+    {"log := ''. x := [[1 / 0] ensure: [nil bar. t value: 5]] on: Error do: [:e | t value: e class. 3]. {x. log}", "(3 'ZeroDivide MessageNotUnderstood ')"},
+    {"log := ''. x := [[1 / 0] ensure: [[nil bar] on: Error do: [:e | t value: 2]. t value: 3]] on: Error do: [:e | t value: 1. 4]. {x. log}", "(4 '1 2 3 ')"},
+    {"log := ''. [[1 / 0] ensure: [t value: 1]] on: MessageNotUnderstood do: [:e | t value: 2]", "!division"}, {"log", "'1 '"}, {"log := ''. [[nil foo] ensure: [[1 / 0] on: Error do: [:e | t value: 1]]] value", "!#foo"}, {"log", "'1 '"},
+    {"SmallInteger compile: 'try: aBlock [aBlock value. ^1] on: Error do: [:e | ^2]. ^3'. {5 try: []. 5 try: [1 / 0]}", "(1 2)"}, {"m := Semaphore forMutualExclusion. [m critical: [1 / 0]] on: Error do: [:e | 0]. m critical: [8]", "8"},
+    /* No room for a handler on top */
+    {"SmallInteger compile: 'deep ^self deep'. SmallInteger compile: 'deepTry: t ^[[self deep] ensure: [t value: 1]] on: Error do: [:e | t value: 2. e messageText]'. log := ''. x := 3 deepTry: t. {x. log}", "('stack overflow (recursion too deep)' '1 2 ')"},
+    {"[3 deep] on: Error do: [:e | e resume: 4]", "!cannot be resumed"}, {"[[3 deep] on: Error do: [:e | e pass]] on: Error do: [:e | 5]", "5"}, {"n := 0. [n := n + 1. n < 3 ifTrue: [3 deep]. n] on: Error do: [:e | e retry]", "3"},
+    {"[3 deep] on: Error do: [:e | 3 deep]", "!recursion too deep"}, {"[3 deep] on: Error do: 5", "!must be a block"}, {"[3 deep] on: Error do: [6]", "6"}, {"[[3 deep] on: Error do: [:e | nil bar]] on: Error do: [:e | e message selector]", "#bar"},
+    {"[1 / 0] on: Error do: [:e | [3 deep] on: Error do: [:f | f description size]]", "35"}, {"SmallInteger compile: 'nested: n n = 0 ifTrue: [^1 / 0]. ^[self nested: n - 1] on: ZeroDivide do: [:e | e pass]'. [3 nested: 12] on: Error do: [:e | e class]", "ZeroDivide"},
+    {"SmallInteger compile: 'dig: n n = 0 ifTrue: [^1 / 0]. ^self dig: n - 1'. n := 0. 200 to: 260 do: [:i | [3 dig: i] on: Error do: [:e | n := n + 1]]. n", "61"},
+    {"x := nil. n := [[x := {x. Array new: 3000}] repeat] on: Error do: [:e | x := nil. e messageText]. n", "'out of memory: heap is full'"},
+    /* Processes */
+    {"n := 0. p := [[Smalltalk wait: 2. 1 / 0] on: Error do: [:e | Smalltalk wait: 2. n := 5]. n := n + 1] fork. Smalltalk wait: 60. {n. p state}", "(6 #terminated)"},
+    {"[[1 / 0] fork. Smalltalk wait: 1. 3] on: Error do: [:e | 4]", "?3"}, {"p := [[1 / 0] on: Error do: [:e | nil foo]] fork. Smalltalk wait: 20. {p state. p error}", "?(#failed 'UndefinedObject doesNotUnderstand: #foo')"},
+    {"p := [Odd signal: 'z'] fork. Smalltalk wait: 1. p error", "?'Odd: z'"}, {"x := nil. p := [[1 / 0] on: Error do: [:e | x := e. s wait]] fork. Smalltalk wait: 1. x return: 3", "!not being handled any more"},
+    {"log := ''. p terminate. p := [[[s wait] ensure: [t value: 1. 1 / 0]] on: Error do: [:e | t value: 2]] fork. Smalltalk wait: 1. p terminate. Smalltalk wait: 1. {log. p state}", "?('1 ' #failed)"},
+    {"log := ''. p := [[[s wait] ensure: [[1 / 0] on: Error do: [:e | t value: 1]. t value: 2]] on: Error do: [:e | t value: 3]] fork. Smalltalk wait: 1. p terminate. Smalltalk wait: 1. {log. p state}", "('1 2 ' #terminated)"},
+    {"1 to: 4 do: [:k | [20 timesRepeat: [[Processor yield. 1 / 0] on: Error do: [:e | Processor yield. n := n + 1]]. s signal] fork]. n := 0. 4 timesRepeat: [s wait]. n", "80"},
+    {"[self halt] on: Error do: [:e | 1]", "!no debugger"}, {"Exception new findHandler", "!for the system"}, {"[] unwindTo: 0 id: -4 with: 3", "!for the system"}, {"Error subclass: #Odd2. Error instanceVariableNames", "!#instanceVariableNames"},
+    {"Processor terminateOthers. Smalltalk garbageCollect. Processor processes size", "1"},
+};
+
 /* As expect; but ? means that error reports of processes come first. */
 static void expect_process(VM *vm, const char *original, const char *want)
 {
@@ -1271,6 +1390,17 @@ static void test_processes(void)
         for (size_t i = 0; i < sizeof process_snippets / sizeof process_snippets[0]; i++) expect_process(vm, process_snippets[i][0], process_snippets[i][1]);
     for (int again = 0; again < 2; again++)
         for (size_t i = 0; i < sizeof unwind_snippets / sizeof unwind_snippets[0]; i++) expect_process(vm, unwind_snippets[i][0], unwind_snippets[i][1]);
+    for (int again = 0; again < 2; again++)
+        for (size_t i = 0; i < sizeof exception_snippets / sizeof exception_snippets[0]; i++) expect_process(vm, exception_snippets[i][0], exception_snippets[i][1]);
+    /* Handling an error does not leave anything behind. */
+    expect(vm, "Smalltalk garbageCollect. n := Smalltalk objectCount. 300 timesRepeat: [[1 / 0] on: Error do: [:e | [e pass] on: Error do: [:f | f return: 3]]]. Smalltalk garbageCollect. Smalltalk objectCount - n < 9", "true");
+    /* Nor does Ctrl-C ask. */
+    interrupt_soon(vm);
+    expect(vm, "[[] repeat] on: Exception do: [:e | 3]", "!interrupted");
+    interrupt_soon(vm);
+    expect(vm, "[1 / 0] on: Error do: [:e | e retry]", "!interrupted");
+    run(vm, "Warning signal: 'hot'");
+    check(strcmp(out, "Warning: hot\nnil\n") == 0, "an unhandled warning is shown");
     /* Ctrl-C cleans up, and gets out of a cleanup that hangs. */
     interrupt_soon(vm);
     expect(vm, "log := ''. [[] repeat] ensure: [t value: 1]", "!interrupted");
@@ -1653,7 +1783,7 @@ static void test_link_requests(void)
     vm_delete(vm);
 
     /* Not much memory: requests may fail, but nothing breaks. */
-    vm = new_vm(9000, 960);
+    vm = new_vm(9000, 1040);
     vm->serve = serve_test;
     int refused = 0;
     ask(vm, LINK_CLASS, "Big\0Object\0\0", 13);
@@ -1846,6 +1976,16 @@ static void test_debugger(void)
     s = see(vm, "b");
     same(dbg(vm, LINK_ACTION, "%ld|%ld|r|0|", s.handle, s.stops), "!it stopped because of an error; restart one of its methods in the debugger, or terminate it", "resume after an error");
     same(dbg(vm, LINK_ACTION, "%ld|%ld|v|0|", s.handle, s.stops), "!it cannot go on after an error; restart one of its methods, or terminate it", "step after an error");
+
+    /* An error that is handled does not stop, and retry is not a step. */
+    start(vm, "h", "n := 0. n := [n := n + 1. n < 3 ifTrue: [1 / 0]. n * 10] on: ZeroDivide do: [:e | e retry]");
+    expect(vm, "n", "30");
+    start(vm, "u", "[[Calc zork] on: ZeroDivide do: [:e | 3]] ensure: [n := 31]");
+    s = see(vm, "u");
+    STATE(s, "halted");
+    expect(vm, "n", "30");
+    act(vm, "u", 't', 0);
+    expect(vm, "n", "31");
 
     /* Evaluate there, and change variables. */
     same(evaluate_in(vm, "b", 4, "x + n"), "7", "evaluate");
@@ -2065,6 +2205,7 @@ int main(int argc, char **argv)
         printf("RESET%c%c", 0, 0);
         LIST(process_snippets);
         LIST(unwind_snippets);
+        LIST(exception_snippets);
         return 0;
     }
     if (strcmp(section, "snippets") == 0) {
@@ -2106,8 +2247,10 @@ int main(int argc, char **argv)
         test_exhaustion();
     } else if (strcmp(section, "fuzz") == 0) {
         test_fuzz(argc > 3 ? atoi(argv[3]) : 100000, argc > 4 ? (uint32_t)atoi(argv[4]) : 12345);
+    } else if (strcmp(section, "exceptions") == 0) {
+        test_random_exceptions(argc > 3 ? atoi(argv[3]) : 20000, argc > 4 ? (uint32_t)atoi(argv[4]) : 12345);
     } else {
-        fprintf(stderr, "usage: %s snippets|gc|changes|image|exhaustion|fuzz [normal|stress|copied] [rounds] [seed]\n", argv[0]);
+        fprintf(stderr, "usage: %s snippets|gc|changes|image|exhaustion|fuzz|exceptions [normal|stress|copied] [rounds] [seed]\n", argv[0]);
         return 2;
     }
     printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : copied ? " (copied)" : flat ? " (no young)" : "", checks, failures);

@@ -11,6 +11,7 @@
 
 #define PRIM(name) static bool name(VM *vm, const oop *args, oop *result)
 #define FAIL(why) return (vm->prim_error = (why), false)
+#define RAISE(kind, why) return (vm->prim_error = (why), vm->prim_kind = (kind), false)
 #define ANSWER(x) return (*result = (x), true)
 
 /* ---- Object ------------------------------------------------------------ */
@@ -160,7 +161,7 @@ PRIM(p_doesNotUnderstand)
     oop selector = om_get(vm, m, MESSAGE_SELECTOR);
     if (class_of(vm, selector) != vm->cls[C_Symbol]) FAIL("argument has no selector");
     class_name(vm, class_of(vm, args[0]), name, sizeof name);
-    vm_error(vm, "%s doesNotUnderstand: #%.*s", name, (int)om_size(vm, selector), (const char *)om_bytes(vm, selector));
+    vm_raise(vm, C_MessageNotUnderstood, "%s doesNotUnderstand: #%.*s", name, (int)om_size(vm, selector), (const char *)om_bytes(vm, selector));
 }
 
 PRIM(p_canUnderstand)
@@ -174,7 +175,7 @@ PRIM(p_canUnderstand)
 static bool arith(VM *vm, SpecialSelector op, const oop *args, oop *result)
 {
     if (!is_int(args[1])) FAIL("argument must be an integer");
-    if ((op == SP_FLOORDIV || op == SP_FLOORMOD) && oop_int(args[1]) == 0) FAIL("division by zero");
+    if ((op == SP_FLOORDIV || op == SP_FLOORMOD) && oop_int(args[1]) == 0) RAISE(C_ZeroDivide, "division by zero");
     if (!int_op(op, oop_int(args[0]), oop_int(args[1]), result))
         FAIL("result too large (no LargeIntegers yet)");
     return true;
@@ -199,7 +200,7 @@ PRIM(p_divide)
 PRIM(p_quo)
 {
     if (!is_int(args[1])) FAIL("argument must be an integer");
-    if (oop_int(args[1]) == 0) FAIL("division by zero");
+    if (oop_int(args[1]) == 0) RAISE(C_ZeroDivide, "division by zero");
     int32_t r = oop_int(args[0]) / oop_int(args[1]);
     if (!int_fits(r)) FAIL("result too large (no LargeIntegers yet)");
     ANSWER(int_oop(r));
@@ -208,7 +209,7 @@ PRIM(p_quo)
 PRIM(p_rem)
 {
     if (!is_int(args[1])) FAIL("argument must be an integer");
-    if (oop_int(args[1]) == 0) FAIL("division by zero");
+    if (oop_int(args[1]) == 0) RAISE(C_ZeroDivide, "division by zero");
     ANSWER(int_oop(oop_int(args[0]) % oop_int(args[1])));
 }
 
@@ -501,7 +502,7 @@ PRIM(p_i2cIsThere)
     bool there = true;
     if (!i2c_args(vm, args, &scl, &sda, &hz)) return false;
     const char *error = i2c_transfer(scl, sda, hz, (uint32_t)oop_int(args[2]), NULL, NULL, 0, NULL, 0, &there);
-    if (error && there) FAIL(error);
+    if (error && there) RAISE(C_DeviceError, error);
     ANSWER(bool_oop(there));
 }
 PRIM(p_i2c) /* connection, address, register or nil, bytes or nil, count */
@@ -519,7 +520,7 @@ PRIM(p_i2c) /* connection, address, register or nil, bytes or nil, count */
     const char *error = i2c_transfer(scl, sda, hz, (uint32_t)oop_int(args[2]), args[3] == OOP_NIL ? NULL : &reg,
                                      args[4] == OOP_NIL ? NULL : om_bytes(vm, args[4]), args[4] == OOP_NIL ? 0 : om_size(vm, args[4]),
                                      om_bytes(vm, in), nin, &there);
-    if (error) FAIL(error);
+    if (error) RAISE(C_DeviceError, error);
     ANSWER(in);
 }
 PRIM(p_spi) /* connection, bytes or count, whether to answer what was received */
@@ -537,7 +538,7 @@ PRIM(p_spi) /* connection, bytes or count, whether to answer what was received *
     uint32_t n = send ? om_size(vm, args[2]) : (uint32_t)oop_int(args[2]);
     oop in = args[3] == OOP_TRUE ? om_alloc(vm, vm->cls[C_ByteArray], FMT_BYTES, n) : OOP_NIL;
     const char *error = hal_spi(&s, send ? om_bytes(vm, args[2]) : NULL, in == OOP_NIL ? NULL : om_bytes(vm, in), n);
-    if (error) FAIL(error);
+    if (error) RAISE(C_DeviceError, error);
     ANSWER(in == OOP_NIL ? args[0] : in);
 }
 
@@ -556,7 +557,7 @@ PRIM(p_uartOpen) /* connection, semaphore to signal when something arrives */
     if (!number_in(vm, args[1], 2, 300, 5000000, &baud)) FAIL("baud must be 300 to 5000000");
     if (class_of(vm, args[2]) != vm->cls[C_Semaphore]) FAIL("expected a Semaphore");
     const char *error = hal_uart_open(tx, rx, baud, vm_event, vm, &port);
-    if (error) FAIL(error);
+    if (error) RAISE(C_DeviceError, error);
     vm->event_semaphores[port] = args[2];
     ANSWER(int_oop((int32_t)port));
 }
@@ -610,7 +611,7 @@ PRIM(p_pwm) /* pin, frequency, nanoseconds */
     if (!is_int(args[2]) || oop_int(args[2]) < 0) FAIL("frequency must be a positive number");
     if (!is_int(args[3]) || oop_int(args[3]) < 0) FAIL("a pulse cannot be shorter than 0");
     const char *error = hal_pwm(pin, (uint32_t)oop_int(args[2]), (uint32_t)oop_int(args[3]));
-    if (error) FAIL(error);
+    if (error) RAISE(C_DeviceError, error);
     ANSWER(args[0]);
 }
 static bool analog(VM *vm, const oop *args, oop *result, bool millivolts)
@@ -619,7 +620,7 @@ static bool analog(VM *vm, const oop *args, oop *result, bool millivolts)
     int32_t value = 0;
     if (!pin_arg(vm, args[1], &pin)) return false;
     const char *error = hal_analog(pin, millivolts, &value);
-    if (error) FAIL(error);
+    if (error) RAISE(C_DeviceError, error);
     ANSWER(int_oop(value));
 }
 PRIM(p_analogAt) { return analog(vm, args, result, false); }
@@ -647,19 +648,62 @@ PRIM(p_suspend) { return did(vm, args, result, process_suspend(vm, args[0])); }
 PRIM(p_terminate) { return did(vm, args, result, process_terminate(vm, args[0])); }
 PRIM(p_halt)
 {
-    if (!process_halt(vm)) FAIL("no debugger is connected to this process");
+    if (!process_halt(vm)) RAISE(ERROR_FINAL, "no debugger is connected to this process");
     ANSWER(args[0]);
 }
 PRIM(p_unwindTo) /* only for ensure: and ifCurtailed: */
 {
     if (!is_int(args[1]) || !is_int(args[2]) || oop_int(args[1]) < 0) FAIL("this is for the system");
+    uint32_t home = (uint32_t)oop_int(args[1]);
     int32_t goal = oop_int(args[2]);
-    bool prompt = vm->active == vm->prompt;
-    if (goal < UNWIND_RESTART || (goal == UNWIND_RESTART && (prompt || (uint32_t)oop_int(args[1]) >= vm->nframes || vm->frames[oop_int(args[1])].is_block)) || (goal == UNWIND_ABORT && !prompt) || ((goal == UNWIND_FAIL || goal == UNWIND_TERMINATE) && prompt)) FAIL("this is for the system");
+    bool prompt = vm->active == vm->prompt, ok = goal > 0;
+    if (goal == UNWIND_FAIL || goal == UNWIND_TERMINATE) ok = !prompt;
+    else if (goal == UNWIND_ABORT) ok = prompt;
+    else if (goal == UNWIND_RESTART) ok = home < vm->nframes && !vm->frames[home].is_block && (!prompt || handles(vm, home));
+    else if (goal == UNWIND_HANDLE) ok = home < vm->nframes && handles(vm, home) && inherits_from(vm, class_of(vm, args[3]), vm->cls[C_Exception]);
+    if (!ok) FAIL("this is for the system");
     (void)result;
     vm->prim_done = true;
-    unwind(vm, (uint32_t)oop_int(args[1]), goal, args[3]);
+    unwind(vm, home, goal, args[3]);
     return true;
+}
+PRIM(p_findHandler) /* only for signal */
+{
+    if (!((uint32_t)oop_int(om_get(vm, vm->frames[vm->nframes - 1].method, METHOD_SHAPE)) & METHOD_SIGNAL)) FAIL("this is for the system");
+    ANSWER(find_handler(vm, args[0], result) ? *result : OOP_NIL);
+}
+/* Whether the frame an exception refers to is still there. */
+static bool frame_there(VM *vm, const oop *args)
+{
+    if (is_int(args[1]) && is_int(args[2]) && oop_int(args[1]) >= 0 && (uint32_t)oop_int(args[1]) < vm->nframes) {
+        const Frame *f = &vm->frames[oop_int(args[1])];
+        if (!f->is_block && f->home_id && f->home_id == (uint32_t)oop_int(args[2])) return true;
+    }
+    FAIL("this exception is not being handled any more");
+}
+PRIM(p_leaveTo) /* frame, id, what it returns */
+{
+    if (!frame_there(vm, args)) return false;
+    (void)result;
+    vm->prim_done = true;
+    unwind(vm, (uint32_t)oop_int(args[1]), oop_int(args[2]), args[3]);
+    return true;
+}
+PRIM(p_retryAt) /* frame, id, block or nil for the same */
+{
+    if (!frame_there(vm, args)) return false;
+    uint32_t home = (uint32_t)oop_int(args[1]);
+    if (!handles(vm, home)) FAIL("this is for the system");
+    (void)result;
+    vm->prim_done = true;
+    unwind(vm, home, UNWIND_RESTART, args[3] == OOP_NIL ? vm->stack[vm->frames[home].base] : args[3]);
+    return true;
+}
+PRIM(p_failWith) /* nobody handles this exception */
+{
+    if (!is_bytes(vm, args[1])) FAIL("argument must be a String");
+    (void)result;
+    vm_raise(vm, ERROR_FINAL, "%.*s", (int)om_size(vm, args[1]), (const char *)om_bytes(vm, args[1]));
 }
 PRIM(p_setPriority) { return did(vm, args, result, process_set_priority(vm, args[0], args[1])); }
 PRIM(p_processState) { ANSWER(intern_z(vm, process_state(vm, args[0]))); }
@@ -775,6 +819,10 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "pwm:frequency:nanoseconds:", p_pwm},
     {C_SystemDictionary, "analogAt:", p_analogAt},
     {C_SystemDictionary, "millivoltsAt:", p_millivoltsAt},
+    {C_Exception, "findHandler", p_findHandler},
+    {C_Exception, "leaveTo:id:with:", p_leaveTo},
+    {C_Exception, "retryAt:id:with:", p_retryAt},
+    {C_Exception, "failWith:", p_failWith},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 

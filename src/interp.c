@@ -25,21 +25,32 @@ const uint8_t operand_bytes[OP_COUNT] = {
     [OP_MAKE_ARRAY] = 1,
 };
 
-/* Abandon what is running and return to vm_eval / vm_define / vm_new. */
-void vm_error(VM *vm, const char *fmt, ...)
+static _Noreturn void raise_(VM *vm, int kind, const char *fmt, va_list ap)
 {
-    va_list ap;
-    va_start(ap, fmt);
     vsnprintf(vm->error, sizeof vm->error, fmt, ap);
-    va_end(ap);
+    vm->error_kind = kind;
     vm->pinned = OOP_NONE;
     vm->compiler_lits = NULL;
     longjmp(*vm->trap, 1);
 }
 
+/* Abandon what is running and return to vm_eval / vm_define / vm_new. */
+void vm_error(VM *vm, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    raise_(vm, C_Error, fmt, ap);
+}
+void vm_raise(VM *vm, int kind, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    raise_(vm, kind, fmt, ap);
+}
+
 void push(VM *vm, oop o)
 {
-    if (vm->sp >= STACK_OOPS) vm_error(vm, "stack overflow");
+    if (vm->sp >= STACK_OOPS) vm_raise(vm, ERROR_ROOM, "stack overflow");
     vm->stack[vm->sp++] = o;
 }
 
@@ -130,7 +141,7 @@ void serve_request(VM *vm)
 static inline Frame *push_frame(VM *vm, oop method, uint32_t nargs, uint32_t ntemps, uint32_t maxstack, uint32_t code)
 {
     if (vm->nframes >= MAX_FRAMES || vm->sp + ntemps + maxstack > STACK_OOPS)
-        vm_error(vm, "stack overflow (recursion too deep)");
+        vm_raise(vm, ERROR_ROOM, "stack overflow (recursion too deep)");
     Frame *f = &vm->frames[vm->nframes];
     *f = (Frame){.method = method, .env = OOP_NIL, .home = (uint16_t)vm->nframes, .code = (uint16_t)code,
                  .base = (uint16_t)(vm->sp - nargs - 1)};
@@ -166,15 +177,21 @@ void activate_block(VM *vm, uint32_t argc)
     *slot = b[BLOCK_RECEIVER];
 }
 
-static oop make_block(VM *vm, Frame *f, const uint8_t *operands, uint32_t start)
+/* Ids are only spent on frames that make blocks or deal with exceptions. They
+ * wrap after 2^30, by which time a stale block would also have to find the same
+ * id at the same frame index to be fooled. */
+uint32_t frame_id(VM *vm, Frame *f)
 {
-    /* Ids are only spent on frames that make blocks. They wrap after 2^30,
-     * by which time a stale block would also have to find the same id at
-     * the same frame index to be fooled. */
     if (f->home_id == 0) {
         vm->last_home_id = vm->last_home_id >= 0x3FFFFFFF ? 1 : vm->last_home_id + 1;
         f->home_id = vm->last_home_id;
     }
+    return f->home_id;
+}
+
+static oop make_block(VM *vm, Frame *f, const uint8_t *operands, uint32_t start)
+{
+    uint32_t id = frame_id(vm, f);
     int32_t shape = operands[0] << 16 | operands[1] << 8 | operands[2];
     oop b = om_alloc(vm, vm->cls[C_BlockClosure], FMT_FIXED, BLOCK_SIZE);
     om_store(vm, b, BLOCK_METHOD, f->method);
@@ -183,7 +200,7 @@ static oop make_block(VM *vm, Frame *f, const uint8_t *operands, uint32_t start)
     om_store(vm, b, BLOCK_START, int_oop((int32_t)start));
     om_store(vm, b, BLOCK_SHAPE, int_oop(shape));
     om_store(vm, b, BLOCK_HOME_INDEX, int_oop(f->home));
-    om_store(vm, b, BLOCK_HOME_ID, int_oop((int32_t)f->home_id));
+    om_store(vm, b, BLOCK_HOME_ID, int_oop((int32_t)id));
     return b;
 }
 
@@ -229,12 +246,13 @@ static void send(VM *vm, oop cls, oop selector, uint32_t argc)
         }
         oop *args = &vm->stack[vm->sp - argc - 1], result = OOP_NIL;
         vm->prim_error = "primitive failed";
+        vm->prim_kind = C_Error;
         vm->prim_done = false;
         vm->resend = OOP_NONE;
         if (!prim_lookup(prim)(vm, args, &result)) {
             char name[64];
             class_name(vm, cls, name, sizeof name);
-            vm_error(vm, "%s>>#%.*s: %s", name, (int)om_size(vm, selector),
+            vm_raise(vm, vm->prim_kind, "%s>>#%.*s: %s", name, (int)om_size(vm, selector),
                      (const char *)om_bytes(vm, selector), vm->prim_error);
         }
         if (!vm->prim_done) {
@@ -565,7 +583,7 @@ static inline __attribute__((always_inline)) oop interpret_(VM *vm, const bool s
 #ifdef NDEBUG
             __builtin_unreachable(); /* saves a test for every bytecode */
 #else
-            vm_error(vm, "bad bytecode %u", ip[-1]);
+            vm_raise(vm, ERROR_FINAL, "bad bytecode %u", ip[-1]);
 #endif
         }
     }
@@ -583,10 +601,15 @@ static oop interpret(VM *vm)
     }
 }
 
+void activate_method(VM *vm, oop method)
+{
+    activate(vm, method, (uint32_t)oop_int(om_get(vm, method, METHOD_SHAPE)), (uint32_t)oop_int(om_get(vm, method, METHOD_LIMITS)));
+}
+
 oop vm_run(VM *vm, oop method, oop receiver)
 {
     push(vm, receiver);
-    activate(vm, method, (uint32_t)oop_int(om_get(vm, method, METHOD_SHAPE)), (uint32_t)oop_int(om_get(vm, method, METHOD_LIMITS)));
+    activate_method(vm, method);
     return interpret(vm);
 }
 

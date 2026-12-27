@@ -1,7 +1,7 @@
 CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror -pthread
 # The VM itself, as it runs on a chip
-CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c
+CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/exceptions.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c
 # The pretend hardware used on Linux
 HAL = src/hal_linux.c
 # Added on the host, to build images
@@ -47,7 +47,7 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 
 # Independent sections, run side by side by "make test".
 SECTIONS = gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
-           fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress
+           fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress exceptions-1 exceptions-2 exceptions-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
 test: build/test_vm build/mst build/mstlink
@@ -72,6 +72,10 @@ run-image-stress: build/test_vm
 	@./build/test_vm image stress $(LIB)
 run-fuzz-stress: build/test_vm
 	@./build/test_vm fuzz stress 5000 99
+run-exceptions-1 run-exceptions-2: run-exceptions-%: build/test_vm
+	@./build/test_vm exceptions normal 20000 $*
+run-exceptions-stress: build/test_vm
+	@./build/test_vm exceptions stress 1500 7
 run-fuzz-1 run-fuzz-2 run-fuzz-3 run-fuzz-4: run-fuzz-%: build/test_vm
 	@./build/test_vm fuzz normal 50000 $*
 

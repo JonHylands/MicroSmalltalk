@@ -1231,7 +1231,10 @@ static oop finish(Compiler *c, oop selector, uint32_t nargs)
     /* unwind() knows the variables of these two. */
     bool unwinds_ = !c->doit && c->cls == vm->cls[C_BlockClosure] && nargs == 1 && c->fn.maxslots == UNWIND_TEMPS &&
                     (selector_is(vm, selector, "ensure:") || selector_is(vm, selector, "ifCurtailed:"));
-    om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)((unwinds_ ? METHOD_UNWIND : 0) | (typed ? METHOD_TYPED : 0) | c->nlits << 12 | nargs << 8 | c->fn.maxslots)));
+    /* Nor do these work without the VM, see exceptions.c. */
+    bool handler = !c->doit && c->cls == vm->cls[C_BlockClosure] && nargs == 2 && c->fn.maxslots == HANDLER_TEMPS - 1 && selector_is(vm, selector, "on:do:");
+    bool signals = !c->doit && c->cls == vm->cls[C_Exception] && nargs == 0 && c->fn.maxslots == 1 && selector_is(vm, selector, "signal");
+    om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)((unwinds_ ? METHOD_UNWIND : 0) | (handler ? METHOD_HANDLER : 0) | (signals ? METHOD_SIGNAL : 0) | (typed ? METHOD_TYPED : 0) | c->nlits << 12 | nargs << 8 | c->fn.maxslots)));
     om_store(vm, m, METHOD_LIMITS, int_oop((int32_t)c->fn.maxdepth));
     om_store(vm, m, METHOD_SELECTOR, selector);
     om_store(vm, m, METHOD_CLASS, c->cls);

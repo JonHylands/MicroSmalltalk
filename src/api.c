@@ -60,7 +60,9 @@ static bool evaluate(VM *vm, const char *src, size_t n, oop *result, Tell tell, 
     jmp_buf here;
     vm->trap = &here;
     if (setjmp(here)) { /* this can happen many times */
-        if (vm->active == vm->prompt) {
+        if (error_handled(vm)) {
+            /* the handler comes next */
+        } else if (vm->active == vm->prompt) {
             if (tell == TELL_ERRORS || (tell == TELL_UNLESS_UNFINISHED && !vm->incomplete)) report(vm);
             if (!first[0]) strcpy(first, vm->error);
             if (!vm->prompt) return false;
@@ -105,7 +107,7 @@ void vm_idle(VM *vm, bool until_quiet)
         vm->until_quiet = until_quiet;
         jmp_buf here;
         vm->trap = &here;
-        if (setjmp(here)) process_failed(vm); /* the prompt does nothing that can */
+        if (setjmp(here) && !error_handled(vm)) process_failed(vm); /* the prompt does nothing that can */
         vm_continue(vm);
         vm->idle = vm->until_quiet = false;
         fresh_start(vm);
@@ -179,8 +181,12 @@ void traceback(VM *vm)
 {
     char line[200], cls[64];
     uint32_t shown = 0;
+    bool signal = true; /* the methods that found no handler are of no interest */
     for (uint32_t i = vm->nframes; i-- > 0;) {
         oop m = vm->frames[i].method, sel = om_get(vm, m, METHOD_SELECTOR);
+        oop in = om_get(vm, m, METHOD_CLASS);
+        signal = signal && (in == vm->cls[C_Exception] || in == class_of(vm, vm->cls[C_Exception]));
+        if (signal) continue;
         if (sel == OOP_NIL) continue; /* the line typed at the prompt */
         if (++shown > 8) { say(vm, "  ...\n"); return; }
         class_name(vm, om_get(vm, m, METHOD_CLASS), cls, sizeof cls);

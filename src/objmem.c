@@ -33,8 +33,8 @@ void om_free(VM *vm)
 
 /* Running code cannot use the last of the memory. The prompt can, so that
  * after "out of memory" there is room to compile "big := nil". */
-/* The reserve is for the prompt, to recover with. */
-static bool may_use_all(const VM *vm) { return !vm->nframes && !vm->from_link; }
+/* The reserve is for the prompt, to recover with, and for the exception that tells. */
+static bool may_use_all(const VM *vm) { return vm->use_reserve || (!vm->nframes && !vm->from_link); }
 static bool heap_fits(const VM *vm, uint32_t bytes)
 {
     uint32_t reserve = may_use_all(vm) ? 0 : RESERVE_BYTES, avail = vm->heap_size - vm->heap_used;
@@ -69,8 +69,8 @@ oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
     if (vm->gc_stress) gc_stressed(vm);
     if (!table_fits(vm) || !(small ? young_fits(vm, total) : heap_fits(vm, total))) make_room(vm, total, small);
     bool young = small && young_fits(vm, total);
-    if (!young && !heap_fits(vm, total)) vm_error(vm, "out of memory: heap is full");
-    if (!table_fits(vm)) vm_error(vm, "out of memory: object table is full");
+    if (!young && !heap_fits(vm, total)) vm_raise(vm, ERROR_ROOM, "out of memory: heap is full");
+    if (!table_fits(vm)) vm_raise(vm, ERROR_ROOM, "out of memory: object table is full");
 
     uint8_t *p = young ? vm->young + vm->young_used + 4 : vm->heap + vm->heap_used;
     if (young) vm->young_used += total + 4;
@@ -100,7 +100,7 @@ void om_unshare(VM *vm, oop o)
     uint32_t n = object_bytes(om_header(vm, o));
     if (vm->gc_stress) gc_stressed(vm);
     if (!heap_fits(vm, n)) gc_collect(vm);
-    if (!heap_fits(vm, n)) vm_error(vm, "out of memory: heap is full");
+    if (!heap_fits(vm, n)) vm_raise(vm, ERROR_ROOM, "out of memory: heap is full");
     uint8_t *p = vm->heap + vm->heap_used;
     memcpy(p, om_header(vm, o), n);
     vm->heap_used += n;
@@ -140,7 +140,7 @@ static void make_old(VM *vm, oop o)
     if (!om_in_young(vm, om_header(vm, o))) return;
     if (!heap_fits(vm, n)) gc_collect(vm);
     if (!om_in_young(vm, om_header(vm, o))) return;
-    if (!heap_fits(vm, n)) vm_error(vm, "out of memory: heap is full");
+    if (!heap_fits(vm, n)) vm_raise(vm, ERROR_ROOM, "out of memory: heap is full");
     uint8_t *p = vm->heap + vm->heap_used;
     memcpy(p, om_header(vm, o), n);
     vm->heap_used += n;

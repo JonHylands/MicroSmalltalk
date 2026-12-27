@@ -37,6 +37,12 @@ static const struct { const char *name; int super; uint8_t format; const char *i
     [C_Process] = {"Process", C_Object, FMT_NONE, "name priority state suspended semaphore wakeHigh wakeLow context error ending hold stops"},
     [C_Semaphore] = {"Semaphore", C_Object, FMT_FIXED, "signals"},
     [C_ProcessorScheduler] = {"ProcessorScheduler", C_Object, FMT_NONE, ""},
+    [C_Exception] = {"Exception", C_Object, FMT_FIXED, "messageText context"},
+    [C_Error] = {"Error", C_Exception, FMT_FIXED, ""},
+    [C_ZeroDivide] = {"ZeroDivide", C_Error, FMT_FIXED, ""},
+    [C_MessageNotUnderstood] = {"MessageNotUnderstood", C_Error, FMT_FIXED, "message receiver"},
+    [C_DeviceError] = {"DeviceError", C_Error, FMT_FIXED, ""},
+    [C_ExceptionSet] = {"ExceptionSet", C_Object, FMT_FIXED, "exceptions"},
 };
 
 /* ---- Bootstrap --------------------------------------------------------- */

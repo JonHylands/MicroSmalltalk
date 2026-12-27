@@ -73,7 +73,7 @@ stays usable whatever ordinary processes do.
 | `Smalltalk wait: ms`, `(Delay forMilliseconds: 5) wait` | Others run meanwhile |
 | `Processor processes`, `activeProcess`, `yield`, `terminateOthers` | |
 
-An error stops only the process it happens in. It is reported, and the process stays
+An error that nobody handles stops only the process it happens in. It is reported, and the process stays
 in `Processor processes` as `failed`, with its `error`; the last 8 are kept.
 Ctrl-C stops what was typed at the prompt, not the other processes. But if one with a
 higher priority keeps the prompt from running for half a second, it stops that one.
@@ -88,6 +88,44 @@ up, or has to wait for something in doing so (`state` is `#terminating` then). A
 
 A garbage collection holds up all processes. The frequent ones, of new objects, are
 short; one of everything is not.
+
+## Exceptions
+
+    [accel := i2c read: 6 from: 16r68 register: 16r3B]
+        on: DeviceError
+        do: [:e | Transcript show: e messageText; cr. e return: nil]
+
+`on:do:` answers the value of its receiver, or of the handler block if an exception of
+that class happens meanwhile. The handler runs before anything is unwound, so it can
+decide:
+
+| | |
+| --- | --- |
+| `e return: x`, `e return` | `on:do:` answers this. So does a handler that just ends, with its value |
+| `e retry`, `e retryUsing: aBlock` | Start again |
+| `e resume: x`, `e resume` | Go on after the `signal`, which answers this. Not for errors |
+| `e pass`, `e outer` | Leave it to the next `on:do:`; `outer` comes back here if that resumes |
+| `e messageText`, `description`, `class` | |
+
+`ensure:` blocks run after that decision. What goes wrong in a handler is for the handlers
+outside of its `on:do:`. `on: ZeroDivide, DeviceError do:` handles both. A handler belongs to
+one process; it does not see errors of processes forked inside.
+
+| Class | |
+| --- | --- |
+| `Error` | What stops a process if nobody handles it: `self error:`, and errors of the system |
+| `ZeroDivide` | |
+| `DeviceError` | A pin, bus or device does not do what it should. A wrong argument is a plain `Error` |
+| `MessageNotUnderstood` | Has `message` and `receiver`, and can be resumed, with an answer |
+| `Warning` | If nobody handles it, it is shown and `signal` answers nil |
+| `Notification` | The same, but it is not shown |
+
+`Error subclass: #MotorStalled` makes your own; `MotorStalled signal: 'left'` signals it.
+`on: Error` also hides typing mistakes, so handle the narrowest class that will do.
+
+After a stack overflow or "out of memory" there is no room for that, so everything up to
+the `on:do:` is unwound first, and the handler runs then. Ctrl-C and `halt` cannot be
+handled. With a debugger connected, only errors that nobody handles stop in it.
 
 ## Sensors, motors and other devices
 
@@ -116,8 +154,8 @@ short; one of everything is not.
 I2C is done in software (`src/i2c.c`), the same on all chips. Nothing else runs during an
 I2C or SPI transfer; reading 14 bytes at 400 kHz takes about half a millisecond. I2C needs
 pull-up resistors, which most sensor boards have; those in the chip are too weak
-for more than a quick try. An error, such as a sensor that does not answer, ends the
-process like any other; `isThere:` answers a Boolean instead.
+for more than a quick try. A sensor that does not answer is a `DeviceError`, which
+`on:do:` can handle (see "Exceptions"); `isThere:` answers a Boolean instead.
 
 On the ESP32-S3 any free pin can do any of this, except that analog inputs are pins 1 to 20
 without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F405:
@@ -299,7 +337,7 @@ of an existing class alone. `doesNotUnderstand:`, `perform:`,
 `Smalltalk objectCount` are there too.
 
 Not yet: class-side instance variables, one-way `becomeForward:`,
-`allInstances`, `thisContext`, floats, LargeIntegers, exceptions.
+`allInstances`, `thisContext`, floats, LargeIntegers.
 
 ## Source
 
@@ -310,6 +348,7 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/gc.c` | Garbage collector |
 | `src/interp.c` | Bytecode interpreter, sends, errors |
 | `src/process.c` | Processes: scheduling, waiting, switching |
+| `src/exceptions.c` | `on:do:` and `signal`; errors of the VM become exceptions |
 | `src/prims.c` | Methods written in C |
 | `src/compiler.c` | Tokenizer and compiler |
 | `src/print.c` | `printString` |
@@ -365,6 +404,10 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 - Unwinding for `ensure:` is not done in C. The VM drops the frames above the method
   `ensure:`, which then goes on as if its receiver had returned, evaluates its argument,
   and asks the VM to unwind further. So cleaning up can wait, switch or fail like any code.
+- `on:do:` and `signal` are ordinary methods too. `signal` asks the VM which `on:do:`
+  below it fits, and evaluates the handler on top of everything. Returning, resuming
+  and retrying are all unwinding, to one frame or the other. An error in the VM only
+  becomes an exception if something handles it; otherwise it costs nothing.
 - An image is a heap written to a file. Objects refer to each other by table
   index, so it works at any address and is used in place, from flash. Booting
   fills in the object table and needs no heap. The first change to an object in

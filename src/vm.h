@@ -75,7 +75,7 @@ enum { ASSOC_KEY, ASSOC_VALUE, ASSOC_SIZE };
 enum { METHOD_SHAPE, METHOD_LIMITS, METHOD_SELECTOR, METHOD_CLASS, METHOD_SOURCE, METHOD_FIXED };
 /* METHOD_SOURCE: a String, or nil. For methods in an image it is nil, and the
  *                source is in the image's SourceSection.
- * METHOD_SHAPE:  METHOD_UNWIND | 1 << 24 if typed at the prompt | literals << 12 | args << 8 | temps (temps include args)
+ * METHOD_SHAPE:  METHOD_SIGNAL | METHOD_HANDLER | METHOD_UNWIND | 1 << 24 if typed at the prompt | literals << 12 | args << 8 | temps (temps include args)
  * METHOD_LIMITS: primitive << 8 | maximum evaluation stack depth */
 
 /* BlockClosure fields. The code of a block is inside its method. */
@@ -91,6 +91,8 @@ enum {
 
 #define METHOD_TYPED (1u << 24)
 #define METHOD_UNWIND (1u << 25) /* this is ensure: or ifCurtailed:, see unwind() */
+#define METHOD_HANDLER (1u << 26) /* on:do:, */
+#define METHOD_SIGNAL (1u << 27) /* and signal, see exceptions.c */
 #define SHAPE_LITS(shape) ((shape) >> 12 & 0xFFF)
 
 typedef struct {
@@ -99,6 +101,10 @@ typedef struct {
 
 /* Message fields */
 enum { MESSAGE_SELECTOR, MESSAGE_ARGUMENTS, MESSAGE_SIZE };
+
+/* Exception fields; the last two are MessageNotUnderstood's. */
+enum { EXCEPTION_TEXT, EXCEPTION_CONTEXT, EXCEPTION_MESSAGE, EXCEPTION_RECEIVER };
+enum { EXCEPTIONSET_CLASSES }; /* an Array */
 
 /* Process fields. Processes and Semaphores are always in RAM. */
 enum {
@@ -132,6 +138,7 @@ typedef enum {
     C_String, C_Symbol, C_CompiledMethod, C_BlockClosure, C_Behavior,
     C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
     C_SystemDictionary, C_Message, C_Process, C_Semaphore, C_ProcessorScheduler,
+    C_Exception, C_Error, C_ZeroDivide, C_MessageNotUnderstood, C_DeviceError, C_ExceptionSet,
     C_COUNT
 } ClassIndex;
 
@@ -322,6 +329,7 @@ typedef struct VM {
     uint32_t nframes;
     uint32_t last_home_id;
     const char *prim_error;
+    int prim_kind;    /* of error, see vm_raise */
     bool prim_done;   /* the primitive has dealt with the stack itself */
     oop resend;       /* selector the primitive wants sent instead, */
     uint32_t resend_argc; /* its receiver and arguments being on the stack */
@@ -345,6 +353,8 @@ typedef struct VM {
     /* Error recovery and output */
     jmp_buf *trap;
     char error[200];
+    int error_kind;
+    bool use_reserve; /* see om_alloc */
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;
     void *(*alloc)(size_t bytes, bool fast);
@@ -420,12 +430,19 @@ bool gc_check(const VM *vm);
 
 /* interp.c */
 _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+/* The same for an error of another class than Error: a ClassIndex, or one of
+ * these. ERROR_FINAL cannot be handled by on:do:. After ERROR_ROOM there is no
+ * room to run a handler before what went wrong has been unwound. */
+enum { ERROR_FINAL = -1, ERROR_ROOM = -2 };
+_Noreturn void vm_raise(VM *vm, int kind, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
 void serve_request(VM *vm);
 MethodInfo method_info(const VM *vm, oop method);
 oop vm_run(VM *vm, oop method, oop receiver);
 oop vm_continue(VM *vm); /* whichever process should run, until the prompt has an answer; OOP_NONE when idle ends */
 void push(VM *vm, oop o);
 oop lookup(VM *vm, oop cls, oop selector); /* OOP_NONE if not understood */
+void activate_method(VM *vm, oop method); /* the same */
+uint32_t frame_id(VM *vm, Frame *f); /* gives it one if it has none */
 void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
 void flush_cache(VM *vm);
 bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
@@ -434,11 +451,12 @@ bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
 bool attend(VM *vm);
 /* Leave frames, but not without running what ensure: is there for. That
  * happens in the interpreter, so this only prepares it. */
-typedef enum { UNWIND_TERMINATE = 0, UNWIND_FAIL = -1, UNWIND_ABORT = -2, UNWIND_RESTART = -3 } UnwindGoal; /* or a home id, for ^ */
+typedef enum { UNWIND_TERMINATE = 0, UNWIND_FAIL = -1, UNWIND_ABORT = -2, UNWIND_RESTART = -3, UNWIND_HANDLE = -4 } UnwindGoal; /* or a home id, for ^ */
 void unwind(VM *vm, uint32_t home, int32_t goal, oop value);
 bool unwinds(const VM *vm, oop method);
 enum { UNWIND_BLOCK, UNWIND_RESULT, UNWIND_DONE, UNWIND_HOME, UNWIND_GOAL, UNWIND_TEMPS }; /* their variables */
 bool selector_is(const VM *vm, oop selector, const char *text);
+void process_ready(VM *vm); /* the active one, which may have been about to wait */
 void prompt_ready(VM *vm);
 void process_ended(VM *vm);
 void process_failed(VM *vm);
@@ -471,6 +489,13 @@ FrameView process_frame(const VM *vm, oop p, uint32_t i);
 oop process_slot(const VM *vm, oop p, uint32_t slot);
 void process_set_slot(VM *vm, oop p, uint32_t slot, oop value);
 void processes_delete(VM *vm);
+
+/* exceptions.c */
+bool handles(const VM *vm, uint32_t frame); /* is it an on:do:? */
+bool error_handled(VM *vm); /* after vm_error: false if no on:do: wants it, else go on */
+void handle_here(VM *vm, uint32_t frame, oop exception); /* everything above has been unwound */
+bool find_handler(VM *vm, oop exception, oop *context); /* for signal, the top frame */
+enum { HANDLER_BLOCK, HANDLER_CLASS, HANDLER_ACTION, HANDLER_DONE, HANDLER_TEMPS }; /* the variables of on:do:, after self */
 
 /* image.c */
 uint32_t image_abi(void);
