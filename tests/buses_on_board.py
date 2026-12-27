@@ -63,7 +63,7 @@ check(f"(Pin inputPullDown: {sda}) isHigh. (I2C scl: {scl} sda: {sda}) isThere: 
 def pulses(out, pin):
     b.ask(f"o := PWM servo: {out}. r := PulseInput servo: {pin}")
     check("Smalltalk wait: 50. {r width. r hasSignal}", "(nil false)", f"no pulses on {pin}")
-    for us in (800, 1500, 2200):
+    for us in (810, 1500, 2190):  # exactly 800 may measure 799, which is ignored
         check(f"o pulse: {us}. Smalltalk wait: 70. {{r width. r period. r duty}}", near(us, 20000, us // 20, by=0, plus=1), f"servo pulse of {us} us on {pin}")
     check("o pulse: 1234. Smalltalk wait: 70. o pulse: 700. Smalltalk wait: 60. r width", near(1234, by=0, plus=1), "a pulse that is too short is ignored")
     check("o stop. Smalltalk wait: 150. {r width. r period}", "(nil nil)", "the signal is gone")
