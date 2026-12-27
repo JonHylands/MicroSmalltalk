@@ -18,6 +18,33 @@ bool hal_pin_read(uint32_t pin, bool *high);
 /* Send bytes to a string of WS2812 LEDs, in wire order: green, red, blue. */
 bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n);
 
+/* Two lines for i2c.c: they are pulled up, and only ever pulled down. */
+bool hal_line_open(uint32_t pin); /* and let go of it */
+void hal_line(uint32_t pin, bool high);
+bool hal_line_read(uint32_t pin);
+void hal_pace(uint32_t ns); /* wait until so much time has passed since the last call returned */
+
+/* These answer NULL, or what is wrong. */
+/* High for high_ns out of each 1/hz second. hz 0: stop, low. */
+const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns);
+/* 0 to 4095, or millivolts */
+const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value);
+#define HAL_NO_PIN UINT32_MAX
+typedef struct { uint32_t sck, mosi, miso, hz, mode; } HalSpi; /* one of mosi and miso may be HAL_NO_PIN */
+/* Send and receive n bytes at once. out NULL: zeros; in NULL: ignore them. */
+/* With n = 0 it only sets up the bus, so that the clock idles at the right level
+ * before a device is selected. */
+const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n);
+/* Open, or change, the port with these pins. received(ctx, *port) is called,
+ * from anywhere, whenever there is something new to read. */
+#define HAL_UARTS 8 /* port numbers are below this */
+const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port);
+void hal_uart_close(uint32_t port);
+/* These do not wait, and answer how many bytes it was. 0 if the port is not open. */
+size_t hal_uart_write(uint32_t port, const uint8_t *bytes, size_t n);
+size_t hal_uart_read(uint32_t port, uint8_t *bytes, size_t n);
+size_t hal_uart_available(uint32_t port);
+
 uint64_t hal_microseconds(void); /* since boot */
 /* Have ring(ctx) called at that time, from anywhere, instead of at the one set
  * before. 0: do not. */

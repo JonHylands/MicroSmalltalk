@@ -1,9 +1,11 @@
-#include "hal.h"
+#include "pins.h"
 
 #include "driver/gpio.h"
 #include "driver/rmt_tx.h"
 #include "esp_private/esp_gpio_reserve.h"
+#include "esp_rom_gpio.h"
 #include "esp_rom_sys.h"
+#include "soc/gpio_sig_map.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -11,18 +13,37 @@
 
 static uint64_t outputs; /* pins in output mode */
 
-static bool usable(uint32_t pin)
+bool pin_usable(uint32_t pin)
 {
+    /* Drivers reserve pins as well; only what was so before them counts. */
+    static uint64_t reserved;
+    static bool known;
+    for (uint32_t i = 0; i < GPIO_NUM_MAX && !known; i++)
+        if (esp_gpio_is_reserved(BIT64(i))) reserved |= BIT64(i);
+    known = true;
     if (pin >= GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)) return false;
     if (pin == 19 || pin == 20) return false; /* USB, our own console */
-    return !esp_gpio_is_reserved(BIT64(pin)); /* flash and PSRAM */
+    return !(reserved & BIT64(pin)); /* flash and PSRAM */
 }
 
 bool hal_pin_named(const char *name, size_t n, uint32_t *pin) { return false; } /* they have numbers */
 
+/* For NeoPixels. The pin may be used for something else afterwards. */
+static rmt_channel_handle_t channel;
+static uint32_t channel_pin;
+static void close_channel(void)
+{
+    if (!channel) return;
+    rmt_disable(channel);
+    rmt_del_channel(channel);
+    channel = NULL;
+}
+
 bool hal_pin_mode(uint32_t pin, HalPinMode mode)
 {
-    if (!usable(pin)) return false;
+    if (!pin_usable(pin)) return false;
+    pin_release(pin);
+    if (channel_pin == pin) close_channel();
     gpio_config_t cfg = {
         .pin_bit_mask = BIT64(pin),
         /* Outputs stay readable, so a pin can be toggled. */
@@ -31,6 +52,7 @@ bool hal_pin_mode(uint32_t pin, HalPinMode mode)
         .pull_down_en = mode == HAL_INPUT_PULLDOWN,
     };
     if (gpio_config(&cfg) != ESP_OK) return false;
+    esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false); /* not what a driver sent there */
     if (mode == HAL_OUTPUT) outputs |= BIT64(pin);
     else outputs &= ~BIT64(pin);
     return true;
@@ -43,23 +65,17 @@ bool hal_pin_write(uint32_t pin, bool high)
 
 bool hal_pin_read(uint32_t pin, bool *high)
 {
-    if (!usable(pin)) return false;
+    if (!pin_usable(pin)) return false;
     *high = gpio_get_level(pin);
     return true;
 }
 
 bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n)
 {
-    static rmt_channel_handle_t channel;
     static rmt_encoder_handle_t encoder;
-    static uint32_t channel_pin;
-    /* The RMT driver reserves the pin it is using. */
-    if (!(channel && channel_pin == pin) && !usable(pin)) return false;
-    if (channel && channel_pin != pin) {
-        rmt_disable(channel);
-        rmt_del_channel(channel);
-        channel = NULL;
-    }
+    if (!pin_usable(pin)) return false;
+    if (!(channel && channel_pin == pin)) pin_release(pin);
+    if (channel_pin != pin) close_channel();
     if (!encoder) {
         /* In tenths of a microsecond */
         rmt_bytes_encoder_config_t cfg = {
@@ -102,5 +118,11 @@ void hal_alarm(uint64_t microseconds, void (*ring)(void *ctx), void *ctx)
 static StaticSemaphore_t wakes_buffer;
 static SemaphoreHandle_t wakes;
 __attribute__((constructor)) static void init_wakes(void) { wakes = xSemaphoreCreateBinaryStatic(&wakes_buffer); }
-void hal_wake(void) { xSemaphoreGive(wakes); }
+void hal_wake(void)
+{
+    if (!xPortInIsrContext()) { xSemaphoreGive(wakes); return; }
+    BaseType_t woken = pdFALSE;
+    xSemaphoreGiveFromISR(wakes, &woken);
+    portYIELD_FROM_ISR(woken);
+}
 void hal_idle(void) { xSemaphoreTake(wakes, portMAX_DELAY); }

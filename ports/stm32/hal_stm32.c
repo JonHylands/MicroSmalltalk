@@ -5,8 +5,9 @@
 
 static uint16_t outputs[3];
 static GPIO_TypeDef *const ports[3] = {GPIOA, GPIOB, GPIOC};
+GPIO_TypeDef *pin_port(uint32_t pin) { return ports[pin / 16]; }
 
-static bool usable(uint32_t pin)
+bool pin_usable(uint32_t pin)
 {
     if (pin >= 48) return false;
     return pin < 11 || pin > 14; /* A11 and A12: USB, our own console. A13 and A14: debug probe */
@@ -32,7 +33,8 @@ static void two_bits(volatile uint32_t *reg, uint32_t bit, uint32_t value)
 
 bool hal_pin_mode(uint32_t pin, HalPinMode mode)
 {
-    if (!usable(pin)) return false;
+    if (!pin_usable(pin)) return false;
+    pwm_release(pin);
     GPIO_TypeDef *port = ports[pin / 16];
     uint32_t bit = pin % 16;
     two_bits(&port->PUPDR, bit, mode == HAL_INPUT_PULLUP ? 1 : mode == HAL_INPUT_PULLDOWN ? 2 : 0);
@@ -53,7 +55,7 @@ bool hal_pin_write(uint32_t pin, bool high)
 
 bool hal_pin_read(uint32_t pin, bool *high)
 {
-    if (!usable(pin)) return false;
+    if (!pin_usable(pin)) return false;
     *high = ports[pin / 16]->IDR >> pin % 16 & 1;
     return true;
 }
@@ -62,7 +64,7 @@ bool hal_pin_read(uint32_t pin, bool *high)
  * is high; it may stay low for longer than necessary. */
 bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n)
 {
-    if (!usable(pin)) return false;
+    if (!pin_usable(pin)) return false;
     GPIO_TypeDef *port = ports[pin / 16];
     uint32_t bit = pin % 16, up = 1u << bit, down = up << 16;
     port->BSRR = down;

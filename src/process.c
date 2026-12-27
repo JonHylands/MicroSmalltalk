@@ -33,6 +33,11 @@ static void poke(void *ctx)
 }
 void vm_interrupt(VM *vm) { vm->interrupt = true; poke(vm); }
 void vm_request(VM *vm) { vm->request = true; poke(vm); }
+void vm_event(void *vm, uint32_t n)
+{
+    __atomic_fetch_or(&((VM *)vm)->events, 1u << n, __ATOMIC_RELEASE);
+    poke(vm);
+}
 void vm_input(VM *vm) { vm->input = true; poke(vm); }
 
 /* ---- State --------------------------------------------------------------- */
@@ -254,6 +259,27 @@ static void take_interrupt(VM *vm, uint64_t now)
 
 static void begin_ending(VM *vm);
 
+/* Let the first that waits go on. */
+static oop release_one(VM *vm, oop semaphore)
+{
+    oop p;
+    for (EACH(p)) {
+        if (state(vm, p) != P_WAITING || om_get(vm, p, PROCESS_SEMAPHORE) != semaphore) continue;
+        enter(vm, p, P_READY);
+        return p;
+    }
+    return OOP_NONE;
+}
+
+static void take_events(VM *vm)
+{
+    uint32_t events = __atomic_exchange_n(&vm->events, 0, __ATOMIC_ACQUIRE);
+    for (int i = 0; events; i++, events >>= 1) {
+        oop s = vm->event_semaphores[i];
+        if ((events & 1) && s && !release_one(vm, s)) set_field(vm, s, SEMAPHORE_SIGNALS, 1);
+    }
+}
+
 /* Call this when vm->attention is set and the state of the running process
  * is all on vm->stack and vm->frames. Afterwards the right process is there,
  * even if that took waiting. False: that is the prompt, which has something to
@@ -272,6 +298,7 @@ static bool reschedule(VM *vm)
         if (vm->debug_until && now >= vm->debug_until) debugger_gone(vm); /* without saying so */
         if (vm->interrupt) take_interrupt(vm, now);
         if (vm->input && vm->idle && !vm->until_quiet && state(vm, vm->prompt) == P_IDLE) enter(vm, vm->prompt, P_READY);
+        if (vm->events) take_events(vm);
         wake_sleepers(vm, now);
         oop best = choose(vm);
         if (!best) {
@@ -819,10 +846,8 @@ void semaphore_wait(VM *vm, oop semaphore)
 
 void semaphore_signal(VM *vm, oop semaphore)
 {
-    oop p;
-    for (EACH(p)) {
-        if (state(vm, p) != P_WAITING || om_get(vm, p, PROCESS_SEMAPHORE) != semaphore) continue;
-        enter(vm, p, P_READY);
+    oop p = release_one(vm, semaphore);
+    if (p) {
         /* An equal has to wait for its turn anyway. */
         if (field(vm, p, PROCESS_PRIORITY) > field(vm, vm->active, PROCESS_PRIORITY)) vm->attention = true;
         return;

@@ -8,6 +8,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 void (*hal_log)(const char *line);
@@ -15,11 +16,12 @@ void (*hal_log)(const char *line);
 #define PINS 48
 static struct { HalPinMode mode; bool level, pulled_outside, outside; } pins[PINS];
 
+static void report_text(const char *line) { if (hal_log) hal_log(line); }
 static void report(const char *fmt, uint32_t pin, unsigned value)
 {
     char line[80];
     snprintf(line, sizeof line, fmt, (unsigned)pin, value);
-    if (hal_log) hal_log(line);
+    report_text(line);
 }
 
 void hal_linux_drive(uint32_t pin, bool high)
@@ -72,6 +74,178 @@ bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n)
     for (size_t i = 0; i + 2 < n; i += 3)
         report("neopixel on %u: grb %06x", pin, (unsigned)bytes[i] << 16 | (unsigned)bytes[i + 1] << 8 | bytes[i + 2]);
     return true;
+}
+
+/* ---- I2C: a pretend device ----------------------------------------------- */
+
+#define SCL 8
+#define SDA 9
+uint8_t hal_linux_i2c[128];
+bool hal_linux_i2c_stuck;
+static struct { bool scl, sda; } master = {true, true};
+static struct {
+    bool pull;    /* it holds SDA low */
+    bool active, sending, chosen;
+    int bit;      /* of the byte underway; 8: the acknowledgment */
+    int bytes;    /* since the start */
+    uint8_t byte, reg;
+    char log[400]; /* [ start  hh byte  + accepted  - not  ] stop */
+} device;
+static void log_i2c(const char *fmt, unsigned v)
+{
+    size_t n = strlen(device.log);
+    snprintf(device.log + n, sizeof device.log - n, fmt, v);
+}
+
+static bool sda_level(void) { return master.sda && !device.pull && !hal_linux_i2c_stuck; }
+
+static void clock_rises(void)
+{
+    if (!device.active) return;
+    bool level = sda_level();
+    if (device.bit < 8) {
+        device.byte = (uint8_t)(device.byte << 1 | level);
+        if (device.bit == 7) log_i2c("%02x", device.byte);
+    } else {
+        log_i2c(level ? "- " : "+ ", 0);
+        if (device.sending && level) device.active = false; /* it has had enough */
+    }
+}
+static void clock_falls(void)
+{
+    if (!device.active) return;
+    device.pull = false;
+    if (++device.bit == 8 && !(device.sending && device.bytes)) { /* the end of a byte for us */
+        if (!device.bytes) {
+            device.chosen = device.byte >> 1 == 0x68;
+            device.sending = device.byte & 1;
+        } else if (device.bytes == 1) {
+            device.reg = device.byte & 127;
+        } else {
+            hal_linux_i2c[device.reg++ & 127] = device.byte;
+        }
+        device.pull = device.chosen;
+        if (!device.chosen) device.sending = false;
+    }
+    if (device.bit == 9) {
+        device.bit = 0;
+        device.bytes++;
+    }
+    if (device.sending && device.bytes && device.bit < 8) {
+        if (device.bit == 0) device.byte = hal_linux_i2c[device.reg++ & 127];
+        device.pull = !(device.byte >> 7); /* the clock shifts it, and reads it back in */
+    }
+}
+
+static void line_changed(bool scl, bool sda)
+{
+    bool scl_was = master.scl, sda_was = sda_level();
+    master.scl = scl;
+    master.sda = sda;
+    if (scl && scl_was && sda_was != sda_level()) {
+        if (sda_was) { /* start */
+            log_i2c("[", 0);
+            device.active = true;
+            device.sending = device.pull = false;
+            device.bit = -1;
+            device.bytes = 0;
+        } else {
+            log_i2c("]", 0);
+            device.active = false;
+            report_text(device.log);
+            device.log[0] = 0;
+        }
+    }
+    if (scl && !scl_was) clock_rises();
+    if (!scl && scl_was) clock_falls();
+}
+
+bool hal_line_open(uint32_t pin)
+{
+    if (pin >= PINS) return false;
+    if (pin == SCL) line_changed(true, master.sda);
+    if (pin == SDA) line_changed(master.scl, true);
+    return true;
+}
+void hal_line(uint32_t pin, bool high)
+{
+    if (pin == SCL) line_changed(high, master.sda);
+    if (pin == SDA) line_changed(master.scl, high);
+}
+/* Pins 10 and 11 have nothing on them, pins 12 and 13 no pull-up resistors. */
+bool hal_line_read(uint32_t pin) { return pin == SCL ? master.scl : pin == SDA ? sda_level() : pin < 12; }
+void hal_pace(uint32_t ns) { (void)ns; }
+
+/* ---- The others ---------------------------------------------------------- */
+
+const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns)
+{
+    char line[80];
+    if (pin >= PINS) return "this pin cannot do PWM";
+    snprintf(line, sizeof line, "pin %u: %u ns at %u Hz", (unsigned)pin, (unsigned)high_ns, (unsigned)hz);
+    report_text(line);
+    return NULL;
+}
+
+static int32_t analog[PINS];
+void hal_linux_analog(uint32_t pin, int32_t value) { analog[pin] = value; }
+const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)
+{
+    if (pin >= PINS) return "this is not an analog pin";
+    *value = millivolts ? analog[pin] : analog[pin] * 4095 / 3300;
+    return NULL;
+}
+
+/* Everything that is sent comes back. */
+const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n)
+{
+    char line[200];
+    if (spi->sck >= PINS) return "these pins cannot do SPI together";
+    if (!n) return NULL;
+    int at = snprintf(line, sizeof line, "spi %u at %u Hz, mode %u:", (unsigned)spi->sck, (unsigned)spi->hz, (unsigned)spi->mode);
+    for (size_t i = 0; i < n; i++) {
+        uint8_t byte = out ? out[i] : 0;
+        if (in) in[i] = byte;
+        if (i < 20) at += snprintf(line + at, sizeof line - (size_t)at, " %02x", byte);
+    }
+    report_text(line);
+    return NULL;
+}
+
+/* The same. Only pins 0 to 7 are for this. */
+static struct { bool open; uint8_t data[64]; size_t n; void (*received)(void *, uint32_t); void *ctx; } uarts[4];
+const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
+{
+    if (tx > 7 || rx != tx + 1) return "these pins cannot be a serial port";
+    *port = tx / 2;
+    report("uart on %u at %u baud", tx, baud);
+    uarts[*port].open = true;
+    uarts[*port].n = 0;
+    uarts[*port].received = received;
+    uarts[*port].ctx = ctx;
+    return NULL;
+}
+void hal_uart_close(uint32_t port) { if (port < 4) uarts[port].open = false; }
+size_t hal_uart_write(uint32_t port, const uint8_t *bytes, size_t n)
+{
+    if (port >= 4 || !uarts[port].open) return 0;
+    size_t room = sizeof uarts[port].data - uarts[port].n;
+    if (n > room) n = room;
+    memcpy(uarts[port].data + uarts[port].n, bytes, n);
+    uarts[port].n += n;
+    if (n) uarts[port].received(uarts[port].ctx, port);
+    return n;
+}
+size_t hal_uart_available(uint32_t port) { return port < 4 && uarts[port].open ? uarts[port].n : 0; }
+size_t hal_uart_read(uint32_t port, uint8_t *bytes, size_t n)
+{
+    size_t have = hal_uart_available(port);
+    if (n > have) n = have;
+    if (!n) return 0;
+    memcpy(bytes, uarts[port].data, n);
+    memmove(uarts[port].data, uarts[port].data + n, have - n);
+    uarts[port].n -= n;
+    return n;
 }
 
 uint64_t hal_microseconds(void)

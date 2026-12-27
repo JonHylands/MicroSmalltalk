@@ -9,8 +9,8 @@ ROOT = ../..
 BUILD ?= $(ROOT)/build/stm32
 CROSS = arm-none-eabi-
 USB = third_party/tinyusb/src
-CORE = objmem gc interp process prims compiler print classes image api link debug
-SRC = $(CORE:%=$(ROOT)/src/%.c) $(ROOT)/ports/port.c $(ROOT)/build/base_image.c start.c hal_stm32.c console.c main.c \
+CORE = objmem gc interp process prims compiler print classes image api link debug i2c
+SRC = $(CORE:%=$(ROOT)/src/%.c) $(ROOT)/ports/port.c $(ROOT)/build/base_image.c start.c hal_stm32.c bus_stm32.c console.c main.c \
       $(USB)/tusb.c $(USB)/common/tusb_fifo.c $(USB)/device/usbd.c $(USB)/device/usbd_control.c \
       $(USB)/class/cdc/cdc_device.c $(USB)/portable/synopsys/dwc2/dcd_dwc2.c $(USB)/portable/synopsys/dwc2/dwc2_common.c
 OBJ = $(addprefix $(BUILD)/,$(notdir $(SRC:.c=.o)))

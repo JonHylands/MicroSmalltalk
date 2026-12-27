@@ -1,12 +1,12 @@
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../../..)
-set(CORE objmem gc interp process prims compiler print classes image api link debug)
+set(CORE objmem gc interp process prims compiler print classes image api link debug i2c)
 list(TRANSFORM CORE PREPEND ${ROOT}/src/)
 list(TRANSFORM CORE APPEND .c)
 
 idf_component_register(
-    SRCS main.c console.c hal_esp32.c ${ROOT}/ports/port.c ${CORE} ${ROOT}/build/base_image.c
+    SRCS main.c console.c hal_esp32.c bus_esp32.c ${ROOT}/ports/port.c ${CORE} ${ROOT}/build/base_image.c
     INCLUDE_DIRS . ${ROOT}/ports ${ROOT}/src
-    PRIV_REQUIRES esp_driver_gpio esp_driver_rmt esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram esp_hw_support)
+    PRIV_REQUIRES esp_adc esp_driver_ledc esp_driver_spi esp_driver_uart esp_driver_gpio esp_driver_rmt esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram esp_hw_support)
 
 # The base classes are compiled on this computer.
 file(GLOB LIB ${ROOT}/lib/*.st)

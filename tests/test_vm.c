@@ -1030,7 +1030,11 @@ static void test_firmware(int nfiles, char **files)
 }
 
 static char hw[2000];
-static void log_hw(const char *line) { strncat(strncat(hw, line, sizeof hw - strlen(hw) - 1), ";", sizeof hw - strlen(hw) - 1); }
+static void log_hw(const char *line)
+{
+    size_t n = strlen(hw);
+    snprintf(hw + n, sizeof hw - n, "%s;", line);
+}
 static void expect_hw(VM *vm, const char *src, const char *want, const char *log)
 {
     hw[0] = 0;
@@ -1063,6 +1067,76 @@ static void test_hardware(void)
     expect(vm, "Smalltalk wait: -1", "!must be a number");
     interrupt_soon(vm);
     expect(vm, "Smalltalk wait: 60000", "!interrupted");
+
+    /* I2C: the real code against a pretend device; [ start, + accepted, - not, ] stop */
+    run(vm, "i := I2C scl: 8 sda: 9");
+    expect_hw(vm, "i isThere: 104", "true", "[d0+ ];");
+    expect_hw(vm, "i isThere: 105", "false", "[d2- ];");
+    expect_hw(vm, "i write: #[1 2 255] to: 104 register: 16. 0", "0", "[d0+ 10+ 01+ 02+ ff+ ];");
+    expect_hw(vm, "i read: 3 from: 104 register: 16", "#[1 2 255]", "[d0+ 10+ [d1+ 01+ 02+ ff- ];");
+    expect_hw(vm, "i byte: 200 to: 104 register: 5. i byteFrom: 104 register: 5", "200", "[d0+ 05+ c8+ ];[d0+ 05+ [d1+ c8- ];");
+    expect_hw(vm, "i write: #[16] to: 104. i read: 1 from: 104", "#[1]", "[d0+ 10+ ];[d1+ 01- ];");
+    expect(vm, "i read: 0 from: 104", "#[]");
+    expect(vm, "i scan", "(104)");
+    expect_hw(vm, "i read: 2 from: 50 register: 1", "!no I2C device answers", "[64- ];");
+    expect(vm, "i write: #[1] to: 50", "!no I2C device answers");
+    expect(vm, "i read: 2 from: 128", "!0 to 127");
+    expect(vm, "i read: -1 from: 104", "!count must be");
+    expect(vm, "i read: 1 from: 104 register: 256", "!a register number");
+    expect(vm, "i write: 7 to: 104", "!expected a ByteArray");
+    expect(vm, "(I2C scl: 8 sda: 9 frequency: 10) scan", "!frequency must be");
+    expect(vm, "(I2C scl: 12 sda: 13) scan", "!pull-up resistors");
+    expect(vm, "(I2C scl: 8 sda: 8) scan", "!two pins");
+    expect(vm, "(I2C scl: 8 sda: 99) scan", "!two pins");
+    expect(vm, "(I2C scl: 8 sda: nil) scan", "!pin must be");
+    expect(vm, "Smalltalk i2c: #(1) isThere: 3", "!does not describe a connection");
+    hal_linux_i2c_stuck = true;
+    expect(vm, "i isThere: 104", "!pull-up resistors");
+    hal_linux_i2c_stuck = false;
+    expect(vm, "i isThere: 104", "true");
+    expect(vm, "1 to: 200 do: [:k | i read: 20 from: 104 register: 16]. (i read: 1 from: 104 register: 18) at: 1", "255");
+
+    expect_hw(vm, "s := SPI sck: 1 mosi: 2 miso: 3 select: 4", "a SPI", "pin 4 mode 3;pin 4 = 1;");
+    expect_hw(vm, "s transfer: #[1 2 3]", "#[1 2 3]", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 01 02 03;pin 4 = 1;");
+    expect_hw(vm, "s read: 2 after: #[159]", "#[0 0]", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 9f;spi 1 at 1000000 Hz, mode 0: 00 00;pin 4 = 1;");
+    expect_hw(vm, "s during: [nil foo]", "!doesNotUnderstand", "pin 4 = 0;pin 4 = 1;");
+    expect_hw(vm, "s write: 'A'. 0", "0", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 41;pin 4 = 1;");
+    expect_hw(vm, "(SPI sck: 1 mosi: 2 miso: nil select: nil frequency: 8000000 mode: 3) write: 'B'. 0", "0", "spi 1 at 8000000 Hz, mode 3: 42;");
+    expect(vm, "(SPI sck: 1 mosi: 2 miso: nil select: nil frequency: 8000000 mode: 4) write: 'B'", "!mode must be");
+    expect(vm, "(SPI sck: 60 mosi: 2 miso: nil select: nil) write: 'B'", "!cannot do SPI");
+    expect(vm, "s write: nil", "!expected a ByteArray");
+
+    expect_hw(vm, "u := UART tx: 0 rx: 1 baud: 9600", "an UART", "uart on 0 at 9600 baud;");
+    expect(vm, "u write: 'hello'. {u available. u read. u available. u read}", "(5 #[104 101 108 108 111] 0 #[])");
+    expect(vm, "r := nil. [r := u nextLine] fork. Smalltalk wait: 2. u write: 'GPS'. Smalltalk wait: 2. x := r. u write: #[13 10 65]. Smalltalk wait: 2. {x. r. u next. u available}", "(nil 'GPS' 65 0)");
+    expect(vm, "[r := u next: 300] fork. u write: (ByteArray new: 300). Smalltalk wait: 5. {r size. u available}", "(300 0)");
+    expect(vm, "[r := u nextLine] fork. u write: (String new: 200) , (String with: 10 asCharacter). Smalltalk wait: 5. r size", "200");
+    expect(vm, "u write: 'ab'. {u waitFor: 2 upTo: 5. u waitFor: 3 upTo: 5. u read size}", "(true false 2)");
+    expect(vm, "u write: #[10]. u nextLine", "''");
+    interrupt_soon(vm);
+    expect(vm, "u next", "!interrupted");
+    /* A semaphore that nothing else refers to survives, and several arrivals are one signal. */
+    expect(vm, "t := Semaphore new. p := Smalltalk uartOpen: #(2 3 9600) signal: t. Smalltalk uart: p write: 'a' from: 1. Smalltalk uart: p write: 'b' from: 1. Smalltalk wait: 1. t wait. "
+               "[t wait. r := #twice] fork. Smalltalk wait: 2. r == #twice", "false");
+    expect(vm, "Processor terminateOthers. t := nil. Smalltalk garbageCollect. Smalltalk uart: p write: 'c' from: 1. Smalltalk wait: 1. Smalltalk uartClose: p. 0", "0");
+    expect(vm, "Smalltalk uart: 0 write: 'abc' from: 5", "!out of bounds");
+    expect(vm, "Smalltalk uartNext: 8", "!not open");
+    expect(vm, "u close. u next", "!not open");
+    expect(vm, "UART tx: 1 rx: 0", "!cannot be a serial port");
+    expect(vm, "UART tx: 0 rx: 1 baud: 1", "!baud must be");
+
+    expect_hw(vm, "p := PWM servo: 5. p pulse: 1500; duty: 500; duty: 1000; stop", "a PWM",
+              "pin 5: 0 ns at 50 Hz;pin 5: 1500000 ns at 50 Hz;pin 5: 10000500 ns at 50 Hz;pin 5: 20001000 ns at 50 Hz;pin 5: 0 ns at 0 Hz;");
+    expect(vm, "p pulse: -1", "!shorter than 0");
+    expect(vm, "PWM pin: 5 frequency: 0", "!must be 1 or more");
+    expect(vm, "PWM pin: 77 frequency: 50", "!cannot do PWM");
+    hal_linux_analog(3, 1650);
+    expect(vm, "a := AnalogInput pin: 3. {a value. a millivolts. a millivoltsOf: 10}", "(2047 1650 1650)");
+    expect(vm, "AnalogInput pin: 88", "!not an analog pin");
+
+    expect(vm, "{#[255 254] shortAt: 1 bigEndian: true. #[255 254] unsignedShortAt: 1 bigEndian: false. #[1 2] shortAt: 1 bigEndian: true}", "(-2 65279 258)");
+    expect(vm, "(ByteArray new: 2) unsignedShortAt: 1 put: 258 bigEndian: false; yourself", "#[2 1]");
+    expect(vm, "{Array with: 3. String with: 65 asCharacter}", "((3) 'A')");
     hal_log = NULL;
     vm_delete(vm);
 }
@@ -1579,7 +1653,7 @@ static void test_link_requests(void)
     vm_delete(vm);
 
     /* Not much memory: requests may fail, but nothing breaks. */
-    vm = new_vm(9000, 800);
+    vm = new_vm(9000, 960);
     vm->serve = serve_test;
     int refused = 0;
     ask(vm, LINK_CLASS, "Big\0Object\0\0", 13);

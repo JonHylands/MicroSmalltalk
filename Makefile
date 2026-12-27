@@ -1,12 +1,12 @@
 CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror -pthread
 # The VM itself, as it runs on a chip
-CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c src/debug.c
+CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c
 # The pretend hardware used on Linux
 HAL = src/hal_linux.c
 # Added on the host, to build images
 HOST = src/bootstrap.c tools/build.c
-HEADERS = src/vm.h src/link.h src/hal.h src/hal_linux.h tools/build.h
+HEADERS = src/vm.h src/link.h src/hal.h src/i2c.h src/hal_linux.h tools/build.h
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 

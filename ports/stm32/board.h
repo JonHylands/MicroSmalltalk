@@ -17,6 +17,11 @@ extern uint8_t fast_start[], fast_end[], slow_start[], slow_end[]; /* memory tha
 
 /* hal_stm32.c */
 void hal_init(void);
+bool pin_usable(uint32_t pin);
+GPIO_TypeDef *pin_port(uint32_t pin); /* of one that is */
+
+/* bus_stm32.c */
+void pwm_release(uint32_t pin);
 
 /* console.c */
 void console_init(void);

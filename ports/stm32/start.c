@@ -16,6 +16,11 @@ void Reset_Handler(void);
 void OTG_FS_IRQHandler(void);
 void TIM2_IRQHandler(void);
 void PendSV_Handler(void);
+void USART1_IRQHandler(void);
+void USART2_IRQHandler(void);
+void USART3_IRQHandler(void);
+void UART4_IRQHandler(void);
+void USART6_IRQHandler(void);
 
 typedef void (*Handler)(void);
 extern const Handler vectors[];
@@ -129,6 +134,11 @@ __attribute__((section(".vectors"), used)) const Handler vectors[16 + 82] = {
     [15 ... 97] = fault,
     [16 + TIM2_IRQn] = TIM2_IRQHandler,
     [16 + OTG_FS_IRQn] = OTG_FS_IRQHandler,
+    [16 + USART1_IRQn] = USART1_IRQHandler,
+    [16 + USART2_IRQn] = USART2_IRQHandler,
+    [16 + USART3_IRQn] = USART3_IRQHandler,
+    [16 + UART4_IRQn] = UART4_IRQHandler,
+    [16 + USART6_IRQn] = USART6_IRQHandler,
 };
 
 /* ---- C library ---------------------------------------------------------- */

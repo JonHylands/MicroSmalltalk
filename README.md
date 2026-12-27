@@ -89,6 +89,53 @@ up, or has to wait for something in doing so (`state` is `#terminating` then). A
 A garbage collection holds up all processes. The frequent ones, of new objects, are
 short; one of everything is not.
 
+## Sensors, motors and other devices
+
+    "I2C: any two pins"
+    i2c := I2C scl: 9 sda: 8.                       "400 kHz; or add frequency: 100000"
+    i2c scan.                                       "the addresses that answer"
+    i2c byte: 0 to: 16r68 register: 16r6B.
+    data := i2c read: 14 from: 16r68 register: 16r3B.
+    data shortAt: 1 bigEndian: true.                "a signed number of two bytes"
+
+    "SPI: the select pin is low during a transfer, or during: aBlock"
+    spi := SPI sck: 12 mosi: 11 miso: 13 select: 10 frequency: 8000000 mode: 0.
+    spi read: 2 after: #[16r8F].
+    spi write: #[1 2 3]; transfer: #[4 5].
+
+    "Serial ports: input is collected in the background"
+    gps := UART tx: 5 rx: 6 baud: 9600.
+    gps write: 'hello'.
+    line := gps nextLine.                           "only this process waits"
+
+    "PWM and analog inputs"
+    servo := PWM servo: 4. servo pulse: 1500.       "microseconds"
+    motor := PWM pin: 7 frequency: 20000. motor duty: 300.  "of 1000"
+    battery := AnalogInput pin: 10. battery millivolts.
+
+I2C is done in software (`src/i2c.c`), the same on all chips. Nothing else runs during an
+I2C or SPI transfer; reading 14 bytes at 400 kHz takes about half a millisecond. I2C needs
+pull-up resistors, which most sensor boards have; those in the chip are too weak
+for more than a quick try. An error, such as a sensor that does not answer, ends the
+process like any other; `isThere:` answers a Boolean instead.
+
+On the ESP32-S3 any free pin can do any of this, except that analog inputs are pins 1 to 20
+without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F405:
+
+| | Pins |
+| --- | --- |
+| UART, tx and rx | A9 A10, B6 B7, A2 A3, B10 B11, C10 C11, A0 A1, C6 C7; up to 3 at once |
+| SPI, sck mosi miso | A5 or B3, A7 or B5, A6 or B4; B10 or B13, B15 or C3, B14 or C2; C10 or B3, C12 or B5, C11 or B4 |
+| PWM | A0 to A3; A6 A7 B0 B1 B4 B5; A8 A9 A10; B6 to B9; C6 to C9; B14 B15. Pins of one group have the same frequency |
+| Analog | A0 to A7, B0, B1, C0 to C5 |
+
+Its slowest SPI is 328 kHz on the first of those three groups and 164 kHz on the others;
+asking for less is an error.
+
+On Linux, `mst -v` shows what these would do; serial ports and SPI send everything
+back, and there is one pretend I2C device, at 16r68 on SCL 8 and SDA 9.
+`tests/buses_on_board.py` tests all of it on a board.
+
 ## ESP32-S3
 
 Needs ESP-IDF 5.5 and a board with 2 MB of flash and 2 MB of PSRAM or more.
@@ -129,7 +176,7 @@ snippets on a board that has no application.
 
 ## STM32F405
 
-168 MHz, 1 MB of flash, 192 KB of RAM, of which about 93 KB are for objects. Tried on
+168 MHz, 1 MB of flash, 192 KB of RAM, of which about 90 KB are for objects. Tried on
 a WeAct Core Board so far. Needs `gcc-arm-none-eabi` with newlib, and `dfu-util`.
 
     cd ports/stm32
@@ -280,6 +327,7 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `lib/` | The base classes, in Smalltalk |
 | `examples/legs/` | A small application |
 | `examples/blink/` | Blinks the LED of a TinyS3 |
+| `src/i2c.c` | I2C, by switching pins |
 | `ports/port.c` | The prompt and starting up, the same for all boards |
 | `ports/esp32/` | The ESP32-S3 port, an ESP-IDF project |
 | `ports/stm32/` | The STM32F405 port. `third_party` has the parts of TinyUSB 0.18 and of ST's and ARM's CMSIS headers that it needs, with their licenses |

@@ -1,3 +1,7 @@
+!ArrayedCollection class methodsFor: 'instance creation'!
+with: anObject
+    ^(self new: 1) at: 1 put: anObject; yourself! !
+
 !ArrayedCollection methodsFor: 'private'!
 species
     ^self class! !

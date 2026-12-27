@@ -1,0 +1,355 @@
+/* PWM, analog inputs, SPI, serial ports, and the lines for i2c.c. */
+#include "board.h"
+#include "hal.h"
+
+#define APB1 (SystemCoreClock / 4)
+#define APB2 (SystemCoreClock / 2)
+#define P(port, bit) ((#port[0] - 'A') * 16u + (bit))
+
+/* Give a pin to a peripheral. */
+static void connect(uint32_t pin, uint32_t function, bool pull_up)
+{
+    GPIO_TypeDef *port = pin_port(pin);
+    uint32_t bit = pin % 16;
+    hal_pin_mode(pin, pull_up ? HAL_INPUT_PULLUP : HAL_INPUT);
+    port->AFR[bit / 8] = (port->AFR[bit / 8] & ~(15u << bit % 8 * 4)) | function << bit % 8 * 4;
+    port->OSPEEDR |= 2u << bit * 2;
+    port->MODER |= 2u << bit * 2;
+}
+static bool connected(uint32_t pin, uint32_t function)
+{
+    GPIO_TypeDef *port = pin_port(pin);
+    uint32_t bit = pin % 16;
+    return (port->MODER >> bit * 2 & 3) == 2 && (port->AFR[bit / 8] >> bit % 8 * 4 & 15) == function;
+}
+
+/* ---- Lines that are only pulled down ------------------------------------- */
+
+static uint32_t paced;
+void hal_pace(uint32_t ns)
+{
+    uint32_t cycles = SystemCoreClock / 1000000 * ns / 1000;
+    while (DWT->CYCCNT - paced < cycles) {}
+    paced = DWT->CYCCNT;
+}
+bool hal_line_open(uint32_t pin)
+{
+    if (!pin_usable(pin)) return false;
+    GPIO_TypeDef *port = pin_port(pin);
+    uint32_t bit = pin % 16;
+    hal_pin_mode(pin, HAL_INPUT_PULLUP);
+    port->OTYPER |= 1u << bit;
+    port->BSRR = 1u << bit;
+    port->MODER |= 1u << bit * 2;
+    return true;
+}
+void hal_line(uint32_t pin, bool high) { pin_port(pin)->BSRR = 1u << (pin % 16 + (high ? 0 : 16)); }
+bool hal_line_read(uint32_t pin) { return pin_port(pin)->IDR >> pin % 16 & 1; }
+
+/* ---- PWM ------------------------------------------------------------------ */
+
+/* TIM2 is the clock. The pins of a timer share its frequency. */
+static struct { TIM_TypeDef *tim; uint8_t function; bool apb2; uint32_t hz; uint8_t users; /* bit per channel */ } timers[] = {
+    {TIM1, 1, true, 0, 0}, {TIM3, 2, false, 0, 0}, {TIM4, 2, false, 0, 0}, {TIM5, 2, false, 0, 0}, {TIM8, 3, true, 0, 0}, {TIM12, 9, false, 0, 0},
+};
+static const struct { uint8_t pin, timer, channel; } pwm_pins[] = {
+    {P(A, 0), 3, 0}, {P(A, 1), 3, 1}, {P(A, 2), 3, 2}, {P(A, 3), 3, 3},
+    {P(A, 6), 1, 0}, {P(A, 7), 1, 1}, {P(B, 0), 1, 2}, {P(B, 1), 1, 3}, {P(B, 4), 1, 0}, {P(B, 5), 1, 1},
+    {P(A, 8), 0, 0}, {P(A, 9), 0, 1}, {P(A, 10), 0, 2},
+    {P(B, 6), 2, 0}, {P(B, 7), 2, 1}, {P(B, 8), 2, 2}, {P(B, 9), 2, 3},
+    {P(C, 6), 4, 0}, {P(C, 7), 4, 1}, {P(C, 8), 4, 2}, {P(C, 9), 4, 3},
+    {P(B, 14), 5, 0}, {P(B, 15), 5, 1},
+};
+#define NPWM (sizeof pwm_pins / sizeof pwm_pins[0])
+static bool pwm_on[NPWM];
+
+void pwm_release(uint32_t pin) /* it is used for something else now */
+{
+    for (uint32_t i = 0; i < NPWM; i++) {
+        if (pwm_pins[i].pin != pin || !pwm_on[i]) continue;
+        pwm_on[i] = false;
+        timers[pwm_pins[i].timer].users &= (uint8_t)~(1u << pwm_pins[i].channel);
+        timers[pwm_pins[i].timer].tim->CCER &= ~(1u << pwm_pins[i].channel * 4);
+    }
+}
+
+const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns)
+{
+    if (!hz) {
+        if (!hal_pin_mode(pin, HAL_OUTPUT)) return "this pin cannot do PWM";
+        hal_pin_write(pin, false);
+        return NULL;
+    }
+    uint32_t i = 0;
+    while (i < NPWM && pwm_pins[i].pin != pin) i++;
+    if (i == NPWM) return "this pin cannot do PWM";
+    uint32_t t = pwm_pins[i].timer, ch = pwm_pins[i].channel;
+    TIM_TypeDef *tim = timers[t].tim;
+    uint32_t clock = timers[t].apb2 ? 2 * APB2 : 2 * APB1;
+    if (hz > clock / 20) return "this PWM frequency is too high";
+    if (timers[t].hz != hz || !timers[t].users) {
+        for (uint32_t k = 0; k < NPWM; k++) /* B4 and A6 are the same channel, for example */
+            if (k != i && pwm_on[k] && pwm_pins[k].timer == t) return "another pin of the same timer has a different PWM frequency; stop that first";
+        RCC->APB1ENR |= RCC_APB1ENR_TIM3EN | RCC_APB1ENR_TIM4EN | RCC_APB1ENR_TIM5EN | RCC_APB1ENR_TIM12EN;
+        RCC->APB2ENR |= RCC_APB2ENR_TIM1EN | RCC_APB2ENR_TIM8EN;
+        (void)RCC->APB2ENR;
+        uint32_t ticks = clock / hz, divide = ticks / 65535 + 1;
+        tim->CR1 = TIM_CR1_ARPE;
+        tim->PSC = divide - 1;
+        tim->ARR = ticks / divide - 1;
+        tim->CCER = 0;
+        pwm_on[i] = false;
+        timers[t].users = 0;
+        timers[t].hz = hz;
+    }
+    for (uint32_t k = 0; k < NPWM; k++)
+        if (k != i && pwm_on[k] && pwm_pins[k].timer == t && pwm_pins[k].channel == ch) return "another pin has the same PWM channel; stop that first";
+    uint64_t high = (uint64_t)high_ns * (clock / 1000000) / 1000 / (tim->PSC + 1);
+    if (high > tim->ARR) high = tim->ARR + 1; /* always */
+    (&tim->CCR1)[ch] = (uint32_t)high;
+    if (!pwm_on[i]) {
+        volatile uint32_t *mode = ch < 2 ? &tim->CCMR1 : &tim->CCMR2;
+        *mode = (*mode & ~(0xFFu << ch % 2 * 8)) | 0x68u << ch % 2 * 8; /* PWM mode 1, changes at the end of a period */
+        tim->BDTR = timers[t].apb2 ? TIM_BDTR_MOE : 0;
+        tim->CCER |= 1u << ch * 4;
+        if (!(tim->CR1 & TIM_CR1_CEN)) {
+            tim->EGR = TIM_EGR_UG;
+            tim->CR1 |= TIM_CR1_CEN;
+        }
+        connect(pin, timers[t].function, false);
+        pwm_on[i] = true;
+        timers[t].users |= (uint8_t)(1u << ch);
+    }
+    return NULL;
+}
+
+/* ---- Analog --------------------------------------------------------------- */
+
+static uint32_t convert(uint32_t channel)
+{
+    ADC1->SQR3 = channel;
+    ADC1->SR = 0;
+    ADC1->CR2 |= ADC_CR2_SWSTART;
+    while (!(ADC1->SR & ADC_SR_EOC)) {}
+    return ADC1->DR;
+}
+
+const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)
+{
+    uint32_t channel = pin <= P(A, 7) ? pin : pin == P(B, 0) || pin == P(B, 1) ? 8 + pin % 16 : pin >= P(C, 0) && pin <= P(C, 5) ? 10 + pin % 16 : 99;
+    if (channel == 99) return "this is not an analog pin";
+    if (!(RCC->APB2ENR & RCC_APB2ENR_ADC1EN)) {
+        RCC->APB2ENR |= RCC_APB2ENR_ADC1EN;
+        (void)RCC->APB2ENR;
+        ADC->CCR = ADC_CCR_ADCPRE_0 | ADC_CCR_TSVREFE; /* 21 MHz */
+        ADC1->SMPR1 = 0x4924924 | 7 << 21; /* 84 cycles, 4 microseconds; for the reference 480 */
+        ADC1->SMPR2 = 0x24924924;
+        ADC1->CR2 = ADC_CR2_ADON;
+        port_delay(1);
+    }
+    GPIO_TypeDef *port = pin_port(pin);
+    if ((port->MODER >> pin % 16 * 2 & 3) != 3) {
+        hal_pin_mode(pin, HAL_INPUT);
+        port->MODER |= 3u << pin % 16 * 2;
+    }
+    uint32_t raw = convert(channel);
+    /* The factory measured the reference at 3.3 V, so this does not depend on the supply. */
+    if (millivolts) raw = (raw * 3300u + 2048) / 4095 * *(const uint16_t *)0x1FFF7A2A / convert(17);
+    *value = (int32_t)raw;
+    return NULL;
+}
+
+/* ---- SPI ------------------------------------------------------------------ */
+
+static const struct { uint8_t pin, unit, role, function; } spi_pins[] = { /* roles: clock, out, in */
+    {P(A, 5), 0, 0, 5}, {P(B, 3), 0, 0, 5}, {P(A, 7), 0, 1, 5}, {P(B, 5), 0, 1, 5}, {P(A, 6), 0, 2, 5}, {P(B, 4), 0, 2, 5},
+    {P(B, 10), 1, 0, 5}, {P(B, 13), 1, 0, 5}, {P(B, 15), 1, 1, 5}, {P(C, 3), 1, 1, 5}, {P(B, 14), 1, 2, 5}, {P(C, 2), 1, 2, 5},
+    {P(C, 10), 2, 0, 6}, {P(B, 3), 2, 0, 6}, {P(C, 12), 2, 1, 6}, {P(B, 5), 2, 1, 6}, {P(C, 11), 2, 2, 6}, {P(B, 4), 2, 2, 6},
+};
+static int spi_pin(uint32_t pin, uint32_t unit, uint32_t role)
+{
+    for (uint32_t i = 0; i < sizeof spi_pins / sizeof spi_pins[0]; i++)
+        if (spi_pins[i].pin == pin && spi_pins[i].unit == unit && spi_pins[i].role == role) return spi_pins[i].function;
+    return -1;
+}
+
+const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
+{
+    static SPI_TypeDef *const units[] = {SPI1, SPI2, SPI3};
+    uint32_t unit = 0;
+    int clock = -1, mosi = -1, miso = -1;
+    for (; unit < 3; unit++) {
+        clock = spi_pin(s->sck, unit, 0);
+        mosi = s->mosi == HAL_NO_PIN ? 0 : spi_pin(s->mosi, unit, 1);
+        miso = s->miso == HAL_NO_PIN ? 0 : spi_pin(s->miso, unit, 2);
+        if (clock >= 0 && mosi >= 0 && miso >= 0) break;
+    }
+    if (unit == 3) return "these pins cannot do SPI together; the README has a list";
+    SPI_TypeDef *spi = units[unit];
+    RCC->APB1ENR |= RCC_APB1ENR_SPI2EN | RCC_APB1ENR_SPI3EN;
+    RCC->APB2ENR |= RCC_APB2ENR_SPI1EN;
+    (void)RCC->APB2ENR;
+    uint32_t hz = (unit ? APB1 : APB2) / 2, divide = 0;
+    while (hz > s->hz && divide < 7) {
+        hz /= 2;
+        divide++;
+    }
+    if (hz > s->hz) return "this SPI frequency is too low";
+    uint32_t control = SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI | divide << SPI_CR1_BR_Pos | s->mode;
+    if (spi->CR1 != (control | SPI_CR1_SPE)) {
+        /* Hold the clock line at its new idle level meanwhile. */
+        GPIO_TypeDef *port = pin_port(s->sck);
+        uint32_t bit = s->sck % 16;
+        bool hold = connected(s->sck, (uint32_t)clock);
+        if (hold) {
+            port->BSRR = 1u << (s->mode & 2 ? bit : bit + 16);
+            port->MODER ^= 3u << bit * 2; /* 2, the SPI's, to 1, an output */
+        }
+        spi->CR1 &= ~SPI_CR1_SPE;
+        spi->CR1 = control;
+        if (hold) port->MODER ^= 3u << bit * 2;
+    }
+    if (!connected(s->sck, (uint32_t)clock)) connect(s->sck, (uint32_t)clock, false);
+    if (mosi && !connected(s->mosi, (uint32_t)mosi)) connect(s->mosi, (uint32_t)mosi, false);
+    if (miso && !connected(s->miso, (uint32_t)miso)) connect(s->miso, (uint32_t)miso, true);
+    /* Only now: it gets its own clock back from the pin, and would count the
+     * edge when that is connected. */
+    spi->CR1 = control | SPI_CR1_SPE;
+    (void)spi->DR;
+    for (size_t i = 0; i < n; i++) {
+        *(volatile uint8_t *)&spi->DR = out ? out[i] : 0;
+        while (!(spi->SR & SPI_SR_RXNE)) {}
+        uint8_t byte = (uint8_t)spi->DR;
+        if (in) in[i] = byte;
+    }
+    while (spi->SR & SPI_SR_BSY) {}
+    return NULL;
+}
+
+/* ---- Serial ports --------------------------------------------------------- */
+
+#define SLOTS 3
+#define RX 512 /* powers of two */
+#define TX 256
+typedef struct {
+    volatile uint32_t in, out, tx_in, tx_out;
+    void (*received)(void *ctx, uint32_t port);
+    void *ctx;
+    bool used;
+    uint8_t rx[RX], tx[TX];
+} Serial;
+static Serial slots[SLOTS];
+static Serial *serial[6]; /* of a unit, if it is open */
+static const struct { USART_TypeDef *usart; IRQn_Type irq; } units[6] = {
+    {USART1, USART1_IRQn}, {USART2, USART2_IRQn}, {USART3, USART3_IRQn}, {UART4, UART4_IRQn}, {UART5, UART5_IRQn}, {USART6, USART6_IRQn},
+};
+static const struct { uint8_t tx, rx, unit; } serial_pins[] = {
+    {P(A, 9), P(A, 10), 0}, {P(B, 6), P(B, 7), 0}, {P(A, 2), P(A, 3), 1}, {P(B, 10), P(B, 11), 2}, {P(C, 10), P(C, 11), 2},
+    {P(A, 0), P(A, 1), 3}, {P(C, 10), P(C, 11), 3}, {P(C, 6), P(C, 7), 5},
+};
+
+static void serve(uint32_t unit)
+{
+    USART_TypeDef *u = units[unit].usart;
+    Serial *s = serial[unit];
+    uint32_t status = u->SR;
+    if (status & (USART_SR_RXNE | USART_SR_ORE)) {
+        uint8_t byte = (uint8_t)u->DR; /* reading it clears the errors as well */
+        if (s && (status & USART_SR_RXNE) && s->in - s->out < RX) {
+            s->rx[s->in % RX] = byte;
+            s->in++;
+            s->received(s->ctx, unit);
+        }
+    }
+    if ((u->CR1 & USART_CR1_TXEIE) && (status & USART_SR_TXE)) {
+        if (s && s->tx_in != s->tx_out) {
+            u->DR = s->tx[s->tx_out % TX];
+            s->tx_out++;
+        } else u->CR1 &= ~USART_CR1_TXEIE;
+    }
+    __DSB();
+}
+void USART1_IRQHandler(void) { serve(0); }
+void USART2_IRQHandler(void) { serve(1); }
+void USART3_IRQHandler(void) { serve(2); }
+void UART4_IRQHandler(void) { serve(3); }
+void USART6_IRQHandler(void) { serve(5); }
+
+static bool is_open(uint32_t unit) { return unit < 6 && serial[unit]; }
+
+void hal_uart_close(uint32_t unit)
+{
+    if (!is_open(unit)) return;
+    NVIC_DisableIRQ(units[unit].irq);
+    __DSB();
+    __ISB();
+    units[unit].usart->CR1 = 0;
+    serial[unit]->used = false;
+    serial[unit] = NULL;
+}
+
+const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
+{
+    uint32_t i = 0;
+    while (i < sizeof serial_pins / sizeof serial_pins[0] && (serial_pins[i].tx != tx || serial_pins[i].rx != rx)) i++;
+    if (i == sizeof serial_pins / sizeof serial_pins[0]) return "these pins cannot be a serial port; the README has a list";
+    uint32_t unit = serial_pins[i].unit, clock = unit == 0 || unit == 5 ? APB2 : APB1;
+    if (baud > clock / 16 || clock / baud > 0xFFFF) return "this chip cannot do this baud rate on these pins";
+    hal_uart_close(unit);
+    Serial *s = NULL;
+    for (int k = 0; k < SLOTS && !s; k++)
+        if (!slots[k].used) s = &slots[k];
+    if (!s) return "no more than 3 serial ports can be open";
+    s->in = s->out = s->tx_in = s->tx_out = 0;
+    s->received = received;
+    s->ctx = ctx;
+    s->used = true;
+    serial[unit] = s;
+    RCC->APB1ENR |= RCC_APB1ENR_USART2EN | RCC_APB1ENR_USART3EN | RCC_APB1ENR_UART4EN;
+    RCC->APB2ENR |= RCC_APB2ENR_USART1EN | RCC_APB2ENR_USART6EN;
+    (void)RCC->APB2ENR;
+    uint32_t function = unit < 3 ? 7 : 8;
+    USART_TypeDef *u = units[unit].usart;
+    u->CR1 = 0;
+    u->BRR = (clock + baud / 2) / baud;
+    u->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
+    connect(tx, function, true);
+    connect(rx, function, true);
+    (void)u->SR;
+    (void)u->DR;
+    NVIC_SetPriority(units[unit].irq, 1);
+    NVIC_ClearPendingIRQ(units[unit].irq);
+    NVIC_EnableIRQ(units[unit].irq);
+    *port = unit;
+    return NULL;
+}
+
+size_t hal_uart_write(uint32_t unit, const uint8_t *bytes, size_t n)
+{
+    if (!is_open(unit)) return 0;
+    Serial *s = serial[unit];
+    size_t done = 0;
+    while (done < n && s->tx_in - s->tx_out < TX) {
+        s->tx[s->tx_in % TX] = bytes[done++];
+        __DMB();
+        s->tx_in++;
+    }
+    NVIC_DisableIRQ(units[unit].irq); /* it changes CR1 too */
+    __DSB();
+    __ISB();
+    if (done) units[unit].usart->CR1 |= USART_CR1_TXEIE;
+    NVIC_EnableIRQ(units[unit].irq);
+    return done;
+}
+size_t hal_uart_available(uint32_t unit) { return is_open(unit) ? serial[unit]->in - serial[unit]->out : 0; }
+size_t hal_uart_read(uint32_t unit, uint8_t *bytes, size_t n)
+{
+    size_t done = 0;
+    while (done < n && hal_uart_available(unit)) {
+        Serial *s = serial[unit];
+        bytes[done++] = s->rx[s->out % RX];
+        __DMB();
+        s->out++;
+    }
+    return done;
+}

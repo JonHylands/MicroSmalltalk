@@ -243,6 +243,8 @@ typedef struct {
 #define MARK_STACK 128
 typedef struct { uint32_t index, next; } MarkEntry;
 
+#define MAX_EVENTS 8 /* one per serial port */
+
 typedef struct VM {
     /* Object memory */
     uint8_t **ot; /* object table: index -> body */
@@ -310,6 +312,8 @@ typedef struct VM {
     uint32_t eval_frame, eval_stops;
     bool eval_done;
     uint64_t alarm_at, interrupt_at;
+    oop event_semaphores[MAX_EVENTS]; /* or OOP_NONE */
+    uint32_t events; /* a bit for each that has happened, by vm_event */
 
     /* The running process */
     oop stack[STACK_OOPS];
@@ -570,6 +574,7 @@ void vm_idle(VM *vm, bool until_quiet);
 void vm_interrupt(VM *vm); /* Ctrl-C: stop what the prompt is evaluating */
 void vm_input(VM *vm);     /* there is something to read */
 void vm_request(VM *vm);   /* call serve soon */
+void vm_event(void *vm, uint32_t n); /* signal event_semaphores[n], unless it has a signal left */
 void traceback(VM *vm);
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
 /* One REPL step: evaluate the text, write the result or the error. If the

@@ -4,6 +4,7 @@
  * returns true, or returns FAIL("why"). It must check every argument.
  */
 #include "hal.h"
+#include "i2c.h"
 #include "vm.h"
 
 #include <string.h>
@@ -472,6 +473,158 @@ PRIM(p_neoPixels)
     ANSWER(args[0]);
 }
 
+/* An Array of pins and numbers describes a connection. */
+static bool number_in(VM *vm, oop a, uint32_t i, int32_t low, int32_t high, uint32_t *n)
+{
+    oop o = om_get(vm, a, i);
+    if (!is_int(o) || oop_int(o) < low || oop_int(o) > high) return false;
+    *n = (uint32_t)oop_int(o);
+    return true;
+}
+static bool is_array(const VM *vm, oop o, uint32_t size) { return class_of(vm, o) == vm->cls[C_Array] && om_size(vm, o) == size; }
+static bool is_bytes(const VM *vm, oop o) { return is_obj(o) && om_format(vm, o) == FMT_BYTES; }
+#define NOT_BYTES "expected a ByteArray or String"
+#define NOT_CONNECTION "this does not describe a connection"
+#define MAX_TRANSFER 65536
+
+static bool i2c_args(VM *vm, const oop *args, uint32_t *scl, uint32_t *sda, uint32_t *hz)
+{
+    if (!is_array(vm, args[1], 3)) FAIL(NOT_CONNECTION);
+    if (!pin_arg(vm, om_get(vm, args[1], 0), scl) || !pin_arg(vm, om_get(vm, args[1], 1), sda)) return false;
+    if (!number_in(vm, args[1], 2, 1000, 1000000, hz)) FAIL("I2C frequency must be 1000 to 1000000");
+    if (!is_int(args[2]) || oop_int(args[2]) < 0 || oop_int(args[2]) > 127) FAIL("an I2C address is 0 to 127");
+    return true;
+}
+PRIM(p_i2cIsThere)
+{
+    uint32_t scl, sda, hz;
+    bool there = true;
+    if (!i2c_args(vm, args, &scl, &sda, &hz)) return false;
+    const char *error = i2c_transfer(scl, sda, hz, (uint32_t)oop_int(args[2]), NULL, NULL, 0, NULL, 0, &there);
+    if (error && there) FAIL(error);
+    ANSWER(bool_oop(there));
+}
+PRIM(p_i2c) /* connection, address, register or nil, bytes or nil, count */
+{
+    uint32_t scl, sda, hz;
+    bool there = true;
+    if (!i2c_args(vm, args, &scl, &sda, &hz)) return false;
+    if (args[3] != OOP_NIL && (!is_int(args[3]) || oop_int(args[3]) < 0 || oop_int(args[3]) > 255)) FAIL("a register number is 0 to 255");
+    if (args[4] != OOP_NIL && !is_bytes(vm, args[4])) FAIL(NOT_BYTES);
+    if (!is_int(args[5]) || oop_int(args[5]) < 0 || oop_int(args[5]) > MAX_TRANSFER) FAIL("count must be 0 to 65536");
+    uint8_t reg = args[3] == OOP_NIL ? 0 : (uint8_t)oop_int(args[3]);
+    size_t nin = (size_t)oop_int(args[5]);
+    oop in = om_alloc(vm, vm->cls[C_ByteArray], FMT_BYTES, (uint32_t)nin);
+    /* From here on nothing moves. */
+    const char *error = i2c_transfer(scl, sda, hz, (uint32_t)oop_int(args[2]), args[3] == OOP_NIL ? NULL : &reg,
+                                     args[4] == OOP_NIL ? NULL : om_bytes(vm, args[4]), args[4] == OOP_NIL ? 0 : om_size(vm, args[4]),
+                                     om_bytes(vm, in), nin, &there);
+    if (error) FAIL(error);
+    ANSWER(in);
+}
+PRIM(p_spi) /* connection, bytes or count, whether to answer what was received */
+{
+    HalSpi s = {.mosi = HAL_NO_PIN, .miso = HAL_NO_PIN};
+    if (!is_array(vm, args[1], 5)) FAIL(NOT_CONNECTION);
+    if (!pin_arg(vm, om_get(vm, args[1], 0), &s.sck)) return false;
+    if (om_get(vm, args[1], 1) != OOP_NIL && !pin_arg(vm, om_get(vm, args[1], 1), &s.mosi)) return false;
+    if (om_get(vm, args[1], 2) != OOP_NIL && !pin_arg(vm, om_get(vm, args[1], 2), &s.miso)) return false;
+    if (!number_in(vm, args[1], 3, 1000, 80000000, &s.hz)) FAIL("SPI frequency must be 1000 to 80000000");
+    if (!number_in(vm, args[1], 4, 0, 3, &s.mode)) FAIL("SPI mode must be 0 to 3");
+    bool send = !is_int(args[2]);
+    if (send && !is_bytes(vm, args[2])) FAIL(NOT_BYTES);
+    if (!send && (oop_int(args[2]) < 0 || oop_int(args[2]) > MAX_TRANSFER)) FAIL("count must be 0 to 65536");
+    uint32_t n = send ? om_size(vm, args[2]) : (uint32_t)oop_int(args[2]);
+    oop in = args[3] == OOP_TRUE ? om_alloc(vm, vm->cls[C_ByteArray], FMT_BYTES, n) : OOP_NIL;
+    const char *error = hal_spi(&s, send ? om_bytes(vm, args[2]) : NULL, in == OOP_NIL ? NULL : om_bytes(vm, in), n);
+    if (error) FAIL(error);
+    ANSWER(in == OOP_NIL ? args[0] : in);
+}
+
+static bool port_arg(VM *vm, oop o, uint32_t *port)
+{
+    if (!is_int(o) || oop_int(o) < 0 || oop_int(o) >= HAL_UARTS) FAIL("this serial port is not open");
+    *port = (uint32_t)oop_int(o);
+    return true;
+}
+PRIM(p_uartOpen) /* connection, semaphore to signal when something arrives */
+{
+    _Static_assert(HAL_UARTS <= MAX_EVENTS, "an event for each");
+    uint32_t tx, rx, baud, port;
+    if (!is_array(vm, args[1], 3)) FAIL(NOT_CONNECTION);
+    if (!pin_arg(vm, om_get(vm, args[1], 0), &tx) || !pin_arg(vm, om_get(vm, args[1], 1), &rx)) return false;
+    if (!number_in(vm, args[1], 2, 300, 5000000, &baud)) FAIL("baud must be 300 to 5000000");
+    if (class_of(vm, args[2]) != vm->cls[C_Semaphore]) FAIL("expected a Semaphore");
+    const char *error = hal_uart_open(tx, rx, baud, vm_event, vm, &port);
+    if (error) FAIL(error);
+    vm->event_semaphores[port] = args[2];
+    ANSWER(int_oop((int32_t)port));
+}
+PRIM(p_uartClose)
+{
+    uint32_t port;
+    if (!port_arg(vm, args[1], &port)) return false;
+    hal_uart_close(port);
+    vm->event_semaphores[port] = OOP_NONE;
+    ANSWER(args[0]);
+}
+PRIM(p_uartWrite) /* port, bytes, index of the first -> how many there was room for */
+{
+    uint32_t port;
+    if (!port_arg(vm, args[1], &port)) return false;
+    if (!is_bytes(vm, args[2])) FAIL(NOT_BYTES);
+    uint32_t n = om_size(vm, args[2]);
+    if (!is_int(args[3]) || oop_int(args[3]) < 1 || (uint32_t)oop_int(args[3]) > n + 1) FAIL("index out of bounds");
+    uint32_t from = (uint32_t)oop_int(args[3]) - 1;
+    ANSWER(int_oop((int32_t)hal_uart_write(port, om_bytes(vm, args[2]) + from, n - from)));
+}
+PRIM(p_uartRead) /* port, at most this many -> what has arrived */
+{
+    uint32_t port;
+    if (!port_arg(vm, args[1], &port)) return false;
+    if (!is_int(args[2]) || oop_int(args[2]) < 0) FAIL("count must not be negative");
+    size_t n = hal_uart_available(port);
+    if (n > (size_t)oop_int(args[2])) n = (size_t)oop_int(args[2]);
+    oop in = om_alloc(vm, vm->cls[C_ByteArray], FMT_BYTES, (uint32_t)n);
+    hal_uart_read(port, om_bytes(vm, in), n);
+    ANSWER(in);
+}
+PRIM(p_uartNext) /* port -> a byte, or nil */
+{
+    uint32_t port;
+    uint8_t byte;
+    if (!port_arg(vm, args[1], &port)) return false;
+    ANSWER(hal_uart_read(port, &byte, 1) ? int_oop(byte) : OOP_NIL);
+}
+PRIM(p_uartAvailable)
+{
+    uint32_t port;
+    if (!port_arg(vm, args[1], &port)) return false;
+    ANSWER(int_oop((int32_t)hal_uart_available(port)));
+}
+
+PRIM(p_pwm) /* pin, frequency, nanoseconds */
+{
+    uint32_t pin;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (!is_int(args[2]) || oop_int(args[2]) < 0) FAIL("frequency must be a positive number");
+    if (!is_int(args[3]) || oop_int(args[3]) < 0) FAIL("a pulse cannot be shorter than 0");
+    const char *error = hal_pwm(pin, (uint32_t)oop_int(args[2]), (uint32_t)oop_int(args[3]));
+    if (error) FAIL(error);
+    ANSWER(args[0]);
+}
+static bool analog(VM *vm, const oop *args, oop *result, bool millivolts)
+{
+    uint32_t pin;
+    int32_t value = 0;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    const char *error = hal_analog(pin, millivolts, &value);
+    if (error) FAIL(error);
+    ANSWER(int_oop(value));
+}
+PRIM(p_analogAt) { return analog(vm, args, result, false); }
+PRIM(p_millivoltsAt) { return analog(vm, args, result, true); }
+
 /* Clocks wrap to 0 when they would no longer fit a SmallInteger: after 12
  * days and 17 minutes. */
 PRIM(p_milliseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() / 1000 & 0x3FFFFFFF))); }
@@ -610,6 +763,18 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Semaphore, "signal", p_semaphoreSignal},
     {C_SystemDictionary, "bytesFree", p_bytesFree},
     {C_SystemDictionary, "objectCount", p_objectCount},
+    {C_SystemDictionary, "i2c:isThere:", p_i2cIsThere},
+    {C_SystemDictionary, "i2c:address:register:write:read:", p_i2c},
+    {C_SystemDictionary, "spi:send:receive:", p_spi},
+    {C_SystemDictionary, "uartOpen:signal:", p_uartOpen},
+    {C_SystemDictionary, "uartClose:", p_uartClose},
+    {C_SystemDictionary, "uart:write:from:", p_uartWrite},
+    {C_SystemDictionary, "uart:read:", p_uartRead},
+    {C_SystemDictionary, "uartNext:", p_uartNext},
+    {C_SystemDictionary, "uartAvailable:", p_uartAvailable},
+    {C_SystemDictionary, "pwm:frequency:nanoseconds:", p_pwm},
+    {C_SystemDictionary, "analogAt:", p_analogAt},
+    {C_SystemDictionary, "millivoltsAt:", p_millivoltsAt},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 
