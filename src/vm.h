@@ -56,7 +56,7 @@ typedef enum {
 
 typedef struct {
     oop cls;
-    uint32_t info; /* size << 8 | format. Size is oops for FIXED/POINTERS, else bytes. */
+    uint32_t info; /* size << 8 | mark bit | format. Size is oops for FIXED/POINTERS, else bytes. */
 } ObjHeader;
 
 /* Fields of classes and metaclasses. The last one is the name of a class (a
@@ -98,6 +98,7 @@ typedef enum {
     C_Association, C_Collection, C_ArrayedCollection, C_Array, C_ByteArray,
     C_String, C_Symbol, C_CompiledMethod, C_BlockClosure, C_Behavior,
     C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
+    C_SystemDictionary,
     C_COUNT
 } ClassIndex;
 
@@ -159,12 +160,30 @@ typedef struct {
 
 typedef struct { oop cls, selector, method; } CacheEntry;
 
+#define RESERVE_BYTES 1024 /* kept back from running code, see om_alloc */
+#define RESERVE_OBJECTS 32
+
+#define MARK_STACK 128
+typedef struct { uint32_t index, next; } MarkEntry;
+
 typedef struct VM {
     /* Object memory */
     uint8_t **ot; /* object table: index -> body */
-    uint32_t ot_size, ot_used;
+    uint32_t ot_size;
+    uint32_t ot_used; /* entries from here up have never been used */
+    uint32_t ot_free; /* list of entries that are free again; 0 ends it */
+    uint32_t ot_live;
     uint8_t *heap;
     uint32_t heap_size, heap_used;
+
+    /* Collector */
+    MarkEntry mark_stack[MARK_STACK];
+    bool mark_overflow;
+    bool gc_stress; /* collect at every allocation, and move everything */
+    uint32_t gc_count;
+    oop pinned; /* an object that must not move, or OOP_NONE */
+    const oop *compiler_lits; /* literals of the method being compiled */
+    const uint32_t *compiler_nlits;
 
     /* Roots */
     oop cls[C_COUNT];
@@ -201,9 +220,9 @@ void om_store(VM *vm, oop obj, uint32_t i, oop value);
 void om_set_class(VM *vm, oop obj, oop cls);
 ObjHeader *om_header(const VM *vm, oop o);
 static inline uint32_t om_size(const VM *vm, oop o) { return om_header(vm, o)->info >> 8; }
-static inline Format om_format(const VM *vm, oop o) { return (Format)(om_header(vm, o)->info & 0xFF); }
+static inline Format om_format(const VM *vm, oop o) { return (Format)(om_header(vm, o)->info & 0xF); }
 /* Body pointers are only good until the next allocation: the collector
- * will move bodies. Hold oops across allocations, never pointers. */
+ * moves bodies. Hold oops across allocations, never pointers. */
 static inline const oop *om_fields(const VM *vm, oop o) { return (const oop *)(om_header(vm, o) + 1); }
 static inline oop om_get(const VM *vm, oop o, uint32_t i) { return om_fields(vm, o)[i]; }
 static inline uint8_t *om_bytes(const VM *vm, oop o) { return (uint8_t *)(om_header(vm, o) + 1); }
@@ -219,6 +238,10 @@ uint32_t hash_bytes(const uint8_t *s, uint32_t n);
 oop idict_new(VM *vm);
 oop idict_get(const VM *vm, oop dict, oop key); /* OOP_NONE if absent */
 oop idict_put(VM *vm, oop dict, oop key, oop value); /* returns the dict, which may be new */
+
+/* gc.c */
+void gc_collect(VM *vm);
+bool gc_check(const VM *vm);
 
 /* interp.c */
 _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -256,12 +279,14 @@ oop new_class(VM *vm, oop name, oop super, const char *instvars, uint32_t n);
 /* bootstrap.c: the API a port uses */
 typedef struct {
     uint32_t heap_bytes, ot_entries;
+    bool gc_stress; /* for testing; very slow */
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;
 } VMConfig;
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
 void vm_delete(VM *vm);
-/* These return false on error, with a message in vm->error. */
+/* These return false on error, with a message in vm->error. A result is
+ * only safe until the next allocation. */
 bool vm_eval(VM *vm, const char *src, size_t n, oop *result);
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
 /* One REPL step: evaluate a line, write the result or the error. */

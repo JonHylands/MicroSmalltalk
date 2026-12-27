@@ -34,11 +34,14 @@ static const struct { const char *name; int super; uint8_t format; const char *i
     [C_Class] = {"Class", C_ClassDescription, FMT_NONE, "name"},
     [C_Metaclass] = {"Metaclass", C_ClassDescription, FMT_NONE, "thisClass"},
     [C_TranscriptStream] = {"TranscriptStream", C_Object, FMT_NONE, ""},
+    [C_SystemDictionary] = {"SystemDictionary", C_Object, FMT_NONE, ""},
 };
 
 static void define_global(VM *vm, oop name, oop value)
 {
+    push(vm, value);
     oop assoc = om_alloc(vm, vm->cls[C_Association], FMT_FIXED, ASSOC_SIZE);
+    vm->sp--;
     om_store(vm, assoc, ASSOC_KEY, name);
     om_store(vm, assoc, ASSOC_VALUE, value);
     vm->globals = idict_put(vm, vm->globals, name, assoc);
@@ -127,8 +130,11 @@ oop new_class(VM *vm, oop name, oop super, const char *instvars, uint32_t n)
             vm_error(vm, "class %.*s already exists (changing a class is not supported yet)", (int)len, s);
         }
     }
+    push(vm, vars);
     oop meta = om_alloc(vm, vm->cls[C_Metaclass], FMT_FIXED, CLASS_SIZE);
+    push(vm, meta);
     oop cls = om_alloc(vm, meta, FMT_FIXED, CLASS_SIZE);
+    vm->sp -= 2;
     init_class(vm, cls, meta, name, super, fmt, vars);
     if (assoc != OOP_NONE) om_store(vm, assoc, ASSOC_VALUE, cls);
     else define_global(vm, name, cls);
@@ -162,6 +168,7 @@ static void bootstrap(VM *vm)
     for (int i = 0; i < C_COUNT; i++) {
         vm->cls[i] = om_alloc(vm, OOP_NONE, FMT_FIXED, CLASS_SIZE);
         metas[i] = om_alloc(vm, OOP_NONE, FMT_FIXED, CLASS_SIZE);
+        push(vm, metas[i]); /* nothing refers to it until init_class */
     }
     om_set_class(vm, OOP_NIL, vm->cls[C_UndefinedObject]);
     om_set_class(vm, OOP_TRUE, vm->cls[C_True]);
@@ -177,7 +184,13 @@ static void bootstrap(VM *vm)
         define_global(vm, name, vm->cls[i]);
     }
     for (int i = 0; i < SP_COUNT; i++) vm->special[i] = intern_z(vm, special_names[i]);
-    define_global(vm, intern_z(vm, "Transcript"), om_alloc(vm, vm->cls[C_TranscriptStream], FMT_FIXED, 0));
+    /* In two steps, because interning can collect an object nobody holds. */
+    oop name = intern_z(vm, "Transcript");
+    define_global(vm, name, om_alloc(vm, vm->cls[C_TranscriptStream], FMT_FIXED, 0));
+
+    name = intern_z(vm, "Smalltalk");
+    define_global(vm, name, om_alloc(vm, vm->cls[C_SystemDictionary], FMT_FIXED, 0));
+    vm->sp = 0;
 
     install_primitives(vm);
     for (const PreludeMethod *m = prelude; m->cls; m++)
@@ -197,6 +210,7 @@ VM *vm_new(const VMConfig *cfg)
     if (!vm) return NULL;
     vm->write = cfg->write;
     vm->write_ctx = cfg->write_ctx;
+    vm->gc_stress = cfg->gc_stress;
     if (!om_init(vm, cfg->heap_bytes, cfg->ot_entries) || !boot(vm)) {
         vm_delete(vm);
         return NULL;

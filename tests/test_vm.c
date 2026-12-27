@@ -11,6 +11,7 @@
 static char out[1 << 16];
 static size_t nout;
 static int failures, checks;
+static bool stress; /* run with the collector in stress mode */
 
 static void capture(void *ctx, const char *s, size_t n)
 {
@@ -23,7 +24,7 @@ static void capture(void *ctx, const char *s, size_t n)
 
 static VM *new_vm(uint32_t heap, uint32_t ot)
 {
-    VMConfig cfg = {.heap_bytes = heap, .ot_entries = ot, .write = capture};
+    VMConfig cfg = {.heap_bytes = heap, .ot_entries = ot, .gc_stress = stress, .write = capture};
     return vm_new(&cfg);
 }
 
@@ -45,6 +46,7 @@ static bool run(VM *vm, const char *src)
     memcpy(copy, src, n);
     bool ok = vm_repl_line(vm, copy, n);
     free(copy);
+    if (!gc_check(vm)) { printf("heap is damaged after: %s\n", src); exit(1); }
     return ok;
 }
 
@@ -364,11 +366,88 @@ static void test_limits(VM *vm)
     expect(vm, "global0 + global150 + global299", "449");
 }
 
+static long number(VM *vm, const char *src) { return run(vm, src) ? atol(out) : -1; }
+
+static void test_gc(VM *vm)
+{
+    /* Garbage is reclaimed, including cycles, and memory use is stable. */
+    static const char *const garbage[] = {
+        "1 to: 20000 do: [:i | i printString]",
+        "1 to: 5000 do: [:i | | a | a := Array new: 2. a at: 1 put: a. a at: 2 put: [a]]",
+        "1 to: 2000 do: [:i | #(3 1 2) collect: [:x | x -> [i]]]",
+        "1 to: 500 do: [:i | SmallInteger compile: 'tmp ^''abc'' , ''def''']",
+        "1 to: 300 do: [:i | (Array new: 5000) at: 1 put: i]",
+    };
+    run(vm, "SmallInteger compile: 'tmp ^''abc'' , ''def'''");
+    for (size_t i = 0; i < sizeof garbage / sizeof garbage[0]; i++) {
+        run(vm, garbage[i]); /* settle: symbols the snippet uses stay */
+        long bytes = number(vm, "Smalltalk garbageCollect"), objects = number(vm, "Smalltalk objectCount");
+        check(run(vm, garbage[i]), garbage[i]);
+        check(number(vm, "Smalltalk garbageCollect") == bytes, "bytes are reclaimed");
+        check(number(vm, "Smalltalk objectCount") == objects, "objects are reclaimed");
+    }
+    /* Deeper than the mark stack, linked by the first and the last field */
+    for (int first = 0; first < 2; first++) {
+        char src[200];
+        snprintf(src, sizeof src, "k := nil. 1 to: 3000 do: [:i | k := %s]. Smalltalk garbageCollect. 1",
+                 first ? "k -> i" : "i -> k");
+        expect(vm, src, "1");
+        snprintf(src, sizeof src, "| n p | n := 0. p := k. [p isNil] whileFalse: [n := n + p %s. p := p %s]. n",
+                 first ? "value" : "key", first ? "key" : "value");
+        expect(vm, src, "4501500");
+    }
+    /* A bushy tree, wide and deep */
+    check(vm_define(vm, "SmallInteger", "tree | a | self = 0 ifTrue: [^7]. a := Array new: 3. "
+                                        "1 to: 3 do: [:i | a at: i put: (self - 1) tree]. ^a"), "define tree");
+    check(vm_define(vm, "Object", "leaves ^1"), "define leaves");
+    check(vm_define(vm, "Array", "leaves ^self inject: 0 into: [:a :b | a + b leaves]"), "define Array leaves");
+    expect(vm, "k := nil. t := 6 tree. Smalltalk garbageCollect. t leaves", "729");
+    /* What must survive does, unchanged */
+    run(vm, "t := nil. o := Object new. h := o identityHash. b := [:x | | n | n := x. [n := n + 1]] value: 5. s := 'text' , 'ual'");
+    run(vm, "1 to: 20000 do: [:i | i printString]");
+    expect(vm, "o identityHash = h", "true");
+    expect(vm, "b value. b value", "7");
+    expect(vm, "s", "'textual'");
+    expect(vm, "s asSymbol == #textual", "true");
+    /* Filling memory is an error that can be recovered from */
+    expect(vm, "k := nil. [k := k -> (Array new: 50)] repeat", "!heap is full");
+    expect(vm, "k := nil. 3 + 4", "7");
+    expect(vm, "k := nil. [k := k -> 1] repeat", "!object table is full");
+    expect(vm, "k := nil. 'still ' , 'alive'", "'still alive'");
+}
+
+/* Compile from a heap String while memory is so tight that collections
+ * happen in the middle; the source must stay put. */
+static void test_pinning(void)
+{
+    static const char src[] =
+        "1 to: 300 do: [:i | junk at: (i bitAnd: 7) + 1 put: (String new: i * 3). "
+        "SmallInteger compile: 'pinned ^#(1 2 (3 ''four'' five) $6) size + ' , i printString , ' + ''some text'' size'. "
+        "bad := bad + (0 pinned - i - 13)]. bad";
+    int tight = 0;
+    for (uint32_t heap = 24000; heap < 40000; heap += stress ? 3996 : 396) {
+        VM *vm = new_vm(heap, 8192);
+        if (!vm) continue;
+        run(vm, "junk := Array new: 8. bad := 0");
+        if (run(vm, src)) {
+            check(strcmp(out, "0\n") == 0, "methods compiled under memory pressure are right");
+            tight += vm->gc_count > 10;
+        } else {
+            check(strstr(out, "out of memory") != NULL, "the only failure is running out of memory");
+            /* About 26 KB is live at the peak, and 1 KB is held back. */
+            check(heap < 32000, "memory is not reported full while there is room");
+        }
+        if (getenv("SHOW")) printf("heap %u: %u collections, %s", heap, vm->gc_count, out);
+        vm_delete(vm);
+    }
+    check(tight > (stress ? 0 : 5), "several heaps were tight enough to keep collecting");
+}
+
 /* Running out of memory at any point must be an error, never a crash. */
 static void test_exhaustion(void)
 {
     int refused = 0, started = 0;
-    for (uint32_t heap = 0; heap < 60000; heap += 212) {
+    for (uint32_t heap = 0; heap < 60000; heap += stress ? 4212 : 212) {
         VM *vm = new_vm(heap, 8192);
         if (!vm) { refused++; continue; }
         started++;
@@ -381,10 +460,14 @@ static void test_exhaustion(void)
         vm_delete(vm);
     }
     check(refused && started, "both too small and big enough heaps were tried");
-    for (uint32_t ot = 1; ot < 1500; ot += 7) {
+    for (uint32_t ot = 1; ot < 1500; ot += stress ? 211 : 7) {
         VM *vm = new_vm(256 * 1024, ot);
         if (!vm) continue;
-        for (int i = 0; i < 1000; i++) run(vm, "'abc' , 'def'");
+        for (int i = 0; i < 1500; i++) {
+            char line[64];
+            snprintf(line, sizeof line, "'key%d' asSymbol", i); /* symbols are kept */
+            if (!run(vm, line)) break;
+        }
         check(strstr(out, "object table is full") != NULL, "full object table reports an error");
         vm_delete(vm);
     }
@@ -395,7 +478,7 @@ static VM *fuzz_vm;
 static void on_timer(int sig) { (void)sig; if (fuzz_vm) fuzz_vm->interrupt = true; }
 
 /* Random token soup: the sanitizers and asserts are the test. */
-static void test_fuzz(int rounds)
+static void test_fuzz(int rounds, uint32_t seed)
 {
     static const char *const words[] = {
         "3", "-4", "1073741823", "x", "y", ":=", "^", ".", ";", "(", ")", "#(", "#[", "]", "'s'", "#sym", "$a",
@@ -407,7 +490,6 @@ static void test_fuzz(int rounds)
     signal(SIGALRM, on_timer);
     struct itimerval tick = {{0, 5000}, {0, 5000}};
     setitimer(ITIMER_REAL, &tick, NULL);
-    uint32_t seed = 12345;
     VM *vm = NULL;
     int good = 0;
     for (int i = 0; i < rounds; i++) {
@@ -434,11 +516,11 @@ static void test_fuzz(int rounds)
     printf("fuzz: %d of %d lines evaluated without error\n", good, rounds);
 }
 
-int main(int argc, char **argv)
+static void test_snippets(void)
 {
     VM *vm = new_vm(256 * 1024, 8192);
-    if (!vm) { puts("vm_new failed"); return 1; }
-    printf("after boot: %u heap bytes, %u objects\n", vm->heap_used, vm->ot_used);
+    if (!vm) { check(false, "vm_new"); return; }
+    printf("after boot: %u heap bytes, %u objects\n", vm->heap_used, vm->ot_live);
     for (size_t i = 0; i < sizeof snippets / sizeof snippets[0]; i++) expect(vm, snippets[i][0], snippets[i][1]);
     test_hierarchy(vm);
     for (size_t i = 0; i < sizeof block_snippets / sizeof block_snippets[0]; i++)
@@ -446,13 +528,34 @@ int main(int argc, char **argv)
     test_hierarchy(vm);
     vm_delete(vm);
     vm = new_vm(256 * 1024, 8192);
-    test_cache(vm);
+    if (!stress) test_cache(vm); /* every collection empties the cache */
     test_interrupt(vm);
     test_methods(vm);
     test_limits(vm);
     vm_delete(vm);
-    test_exhaustion();
-    test_fuzz(argc > 1 ? atoi(argv[1]) : 100000);
-    printf("%d checks, %d failures\n", checks, failures);
+}
+
+/* test_vm section [normal|stress] [fuzz rounds] [fuzz seed]. Sections are
+ * independent, so the Makefile runs them side by side. */
+int main(int argc, char **argv)
+{
+    const char *section = argc > 1 ? argv[1] : "";
+    stress = argc > 2 && strcmp(argv[2], "stress") == 0;
+    if (strcmp(section, "snippets") == 0) {
+        test_snippets();
+    } else if (strcmp(section, "gc") == 0) {
+        VM *vm = stress ? NULL : new_vm(256 * 1024, 8192);
+        if (vm) test_gc(vm); /* makes too much garbage for stress mode */
+        vm_delete(vm);
+        test_pinning();
+    } else if (strcmp(section, "exhaustion") == 0) {
+        test_exhaustion();
+    } else if (strcmp(section, "fuzz") == 0) {
+        test_fuzz(argc > 3 ? atoi(argv[3]) : 100000, argc > 4 ? (uint32_t)atoi(argv[4]) : 12345);
+    } else {
+        fprintf(stderr, "usage: %s snippets|gc|exhaustion|fuzz [normal|stress] [rounds] [seed]\n", argv[0]);
+        return 2;
+    }
+    printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : "", checks, failures);
     return failures != 0;
 }

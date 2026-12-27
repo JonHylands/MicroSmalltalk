@@ -22,6 +22,8 @@ void vm_error(VM *vm, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(vm->error, sizeof vm->error, fmt, ap);
     va_end(ap);
+    vm->pinned = OOP_NONE;
+    vm->compiler_lits = NULL;
     longjmp(vm->trap, 1);
 }
 
@@ -204,7 +206,7 @@ oop vm_run(VM *vm, oop method, oop receiver)
     activate(vm, method, &mi);
 
     /* Cached from the top frame. Reloaded after anything that can switch
-     * frames or allocate, because allocation will move method bodies. */
+     * frames or allocate, because allocation can move method bodies. */
     Frame *f;
     const uint8_t *ip;
     const oop *lits;

@@ -1152,6 +1152,7 @@ static oop finish(Compiler *c, oop selector, uint32_t nargs)
     om_store(vm, m, METHOD_CLASS, c->cls);
     for (uint32_t i = 0; i < c->nlits; i++) om_store(vm, m, METHOD_FIXED + i, c->lits[i]);
     memcpy(om_bytes(vm, m) + fixed, c->code, c->ncode);
+    vm->compiler_lits = NULL;
     return m;
 }
 
@@ -1169,6 +1170,9 @@ static void init_compiler(Compiler *c, VM *vm, oop cls)
     c->cls = cls;
     c->doit = cls == OOP_NIL;
     memset(c->captured, 0, sizeof c->captured);
+    c->nlits = 0;
+    vm->compiler_lits = c->lits;
+    vm->compiler_nlits = &c->nlits;
 }
 
 oop compile_doit(VM *vm, const char *src, size_t n)

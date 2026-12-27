@@ -238,13 +238,17 @@ PRIM(p_subclass)
     ANSWER(new_class(vm, args[1], args[0], vars, n));
 }
 
-/* The compiler reads the source in place, so the collector must not
- * compact while a compilation is running. */
+/* The compiler reads the source in place, so it must not move. Memory freed
+ * below a pinned object is out of reach until the next collection, so make
+ * room first; that also slides the source down, next to the other objects. */
 PRIM(p_compile)
 {
     oop s = args[1];
     if (class_of(vm, s) != vm->cls[C_String]) FAIL("source must be a String");
+    if (vm->heap_size - vm->heap_used < vm->heap_size / 4) gc_collect(vm);
+    vm->pinned = s;
     oop m = compile_method(vm, args[0], (const char *)om_bytes(vm, s), om_size(vm, s));
+    vm->pinned = OOP_NONE;
     ANSWER(om_get(vm, m, METHOD_SELECTOR));
 }
 
@@ -282,6 +286,17 @@ PRIM(p_show)
     vm->write(vm->write_ctx, (const char *)om_bytes(vm, s), om_size(vm, s));
     ANSWER(args[0]);
 }
+
+/* ---- Smalltalk --------------------------------------------------------- */
+
+PRIM(p_garbageCollect)
+{
+    (void)args;
+    gc_collect(vm);
+    ANSWER(int_oop((int32_t)(vm->heap_size - vm->heap_used)));
+}
+PRIM(p_bytesFree) { (void)args; ANSWER(int_oop((int32_t)(vm->heap_size - vm->heap_used))); }
+PRIM(p_objectCount) { (void)args; ANSWER(int_oop((int32_t)vm->ot_live)); }
 
 /* ---- Table -------------------------------------------------------------
  * A method's primitive number is its position here plus one. */
@@ -335,6 +350,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_BlockClosure, "valueWithArguments:", p_valueWithArguments},
     {C_BlockClosure, "numArgs", p_numArgs},
     {C_TranscriptStream, "show:", p_show},
+    {C_SystemDictionary, "garbageCollect", p_garbageCollect},
+    {C_SystemDictionary, "bytesFree", p_bytesFree},
+    {C_SystemDictionary, "objectCount", p_objectCount},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 
@@ -350,8 +368,10 @@ static uint32_t selector_args(const char *s)
 
 void install_method(VM *vm, oop cls, oop selector, oop method)
 {
+    push(vm, method);
     oop dict = om_get(vm, cls, CLASS_METHODS);
     if (dict == OOP_NIL) dict = idict_new(vm);
+    vm->sp--;
     om_store(vm, cls, CLASS_METHODS, idict_put(vm, dict, selector, method));
     flush_cache(vm);
 }

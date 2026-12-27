@@ -6,20 +6,22 @@ developed and tested on Linux first.
 Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
 
     make            # build/mst, the REPL
-    make test       # test suite under AddressSanitizer and UBSan
+    make test       # test suite under AddressSanitizer and UBSan, sections in parallel
     ./build/mst     # -m heap size in KB (default 256), -o object table entries (default 8192)
 
-## Status: milestone 2
+## Status: milestone 3
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
-cache, a small collection library, Ctrl-C, errors with a traceback.
+cache, a compacting garbage collector, a small collection library, Ctrl-C, errors with a traceback.
 
     Object subclass: #Leg instanceVariableNames: 'angle'
     Leg compile: 'angle: a angle := a'
 
-Not yet: garbage collection (a long session fills the heap and has to be
-restarted), changing the definition of an existing class, class-side instance
+`Smalltalk garbageCollect` answers the free bytes; `Smalltalk bytesFree` and
+`Smalltalk objectCount` are there too.
+
+Not yet: changing the definition of an existing class, class-side instance
 variables, `doesNotUnderstand:` as a message, `perform:`, `thisContext`,
 floats, LargeIntegers, processes, exceptions, `ensure:`.
 
@@ -29,6 +31,7 @@ floats, LargeIntegers, processes, exceptions, `ensure:`.
 | --- | --- |
 | `src/vm.h` | Object formats, bytecodes, VM structure, all interfaces |
 | `src/objmem.c` | Object table, allocation, symbols, identity dictionaries |
+| `src/gc.c` | Garbage collector |
 | `src/interp.c` | Bytecode interpreter, sends, errors |
 | `src/prims.c` | Methods written in C |
 | `src/compiler.c` | Tokenizer and one-pass compiler |
@@ -59,14 +62,26 @@ floats, LargeIntegers, processes, exceptions, `ensure:`.
 - The metaclass of the root inherits from `Class`. The root is `ProtoObject`,
   so `Object class superclass` is `ProtoObject class`.
 - `new` does not send `initialize`.
+- The collector marks, then slides the survivors together, so free memory is
+  always one piece and allocation is a pointer bump. It runs when memory or
+  table entries run out. Marking uses a small fixed stack; if it overflows, the
+  heap is rescanned.
+- Running code cannot use the last 1 KB and 32 objects, so that the prompt can
+  still compile `big := nil` after running out of memory.
+- Symbols are never collected.
 - `om_store` is the only way to put a reference into an existing object, so a
   write barrier has one home.
 
 ## Rules for C code
 
 - Never hold a pointer into an object across an allocation; hold the oop. The
-  collector will move bodies.
-- The compiler reads source in place, which may be a String in the heap, so
-  the collector must not compact during a compilation.
+  collector moves bodies.
+- If a C variable holds the only reference to an object, `push` it on the stack
+  across any call that can allocate, including `intern`. Beware of two such
+  calls as arguments of one function: C does not define their order.
+- `compile:` reads its source in place, so it pins that String (`vm->pinned`).
+- Stress mode (`gc_stress`) collects at every allocation and moves the whole heap
+  to new memory, so AddressSanitizer catches mistakes with these rules. New
+  primitives need a test that runs in it.
 - `vm_error` does not return. Allocate before changing shared structures, so
   running out of memory cannot leave them half updated.

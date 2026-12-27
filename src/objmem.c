@@ -1,9 +1,8 @@
 /* Object memory: object table, allocation, symbols, identity dictionaries.
  *
- * There is no collector yet (milestone 3), so allocation just bumps a
- * pointer. Everything that the collector will need is already funnelled
- * through here: om_alloc is the only allocator, and om_store is the only
- * way to put a reference into an existing object.
+ * om_alloc is the only allocator; it bumps a pointer, and collects when
+ * memory or table entries run out. om_store is the only way to put a
+ * reference into an existing object.
  */
 #include "vm.h"
 
@@ -31,18 +30,33 @@ void om_free(VM *vm)
 ObjHeader *om_header(const VM *vm, oop o)
 {
     assert(is_obj(o) && (o >> 2) > 0 && (o >> 2) < vm->ot_used);
+    assert(((uintptr_t)vm->ot[o >> 2] & 1) == 0); /* a collected object */
     ObjHeader *h = (ObjHeader *)(void *)vm->ot[o >> 2];
     assert(h);
     return h;
 }
 
-static uint8_t *alloc_body(VM *vm, oop cls, Format fmt, uint32_t size)
+/* Running code cannot use the last of the memory. The prompt can, so that
+ * after "out of memory" there is room to compile "big := nil". */
+static bool heap_fits(const VM *vm, uint32_t bytes)
+{
+    uint32_t reserve = vm->nframes ? RESERVE_BYTES : 0, avail = vm->heap_size - vm->heap_used;
+    return avail >= reserve && avail - reserve >= bytes;
+}
+static bool table_fits(const VM *vm) /* ot_live leaves out entry 0 */
+{
+    return vm->ot_live + 1 + (vm->nframes ? RESERVE_OBJECTS : 0) < vm->ot_size;
+}
+
+oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
 {
     if (size > MAX_OBJ_SIZE) vm_error(vm, "object too large");
     bool oops = fmt == FMT_FIXED || fmt == FMT_POINTERS;
     uint32_t bytes = oops ? size * 4 : (size + 3) & ~3u;
     uint32_t total = (uint32_t)sizeof(ObjHeader) + bytes;
-    if (total > vm->heap_size - vm->heap_used) vm_error(vm, "out of memory: heap is full");
+    if (vm->gc_stress || !heap_fits(vm, total) || !table_fits(vm)) gc_collect(vm);
+    if (!heap_fits(vm, total)) vm_error(vm, "out of memory: heap is full");
+    if (!table_fits(vm)) vm_error(vm, "out of memory: object table is full");
 
     uint8_t *p = vm->heap + vm->heap_used;
     vm->heap_used += total;
@@ -55,15 +69,11 @@ static uint8_t *alloc_body(VM *vm, oop cls, Format fmt, uint32_t size)
     } else {
         memset(h + 1, 0, bytes);
     }
-    return p;
-}
-
-oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
-{
-    if (vm->ot_used >= vm->ot_size) vm_error(vm, "out of memory: object table is full");
-    uint8_t *p = alloc_body(vm, cls, fmt, size);
-    uint32_t index = vm->ot_used++;
+    uint32_t index = vm->ot_free;
+    if (index) vm->ot_free = (uint32_t)((uintptr_t)vm->ot[index] >> 1);
+    else index = vm->ot_used++;
     vm->ot[index] = p;
+    vm->ot_live++;
     return index << 2;
 }
 
@@ -181,7 +191,11 @@ oop idict_put(VM *vm, oop dict, oop key, oop value)
         uint32_t tally = (uint32_t)oop_int(om_get(vm, dict, 0));
         uint32_t cap = (om_size(vm, dict) - 1) / 2;
         if ((tally + 1) * 4 > cap * 3) {
+            push(vm, dict);
+            push(vm, key);
+            push(vm, value);
             oop bigger = idict_alloc(vm, cap * 2);
+            vm->sp -= 3;
             for (uint32_t i = 0; i < cap; i++) {
                 oop k = om_get(vm, dict, 1 + i * 2);
                 if (k == OOP_NIL) continue;
