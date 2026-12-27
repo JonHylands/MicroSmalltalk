@@ -5,9 +5,9 @@ variables: led
 "Blinks the color LED of a TinyS3."
 
 class >> new
-    ^super new setUp
+    ^super new initialize
 
-setUp
+initialize
     "The LED gets its power from pin 17 and its colors from pin 18."
     (Pin output: 17) high.
     led := NeoPixel pin: 18
