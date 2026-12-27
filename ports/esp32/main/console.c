@@ -5,6 +5,7 @@
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 
+#define CTRL_B 2
 #define CTRL_C 3
 
 static StreamBufferHandle_t input;
@@ -80,7 +81,11 @@ int console_read_line(char *buf, size_t size)
         if (skip) continue;
         if (c == CTRL_C) {
             put("^C\r\n", 4);
-            return -1;
+            return KEY_CTRL_C;
+        }
+        if (c == CTRL_B) {
+            put("\r\n", 2);
+            return KEY_CTRL_B;
         }
         if (c == '\r' || c == '\n') {
             put("\r\n", 2);

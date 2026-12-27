@@ -97,7 +97,8 @@ int main(int argc, char **argv)
     if (isatty(STDIN_FILENO)) sigaction(SIGINT, &action, NULL);
     bool tty = isatty(STDIN_FILENO), ok = true;
     if (tty)
-        printf("Micro Smalltalk. Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
+        printf("MicroSmalltalk v" MST_VERSION " on " __DATE__ "; Linux\n"
+               "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
                vm->heap_used / 1024, vm->heap_size / 1024, vm->ot_live, vm->ot_size);
     if (!safe && !vm_start(vm)) ok = false;
 

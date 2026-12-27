@@ -52,6 +52,17 @@ static const char *safe_boot_reason(void)
     return gpio_get_level(BOOT_BUTTON) == 0 ? "the BOOT button is held down" : NULL;
 }
 
+static void header(const VM *vm)
+{
+    char text[240];
+    snprintf(text, sizeof text,
+             "\nMicroSmalltalk v" MST_VERSION " on " __DATE__ "; ESP32-S3 with %u MB PSRAM\n"
+             "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-B shows this again.\n",
+             (unsigned)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) + (1 << 19)) >> 20,
+             (unsigned)(vm->heap_used / 1024), (unsigned)(vm->heap_size / 1024), (unsigned)vm->ot_live, (unsigned)vm->ot_size);
+    say(text);
+}
+
 static void run(void *arg)
 {
     /* Half of the PSRAM; the rest is for display buffers and the like. */
@@ -72,10 +83,6 @@ static void run(void *arg)
     }
     console_attach(vm);
 
-    char text[160];
-    snprintf(text, sizeof text, "\nMicro Smalltalk on ESP32-S3. Heap: %u KB, %u objects of %u used.\n",
-             (unsigned)(vm->heap_size / 1024), (unsigned)vm->ot_live, (unsigned)vm->ot_size);
-    say(text);
     size_t size;
     const void *bundle = find_bundle(&size);
     if (bundle && !vm_load(vm, bundle, size)) {
@@ -98,11 +105,13 @@ static void run(void *arg)
     static char line[1024];
     Prompt prompt = {0};
     console_discard_input();
+    header(vm);
     for (;;) {
         say(prompt_string(&prompt));
         int n = console_read_line(line, sizeof line);
         if (n < 0) prompt_cancel(&prompt);
-        else {
+        if (n == KEY_CTRL_B) header(vm);
+        if (n > 0) {
             console_attach(vm);
             prompt_line(vm, &prompt, line, n);
             console_attach(NULL);

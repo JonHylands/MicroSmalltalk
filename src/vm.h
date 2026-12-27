@@ -369,6 +369,8 @@ typedef struct {
     void *(*alloc)(size_t bytes, bool fast);
     void (*dealloc)(void *p);
 } VMConfig;
+#define MST_VERSION "0.6" /* 0.milestone */
+
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
 void vm_delete(VM *vm);
 /* Load the firmware image, then perhaps an application bundle. They must
