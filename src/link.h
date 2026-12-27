@@ -26,6 +26,21 @@ enum {
     LINK_METHOD = 'M', /* class, side, line number, source */
     LINK_REMOVE = 'R', /* class, side, selector */
     LINK_TYPED = 'T',  /* -> per method typed at the prompt: class, side, selector, source */
+    /* For the debugger, see debug.c. A handle is a number that stands for an
+     * object; the VM keeps those alive that it has told about. "" instead of one:
+     * a number or character, which its text describes completely. */
+    LINK_PROCESSES = 'P', /* seconds -> per process: handle, name, priority, state, stops, error. Until these are
+                           * over, or 'P' comes again, errors and halt suspend processes. 0: goodbye */
+    LINK_STACK = 'S',     /* process -> number of frames, then for up to 60, newest first: number, m or b (block),
+                           * class, selector ("" for typed code) */
+    LINK_FRAME = 'F',     /* process, frame -> source, start and end of the current statement in it ("" if unknown),
+                           * then self and the variables: name, handle, text */
+    LINK_OBJECT = 'O',    /* handle, first, count -> class, text, number of parts, then those: name, handle, text */
+    LINK_ACTION = 'A',    /* process, stops (see P), action, frame: s suspend, r resume, t terminate, i step into, v over,
+                           * o out of, b restart frame. Ignored if stops has changed */
+    LINK_EVALUATE = 'E',  /* new number, process or "", frame, code: start this -> process */
+    LINK_RESULT = 'V',    /* that number -> running, or done, handle, text; or error, text */
+    LINK_FORGET = 'H',    /* all handles */
     LINK_OK = 'k', LINK_ERROR = 'e'
 };
 /* Where a method came from */
@@ -50,5 +65,19 @@ void link_send(Sink sink, void *ctx, uint8_t seq, uint8_t op, const void *data, 
  * the VM's own thread: at the prompt with running false, and from vm->serve with
  * running true. */
 void link_serve(VM *vm, Link *link, bool running, Sink sink, void *ctx);
+
+/* Between link.c and debug.c */
+typedef struct {
+    const uint8_t *in, *end;
+    uint8_t op;
+    char *out;
+    size_t n, cap;
+    bool full; /* no memory for the answer */
+} Request;
+const char *next_string(VM *vm, Request *r);
+void add(Request *r, const void *data, size_t n);
+void add_string(Request *r, const char *s);
+void add_oop(Request *r, const VM *vm, oop o); /* a String or Symbol */
+bool debug_request(VM *vm, Request *r); /* false: it is not one of these */
 
 #endif

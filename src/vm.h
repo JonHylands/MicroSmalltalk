@@ -109,10 +109,14 @@ enum {
     PROCESS_WAKE_HIGH, PROCESS_WAKE_LOW, /* when to stop sleeping: 30 bits each of hal_microseconds */
     PROCESS_CONTEXT,   /* activations while it does not run, see process.c */
     PROCESS_ERROR,     /* what stopped it */
-    PROCESS_ENDING,    /* nil; 1: is to unwind when it runs next; 2: does so */
+    PROCESS_ENDING,    /* nil, or a ProcessEnding */
+    PROCESS_HOLD,      /* nil, or a ProcessHold: the debugger keeps it suspended */
+    PROCESS_STOPS,     /* how many times that has happened; nil is 0 */
     PROCESS_SIZE
 };
 typedef enum { P_NEW, P_READY, P_SLEEPING, P_WAITING, P_IDLE, P_FAILED, P_DONE } ProcessState; /* the active one is ready too */
+typedef enum { END_TERMINATE = 1, END_UNDERWAY, END_FAIL, END_RESTART = 16 /* + frame */ } ProcessEnding; /* begins when it runs next */
+typedef enum { HOLD_HALT = 1, HOLD_ERROR } ProcessHold;
 #define USER_PRIORITY 40
 #define PROMPT_PRIORITY 50
 #define MAX_PRIORITY 100
@@ -278,6 +282,21 @@ typedef struct VM {
     oop answer;       /* of the prompt's bottom frame, only for a moment */
     bool until_quiet; /* and wants to know when nobody else has either */
     uint32_t process_errors;
+
+    /* Debugger, see debug.c */
+    uint64_t debug_until;  /* somebody is there until then */
+    oop stepper;           /* the process that is being stepped, or OOP_NONE */
+    enum { STEP_OVER, STEP_INTO, STEP_OUT, STEP_NOW } step_mode;
+    uint32_t step_frame;   /* what the mode refers to */
+    bool step_fresh;       /* the first instruction is always done */
+    uint8_t step_starts[2048 / 8]; /* bit per code byte: does a statement of that frame start here? */
+    bool stepping, shift;  /* interpret() checks every instruction; is to change that */
+    oop handles;           /* Array of what the debugger knows about, */
+    uint32_t nhandles;
+    int32_t eval_id;       /* what it had evaluated last: number, */
+    oop eval_process, eval_env, eval_result, eval_target; /* activity, variables, result, whose variables */
+    uint32_t eval_frame, eval_stops;
+    bool eval_done;
     uint64_t alarm_at, interrupt_at;
 
     /* The running process */
@@ -393,7 +412,7 @@ bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
 bool attend(VM *vm);
 /* Leave frames, but not without running what ensure: is there for. That
  * happens in the interpreter, so this only prepares it. */
-typedef enum { UNWIND_TERMINATE = 0, UNWIND_FAIL = -1, UNWIND_ABORT = -2 } UnwindGoal; /* or a home id, for ^ */
+typedef enum { UNWIND_TERMINATE = 0, UNWIND_FAIL = -1, UNWIND_ABORT = -2, UNWIND_RESTART = -3 } UnwindGoal; /* or a home id, for ^ */
 void unwind(VM *vm, uint32_t home, int32_t goal, oop value);
 bool unwinds(const VM *vm, oop method);
 enum { UNWIND_BLOCK, UNWIND_RESULT, UNWIND_DONE, UNWIND_HOME, UNWIND_GOAL, UNWIND_TEMPS }; /* their variables */
@@ -412,6 +431,23 @@ void process_sleep(VM *vm, uint32_t milliseconds);
 void semaphore_wait(VM *vm, oop semaphore);
 void semaphore_signal(VM *vm, oop semaphore);
 oop process_list(VM *vm);
+bool process_halt(VM *vm); /* false: there is no debugger */
+bool debugger_there(const VM *vm);
+void debugger_gone(VM *vm);
+bool step_here(VM *vm); /* before every instruction of the stepper. True: it stops here */
+const char *process_action(VM *vm, oop p, char action, uint32_t frame); /* see link.h */
+oop process_for_code(VM *vm, oop method, oop receiver, oop env); /* these must be reachable */
+/* Looking at a process, whether it is the active one or not. Frame 0 is the oldest. */
+typedef struct {
+    oop method, env;
+    uint32_t ip;   /* of the instruction it is in or, on top, will do next */
+    uint32_t base; /* slot of the receiver */
+    bool is_block;
+} FrameView;
+uint32_t process_frames(const VM *vm, oop p);
+FrameView process_frame(const VM *vm, oop p, uint32_t i);
+oop process_slot(const VM *vm, oop p, uint32_t slot);
+void process_set_slot(VM *vm, oop p, uint32_t slot, oop value);
 void processes_delete(VM *vm);
 
 /* image.c */
@@ -438,11 +474,28 @@ void remove_method(VM *vm, oop cls, oop selector); /* brings back the one in the
 /* compiler.c */
 oop compile_doit(VM *vm, const char *src, size_t n);
 oop compile_method(VM *vm, oop cls, const char *src, size_t n); /* also installs it */
+/* What the debugger wants to know about a method. It is not stored anywhere:
+ * compiling the source again tells. Offsets are in the bytecodes and the source. */
+#define TRACE_STATEMENTS 128
+#define TRACE_SCOPES 48
+#define TRACE_VARS 80
+typedef struct {
+    uint32_t ncode, nstatements, nscopes, nvars;
+    struct { uint16_t from, to; uint32_t src_from, src_to; } statements[TRACE_STATEMENTS];
+    /* What declares variables; level is the nesting of real blocks. env_from: from there its environment exists. */
+    struct { uint16_t from, to, env_from; uint8_t level; bool env; } scopes[TRACE_SCOPES];
+    struct { uint32_t src; uint8_t len, slot, env_index, scope; bool is_arg; } vars[TRACE_VARS];
+} Trace;
+void compile_trace(VM *vm, oop method, oop source, Trace *trace); /* source is on the stack. Or vm_error */
+/* A do-it that sees extra variables, which are in the environment it starts with. */
+typedef struct { uint32_t n; struct { const char *s; uint32_t n; bool is_arg; } vars[TRACE_VARS]; } ExtraVars;
+oop compile_in_frame(VM *vm, oop cls, const char *src, size_t n, const ExtraVars *extra);
 
 /* print.c */
 typedef void (*Sink)(void *ctx, const char *s, size_t n);
 void print_oop(const VM *vm, oop o, Sink sink, void *ctx);
 oop print_string(VM *vm, oop o);
+void print_brief(const VM *vm, oop o, char *buf, uint32_t size); /* cut off if necessary */
 void class_name(const VM *vm, oop cls, char *buf, size_t size);
 
 /* classes.c */
@@ -473,7 +526,7 @@ typedef struct {
     void (*serve)(void *ctx, VM *vm);
     void *serve_ctx;
 } VMConfig;
-#define MST_VERSION "0.7" /* 0.milestone */
+#define MST_VERSION "0.8" /* 0.milestone */
 
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
 void vm_delete(VM *vm);

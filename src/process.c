@@ -47,12 +47,22 @@ static uint64_t wake_time(const VM *vm, oop p)
     return (uint64_t)field(vm, p, PROCESS_WAKE_HIGH) << 30 | (uint32_t)field(vm, p, PROCESS_WAKE_LOW);
 }
 
+static int32_t ending(const VM *vm, oop p) { oop e = om_get(vm, p, PROCESS_ENDING); return e == OOP_NIL ? 0 : oop_int(e); }
+
+/* The debugger tells by this number whether the process has moved. */
+static void count_stop(VM *vm, oop p)
+{
+    oop stops = om_get(vm, p, PROCESS_STOPS);
+    set_field(vm, p, PROCESS_STOPS, stops == OOP_NIL ? 1 : (oop_int(stops) + 1) & INT_MAX_ST);
+}
+
 const char *process_state(const VM *vm, oop p)
 {
     static const char *const names[] = {"new", "ready", "sleeping", "waiting", "idle", "failed", "terminated"};
     uint32_t s = (uint32_t)state(vm, p);
     if (s == P_NEW || s == P_FAILED || s == P_DONE) return names[s];
-    if (om_get(vm, p, PROCESS_ENDING) != OOP_NIL) return "terminating";
+    if (ending(vm, p) && ending(vm, p) < END_RESTART) return "terminating";
+    if (om_get(vm, p, PROCESS_HOLD) != OOP_NIL) return "halted";
     if (suspended(vm, p)) return "suspended";
     if (p == vm->active && s == P_READY) return "running";
     return s < sizeof names / sizeof *names ? names[s] : "damaged";
@@ -95,6 +105,8 @@ static void end(VM *vm, oop p)
     set_field(vm, p, PROCESS_STATE, P_DONE);
     om_store(vm, p, PROCESS_SEMAPHORE, OOP_NIL);
     om_store(vm, p, PROCESS_CONTEXT, OOP_NIL);
+    om_store(vm, p, PROCESS_HOLD, OOP_NIL);
+    if (p == vm->stepper) vm->stepper = OOP_NONE;
 }
 
 static oop new_process(VM *vm, int32_t priority)
@@ -211,6 +223,7 @@ static bool set_alarm(VM *vm, int32_t above, uint64_t now)
         if (state(vm, p) == P_SLEEPING && !suspended(vm, p) && field(vm, p, PROCESS_PRIORITY) > above && wake_time(vm, p) < at) at = wake_time(vm, p);
     bool any = at != UINT64_MAX;
     if (vm->interrupt_at && vm->interrupt_at + HOG_MICROSECONDS < at) at = vm->interrupt_at + HOG_MICROSECONDS;
+    if (vm->debug_until && vm->debug_until < at) at = vm->debug_until;
     /* One that comes too early does no harm. */
     if (at != UINT64_MAX && (vm->alarm_at <= now || at < vm->alarm_at)) {
         vm->alarm_at = at;
@@ -239,7 +252,7 @@ static void take_interrupt(VM *vm, uint64_t now)
     }
 }
 
-static void unwind_from_outside(VM *vm);
+static void begin_ending(VM *vm);
 
 /* Call this when vm->attention is set and the state of the running process
  * is all on vm->stack and vm->frames. Afterwards the right process is there,
@@ -256,6 +269,7 @@ static bool reschedule(VM *vm)
         if (vm->request) serve_request(vm);
         if (vm->active && state(vm, vm->active) == P_DONE) clear_active(vm);
         uint64_t now = hal_microseconds();
+        if (vm->debug_until && now >= vm->debug_until) debugger_gone(vm); /* without saying so */
         if (vm->interrupt) take_interrupt(vm, now);
         if (vm->input && vm->idle && !vm->until_quiet && state(vm, vm->prompt) == P_IDLE) enter(vm, vm->prompt, P_READY);
         wake_sleepers(vm, now);
@@ -271,8 +285,11 @@ static bool reschedule(VM *vm)
         if (best != vm->active) {
             if (vm->nframes) save(vm);
             load(vm, best);
-            if (om_get(vm, best, PROCESS_ENDING) == int_oop(1)) unwind_from_outside(vm);
             if (vm->interrupt && best == vm->prompt && !vm->idle) continue;
+        }
+        if (ending(vm, best) && ending(vm, best) != END_UNDERWAY) {
+            begin_ending(vm);
+            if (!vm->nframes) continue; /* that was all */
         }
         set_alarm(vm, field(vm, best, PROCESS_PRIORITY), now);
         return !(best == vm->prompt && vm->idle);
@@ -290,20 +307,33 @@ bool attend(VM *vm)
             vm->sp = 0;
             return false;
         }
+        vm->answer = vm->stack[0];
         if (state(vm, vm->active) != P_DONE) process_ended(vm);
+        vm->answer = OOP_NONE;
     }
-    return reschedule(vm);
+    if (!reschedule(vm)) return false;
+    vm->shift = (vm->active && vm->active == vm->stepper) != vm->stepping;
+    return !vm->shift; /* interpret() goes on in the other gear */
 }
 
 /* ---- Endings ---------------------------------------------------------------- */
 
-void process_ended(VM *vm) { end(vm, vm->active); }
+void process_ended(VM *vm)
+{
+    if (vm->active == vm->eval_process) {
+        vm->eval_result = vm->answer;
+        vm->eval_done = true;
+    }
+    end(vm, vm->active);
+}
 
 static void failed(VM *vm)
 {
     oop p = vm->active, q, oldest = OOP_NONE;
     uint32_t n = 0;
     set_field(vm, p, PROCESS_STATE, P_FAILED);
+    om_store(vm, p, PROCESS_HOLD, OOP_NIL);
+    if (p == vm->stepper) vm->stepper = OOP_NONE;
     om_store(vm, p, PROCESS_SEMAPHORE, OOP_NIL);
     om_store(vm, p, PROCESS_CONTEXT, OOP_NIL);
     clear_active(vm);
@@ -313,6 +343,17 @@ static void failed(VM *vm)
         n++;
     }
     if (n > KEEP_FAILED) end(vm, oldest);
+}
+
+/* Suspend the active process for the debugger. */
+static void hold(VM *vm, ProcessHold why)
+{
+    oop p = vm->active;
+    set_field(vm, p, PROCESS_HOLD, why);
+    count_stop(vm, p);
+    om_store(vm, p, PROCESS_SUSPENDED, OOP_TRUE);
+    if (p == vm->stepper) vm->stepper = OOP_NONE;
+    vm->attention = true;
 }
 
 static void keep_error(VM *vm, void *ctx)
@@ -336,9 +377,16 @@ void process_failed(VM *vm)
     vm->write(vm->write_ctx, why, strlen(why));
     vm->write(vm->write_ctx, "\n", 1);
     traceback(vm);
-    if (om_get(vm, p, PROCESS_ERROR) == OOP_NIL) (void)vm_inside(vm, keep_error, why); /* if there is memory */
+    if (ending(vm, p) != END_UNDERWAY || om_get(vm, p, PROCESS_ERROR) == OOP_NIL) (void)vm_inside(vm, keep_error, why); /* if there is memory */
     set_field(vm, p, PROCESS_STATE, P_READY); /* it may have been about to wait */
     om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+    /* If it comes here again without having run, there is no memory to hold it. */
+    if (debugger_there(vm) && om_get(vm, p, PROCESS_HOLD) == OOP_NIL && ending(vm, p) != END_UNDERWAY && vm->nframes) {
+        hold(vm, HOLD_ERROR);
+        return;
+    }
+    om_store(vm, p, PROCESS_HOLD, OOP_NIL);
+    set_field(vm, p, PROCESS_ENDING, END_UNDERWAY);
     unwind(vm, 0, UNWIND_FAIL, OOP_NIL);
 }
 
@@ -363,9 +411,11 @@ static void set_goal(oop *temps, uint32_t home, int32_t goal)
     temps[UNWIND_GOAL] = int_oop(goal);
 }
 
+static void restart_frame(VM *vm, uint32_t i);
+
 void unwind(VM *vm, uint32_t home, int32_t goal, oop value)
 {
-    for (uint32_t i = vm->nframes; i-- > (goal > 0 ? home + 1 : 0);) {
+    for (uint32_t i = vm->nframes; i-- > (goal > 0 || goal == UNWIND_RESTART ? home + 1 : 0);) {
         const Frame *f = &vm->frames[i];
         if (f->is_block || !unwinds(vm, f->method)) continue;
         oop *temps = &vm->stack[f->base + 1], before = temps[UNWIND_GOAL];
@@ -389,6 +439,10 @@ void unwind(VM *vm, uint32_t home, int32_t goal, oop value)
         vm->stack[vm->sp++] = value;
         return;
     }
+    if (goal == UNWIND_RESTART) {
+        restart_frame(vm, home);
+        return;
+    }
     vm->sp = vm->nframes = 0;
     if (goal == UNWIND_ABORT) vm->aborted = true;
     else if (goal == UNWIND_FAIL) failed(vm);
@@ -399,22 +453,32 @@ void unwind(VM *vm, uint32_t home, int32_t goal, oop value)
  * not cut short; the rest follows after it. */
 static void unwind_from_outside(VM *vm)
 {
-    set_field(vm, vm->active, PROCESS_ENDING, 2);
     for (uint32_t i = 0; i < vm->nframes; i++) {
         const Frame *f = &vm->frames[i];
         oop *temps = &vm->stack[f->base + 1];
         if (f->is_block || !unwinds(vm, f->method) || temps[UNWIND_DONE] == OOP_NIL) continue;
-        if (!is_int(temps[UNWIND_GOAL]) || oop_int(temps[UNWIND_GOAL]) > 0) set_goal(temps, 0, UNWIND_TERMINATE);
+        if (!is_int(temps[UNWIND_GOAL]) || oop_int(temps[UNWIND_GOAL]) > 0 || oop_int(temps[UNWIND_GOAL]) == UNWIND_RESTART) set_goal(temps, 0, UNWIND_TERMINATE);
         return;
     }
     unwind(vm, 0, UNWIND_TERMINATE, OOP_NIL);
+}
+
+/* What was asked for while the active process was not running. */
+static void begin_ending(VM *vm)
+{
+    int32_t e = ending(vm, vm->active);
+    if (e >= END_RESTART) om_store(vm, vm->active, PROCESS_ENDING, OOP_NIL);
+    else set_field(vm, vm->active, PROCESS_ENDING, END_UNDERWAY);
+    if (e == END_TERMINATE) unwind_from_outside(vm);
+    else if (e == END_FAIL) unwind(vm, 0, UNWIND_FAIL, OOP_NIL);
+    else unwind(vm, (uint32_t)(e - END_RESTART), UNWIND_RESTART, OOP_NIL);
 }
 
 /* Is there something to unwind in this process, which does not run? */
 static bool must_unwind(VM *vm, oop p, bool *cleaning)
 {
     oop c = om_get(vm, p, PROCESS_CONTEXT);
-    uint32_t n = c == OOP_NIL ? 0 : (uint32_t)field(vm, c, CONTEXT_NFRAMES);
+    uint32_t n = c == OOP_NIL || om_get(vm, c, CONTEXT_SP) == OOP_NIL ? 0 : (uint32_t)field(vm, c, CONTEXT_NFRAMES);
     bool any = false;
     *cleaning = false;
     for (uint32_t i = 0; i < n; i++) {
@@ -445,6 +509,189 @@ static void give_back_signal(VM *vm, oop p)
 /* ---- Primitives --------------------------------------------------------------
  * They change the active process last, because then they cannot fail. */
 
+/* ---- For the debugger ---------------------------------------------------------- */
+
+bool debugger_there(const VM *vm) { return hal_microseconds() < vm->debug_until; }
+
+bool process_halt(VM *vm)
+{
+    if (vm->active == vm->prompt || !debugger_there(vm)) return false;
+    hold(vm, HOLD_HALT);
+    return true;
+}
+
+/* It said goodbye. What stood still because of an error cleans up and fails;
+ * the others go on. */
+void debugger_gone(VM *vm)
+{
+    vm->debug_until = 0;
+    for (bool found = true; found;) {
+        oop p;
+        found = false;
+        for (EACH(p)) {
+            if (om_get(vm, p, PROCESS_HOLD) == OOP_NIL) continue;
+            if (om_get(vm, p, PROCESS_HOLD) == int_oop(HOLD_ERROR)) set_field(vm, p, PROCESS_ENDING, END_FAIL);
+            om_store(vm, p, PROCESS_HOLD, OOP_NIL);
+            om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+            found = true;
+            break;
+        }
+    }
+    vm->attention = true;
+}
+
+static oop context(const VM *vm, oop p)
+{
+    oop c = om_get(vm, p, PROCESS_CONTEXT);
+    return c == OOP_NIL || om_get(vm, c, CONTEXT_SP) == OOP_NIL ? OOP_NONE : c;
+}
+
+uint32_t process_frames(const VM *vm, oop p)
+{
+    if (p == vm->active) return vm->nframes;
+    oop c = context(vm, p);
+    return c ? (uint32_t)field(vm, c, CONTEXT_NFRAMES) : 0;
+}
+
+FrameView process_frame(const VM *vm, oop p, uint32_t i)
+{
+    FrameView v;
+    if (p == vm->active) {
+        const Frame *f = &vm->frames[i];
+        v = (FrameView){f->method, f->env, f->ip, f->base, f->is_block};
+    } else {
+        oop c = context(vm, p);
+        uint32_t at = frame_at(i), place = (uint32_t)field(vm, c, at + FRAME_PLACE);
+        v = (FrameView){om_get(vm, c, at + FRAME_METHOD), om_get(vm, c, at + FRAME_ENV), (uint32_t)field(vm, c, at + FRAME_CODE) & 0xFFFF, place >> 16, place >> 15 & 1};
+    }
+    /* Within a send, or where something went wrong, ip is after the instruction. */
+    if (v.ip && (i + 1 < process_frames(vm, p) || om_get(vm, p, PROCESS_HOLD) == int_oop(HOLD_ERROR))) v.ip--;
+    return v;
+}
+
+oop process_slot(const VM *vm, oop p, uint32_t slot)
+{
+    return p == vm->active ? vm->stack[slot] : om_get(vm, context(vm, p), frame_at(process_frames(vm, p)) + slot);
+}
+void process_set_slot(VM *vm, oop p, uint32_t slot, oop value)
+{
+    if (p == vm->active) vm->stack[slot] = value;
+    else om_store(vm, context(vm, p), frame_at(process_frames(vm, p)) + slot, value);
+}
+
+/* Find out where the statements of a method start. */
+static void find_starts(VM *vm, void *ctx)
+{
+    oop method = *(oop *)ctx, source = method_source(vm, method);
+    Trace t;
+    if (source == OOP_NIL) vm_error(vm, "no source");
+    push(vm, source);
+    compile_trace(vm, method, source, &t);
+    for (uint32_t i = 0; i < t.nstatements; i++) vm->step_starts[t.statements[i].from / 8] |= (uint8_t)(1u << t.statements[i].from % 8);
+}
+static bool set_starts(VM *vm, oop method)
+{
+    memset(vm->step_starts, 0, sizeof vm->step_starts);
+    return vm_inside(vm, find_starts, &method);
+}
+
+bool step_here(VM *vm)
+{
+    uint32_t top = vm->nframes - 1;
+    if (vm->step_fresh) {
+        vm->step_fresh = false;
+        return false;
+    }
+    if (top > vm->step_frame) {
+        if (vm->step_mode != STEP_INTO) return false;
+        /* Something was called. Go to its first statement, past the preparations. */
+        vm->step_frame = top;
+        vm->step_mode = set_starts(vm, vm->frames[top].method) ? STEP_OVER : STEP_NOW;
+    }
+    if (top == vm->step_frame && vm->step_mode != STEP_NOW) {
+        uint32_t ip = vm->frames[top].ip;
+        if (vm->step_mode == STEP_OUT || !(vm->step_starts[ip / 8] >> ip % 8 & 1)) return false;
+    }
+    hold(vm, HOLD_HALT);
+    return true;
+}
+
+/* All above has been unwound. If the method has been changed, use the new one. */
+static void restart_frame(VM *vm, uint32_t i)
+{
+    Frame *f = &vm->frames[i];
+    oop m = f->method, cls = om_get(vm, m, METHOD_CLASS), selector = om_get(vm, m, METHOD_SELECTOR);
+    if (selector != OOP_NIL) {
+        oop dict = om_get(vm, cls, CLASS_METHODS), latest = dict == OOP_NIL ? OOP_NONE : idict_get(vm, dict, selector);
+        if (latest != OOP_NONE && !method_info(vm, latest).prim) m = latest;
+    }
+    MethodInfo info = method_info(vm, m);
+    vm->nframes = i + 1;
+    vm->sp = f->base + 1 + info.nargs;
+    if (vm->sp + (info.ntemps - info.nargs) + info.maxstack > STACK_OOPS) vm_error(vm, "stack overflow (recursion too deep)");
+    while (vm->sp < f->base + 1 + info.ntemps) vm->stack[vm->sp++] = OOP_NIL;
+    *f = (Frame){.method = m, .env = OOP_NIL, .home = (uint16_t)i, .code = (uint16_t)((METHOD_FIXED + info.nlits) * 4), .base = f->base};
+    vm->stepper = vm->active;
+    vm->step_frame = i;
+    vm->step_fresh = false;
+    vm->step_mode = set_starts(vm, m) ? STEP_OVER : STEP_NOW;
+}
+
+static const char *terminate(VM *vm, oop p, bool from_debugger);
+
+const char *process_action(VM *vm, oop p, char action, uint32_t frame)
+{
+    ProcessState s = state(vm, p);
+    if (action == 's') return process_suspend(vm, p);
+    if (action == 'r') return process_resume(vm, p);
+    if (action == 't') return terminate(vm, p, true);
+    if (p == vm->prompt) return "the prompt cannot be debugged; fork a process";
+    if (s == P_NEW || s == P_FAILED || s == P_DONE || ending(vm, p)) return "this process does not run any more";
+    if (!suspended(vm, p)) return "suspend the process first";
+    if (frame >= process_frames(vm, p)) return "there is no such frame";
+    if (vm->stepper) return "another process is being stepped";
+    FrameView v = process_frame(vm, p, frame);
+    if (action == 'b') {
+        if (v.is_block) return "a block cannot be restarted, only the method it is in";
+        set_field(vm, p, PROCESS_ENDING, END_RESTART + (int32_t)frame);
+        om_store(vm, p, PROCESS_ERROR, OOP_NIL);
+        enter(vm, p, P_READY); /* if it was waiting for something, not any more */
+    } else {
+        if (om_get(vm, p, PROCESS_HOLD) == int_oop(HOLD_ERROR)) return "it cannot go on after an error; restart one of its methods, or terminate it";
+        if (action != 'i' && action != 'v' && action != 'o') return "unknown action";
+        if (action == 'i') frame = process_frames(vm, p) - 1;
+        set_starts(vm, process_frame(vm, p, frame).method); /* without source, it will stop after the return */
+        vm->step_mode = action == 'i' ? STEP_INTO : action == 'v' ? STEP_OVER : STEP_OUT;
+        vm->step_frame = frame;
+        vm->step_fresh = true;
+        vm->stepper = p;
+    }
+    om_store(vm, p, PROCESS_HOLD, OOP_NIL);
+    om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+    vm->attention = true;
+    return NULL;
+}
+
+oop process_for_code(VM *vm, oop method, oop receiver, oop env)
+{
+    MethodInfo info = method_info(vm, method);
+    oop p = new_process(vm, PROMPT_PRIORITY);
+    push(vm, p);
+    oop c = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, CONTEXT_FRAMES + FRAME_SIZE + 1 + info.ntemps);
+    vm->sp--;
+    uint32_t at = CONTEXT_FRAMES;
+    set_field(vm, c, CONTEXT_SP, (int32_t)(1 + info.ntemps));
+    set_field(vm, c, CONTEXT_NFRAMES, 1);
+    om_store(vm, c, at + FRAME_METHOD, method);
+    om_store(vm, c, at + FRAME_ENV, env);
+    set_field(vm, c, at + FRAME_HOME_ID, 0);
+    set_field(vm, c, at + FRAME_PLACE, 0);
+    set_field(vm, c, at + FRAME_CODE, (int32_t)((METHOD_FIXED + info.nlits) << 16));
+    om_store(vm, c, at + FRAME_SIZE, receiver);
+    om_store(vm, p, PROCESS_CONTEXT, c);
+    return p;
+}
+
 /* The block's frame, as if it had just been called. */
 oop process_for_block(VM *vm, const oop *block)
 {
@@ -471,7 +718,10 @@ oop process_for_block(VM *vm, const oop *block)
 const char *process_resume(VM *vm, oop p)
 {
     if (state(vm, p) == P_FAILED) return "it stopped because of an error";
+    if (om_get(vm, p, PROCESS_HOLD) == int_oop(HOLD_ERROR)) return "it stopped because of an error; restart one of its methods in the debugger, or terminate it";
+    om_store(vm, p, PROCESS_HOLD, OOP_NIL);
     if (state(vm, p) == P_DONE) return "it has ended";
+    if (suspended(vm, p)) count_stop(vm, p);
     if (state(vm, p) == P_NEW) put_in(vm, p);
     if (state(vm, p) == P_NEW || state(vm, p) == P_READY) {
         if (state(vm, p) == P_NEW || suspended(vm, p)) enter(vm, p, P_READY);
@@ -486,7 +736,7 @@ const char *process_suspend(VM *vm, oop p)
 {
     if (p == vm->prompt) return "the prompt cannot be suspended";
     if (state(vm, p) == P_NEW || state(vm, p) == P_FAILED || state(vm, p) == P_DONE) return "it is not running";
-    if (om_get(vm, p, PROCESS_ENDING) != OOP_NIL) return NULL; /* it had better clean up */
+    if (ending(vm, p)) return NULL; /* it had better clean up */
     om_store(vm, p, PROCESS_SUSPENDED, OOP_TRUE);
     vm->attention = true;
     return NULL;
@@ -494,32 +744,35 @@ const char *process_suspend(VM *vm, oop p)
 
 /* What there is to clean up is done at once, unless that has to wait: it gets
  * our turn. A second terminate does not wait for it. */
-const char *process_terminate(VM *vm, oop p)
+static const char *terminate(VM *vm, oop p, bool from_debugger)
 {
     if (p == vm->prompt) return "the prompt cannot be terminated";
     vm->attention = true;
-    if (p == vm->active) {
+    if (p == vm->active && !from_debugger) {
         vm->prim_done = true;
-        set_field(vm, p, PROCESS_ENDING, 2);
+        set_field(vm, p, PROCESS_ENDING, END_UNDERWAY);
         om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
         unwind(vm, 0, UNWIND_TERMINATE, OOP_NIL);
         return NULL;
     }
-    bool cleaning, runs = state(vm, p) == P_READY || state(vm, p) == P_SLEEPING || state(vm, p) == P_WAITING;
-    bool more = runs && must_unwind(vm, p, &cleaning);
-    if (runs && !(more && cleaning)) give_back_signal(vm, p);
-    if (!more || om_get(vm, p, PROCESS_ENDING) != OOP_NIL) {
+    bool cleaning = false, runs = state(vm, p) == P_READY || state(vm, p) == P_SLEEPING || state(vm, p) == P_WAITING;
+    /* The debugger can find it on vm->stack; then it is easiest to let it try. */
+    bool live = p == vm->active, more = runs && (live || must_unwind(vm, p, &cleaning));
+    if (runs && !live && !(more && cleaning)) give_back_signal(vm, p);
+    if (!more || (ending(vm, p) && ending(vm, p) < END_RESTART)) {
         end(vm, p);
         return NULL;
     }
-    set_field(vm, p, PROCESS_ENDING, 1);
+    set_field(vm, p, PROCESS_ENDING, END_TERMINATE);
     om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
-    if (field(vm, p, PROCESS_PRIORITY) < field(vm, vm->active, PROCESS_PRIORITY))
-        om_store(vm, p, PROCESS_PRIORITY, om_get(vm, vm->active, PROCESS_PRIORITY));
-    if (!cleaning) enter(vm, p, P_READY); /* else it may have to finish waiting */
-    enter(vm, vm->active, P_READY);
+    om_store(vm, p, PROCESS_HOLD, OOP_NIL);
+    oop priority = from_debugger ? int_oop(PROMPT_PRIORITY) : om_get(vm, vm->active, PROCESS_PRIORITY);
+    if (field(vm, p, PROCESS_PRIORITY) < oop_int(priority)) om_store(vm, p, PROCESS_PRIORITY, priority);
+    if (live || !cleaning) enter(vm, p, P_READY); /* else it may have to finish waiting */
+    if (!from_debugger) enter(vm, vm->active, P_READY);
     return NULL;
 }
+const char *process_terminate(VM *vm, oop p) { return terminate(vm, p, false); }
 
 const char *process_set_priority(VM *vm, oop p, oop priority)
 {

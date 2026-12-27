@@ -91,6 +91,12 @@ static void mark_roots(VM *vm)
     mark(vm, vm->processes);
     mark(vm, vm->active);
     mark(vm, vm->prompt);
+    mark(vm, vm->stepper);
+    mark(vm, vm->handles);
+    mark(vm, vm->eval_process);
+    mark(vm, vm->eval_env);
+    mark(vm, vm->eval_result);
+    mark(vm, vm->eval_target);
     if (vm->nlayers)
         for (uint32_t i = 1; i < vm->layers[vm->nlayers - 1]->ot_used; i++)
             if (om_permanent(vm, i)) mark(vm, i << 2);

@@ -78,15 +78,7 @@ void link_send(Sink sink, void *ctx, uint8_t seq, uint8_t op, const void *data, 
 
 /* ---- Requests ----------------------------------------------------------- */
 
-typedef struct {
-    const uint8_t *in, *end;
-    uint8_t op;
-    char *out;
-    size_t n, cap;
-    bool full; /* no memory for the answer */
-} Request;
-
-static const char *next_string(VM *vm, Request *r)
+const char *next_string(VM *vm, Request *r)
 {
     const uint8_t *s = r->in, *zero = memchr(s, 0, (size_t)(r->end - s));
     if (!zero) vm_error(vm, "bad request");
@@ -94,7 +86,7 @@ static const char *next_string(VM *vm, Request *r)
     return (const char *)s;
 }
 
-static void add(Request *r, const void *data, size_t n)
+void add(Request *r, const void *data, size_t n)
 {
     if (r->n + n > r->cap) {
         size_t cap = (r->n + n) * 2 + 256;
@@ -106,8 +98,8 @@ static void add(Request *r, const void *data, size_t n)
     memcpy(r->out + r->n, data, n);
     r->n += n;
 }
-static void add_string(Request *r, const char *s) { add(r, s, strlen(s) + 1); }
-static void add_oop(Request *r, const VM *vm, oop o) { add(r, om_bytes(vm, o), om_size(vm, o)); add(r, "", 1); }
+void add_string(Request *r, const char *s) { add(r, s, strlen(s) + 1); }
+void add_oop(Request *r, const VM *vm, oop o) { add(r, om_bytes(vm, o), om_size(vm, o)); add(r, "", 1); }
 
 static char origin(const VM *vm, oop m)
 {
@@ -215,7 +207,7 @@ static void carry_out(VM *vm, void *ctx)
         break;
     }
     case LINK_TYPED: typed_methods(vm, r); break;
-    default: vm_error(vm, "unknown request; are the board and mstlink the same version?");
+    default: if (!debug_request(vm, r)) vm_error(vm, "unknown request; are the board and mstlink the same version?");
     }
 }
 

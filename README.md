@@ -82,7 +82,7 @@ higher priority keeps the prompt from running for half a second, it stops that o
 `^`, by an error, by Ctrl-C or because the process is terminated. `ifCurtailed:` is for
 all but the first. `critical:` uses it, so its semaphore is always released. The
 cleanup block is ordinary code, and may wait. After an error it runs at once, since
-nothing can resume a failed process. `terminate` returns when the process has cleaned
+nothing can resume a failed process, unless a debugger is connected (see below). `terminate` returns when the process has cleaned
 up, or has to wait for something in doing so (`state` is `#terminating` then). A second
 `terminate` does not wait. A reset or a crash of the VM cleans up nothing.
 
@@ -162,7 +162,32 @@ The same works with a program running on Linux:
 
 A change is taken in at the next send or loop, or at once if everything is waiting.
 
-## Status: milestone 7, and processes
+## The debugger, so far
+
+The VM answers the questions of a debugger on the PC; `src/link.h` lists them. The
+debugger itself, a web page, does not exist yet. `tests/debug_on_board.py` shows
+the requests at work.
+
+- While a debugger is connected, an error suspends its process where it happened,
+  before any `ensure:` block runs, and so does `self halt`. All other processes run
+  on. Without a debugger, `halt` is an error like any other.
+- It can look at the stack of any process, at the variables of each method and
+  block, and into every object, and evaluate code that uses and changes these
+  variables.
+- It can suspend, resume and terminate a process, step into, over and out of a
+  method, and restart one. That is how to go on after an error: change the method
+  and restart it. Cleanup blocks of what was above it on the stack run first.
+- When the debugger leaves, or has not been heard from for the time it asked for,
+  processes that stand at an error clean up and fail, and halted ones go on. So
+  `ensure: [motor off]` does not wait forever, but it does wait while you look.
+  A motor that must not wait needs a time limit in its controller.
+- What was typed at the prompt cannot be debugged, unless it is forked.
+- A block only shows those variables of its surroundings that it uses.
+
+The board stores nothing extra for this. Variable names and the current statement
+are found by compiling the method's source again.
+
+## Status: milestone 7, processes, and the board's half of the debugger
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -200,6 +225,7 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/api.c` | What a port uses: starting, evaluating, the REPL step |
 | `src/hal.h`, `src/hal_linux.c` | What a port provides for pins and time; a fake for Linux |
 | `src/link.c`, `src/link.h` | Requests from `mstlink`, and how they are packed |
+| `src/debug.c` | Answers to the debugger |
 | `src/bootstrap.c` | Making the kernel classes from nothing (host only) |
 | `src/main_linux.c` | Linux front end |
 | `tools/build.c`, `tools/mstc.c` | Turning class files into images (host only) |

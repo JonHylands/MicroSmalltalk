@@ -23,6 +23,7 @@ static void put(Printer *p, const char *s, size_t n)
     if (cut) p->sink(p->ctx, "...", 3);
 }
 
+static void print_at(Printer *p, oop o, int depth);
 static void puts_to(Printer *p, const char *s) { put(p, s, strlen(s)); }
 
 void class_name(const VM *vm, oop cls, char *buf, size_t size)
@@ -157,4 +158,19 @@ oop print_string(VM *vm, oop o)
     b = (Buffer){om_bytes(vm, r), 0};
     print_oop(vm, o, buffer_sink, &b);
     return r;
+}
+
+typedef struct { char *buf; uint32_t n; } Text;
+static void text_sink(void *ctx, const char *s, size_t n)
+{
+    Text *t = ctx;
+    memcpy(t->buf + t->n, s, n);
+    t->n += (uint32_t)n;
+    t->buf[t->n] = 0;
+}
+void print_brief(const VM *vm, oop o, char *buf, uint32_t size)
+{
+    Text t = {buf, 0};
+    buf[0] = 0;
+    print_at(&(Printer){vm, text_sink, &t, size - 4}, o, 0); /* leaves room for ... */
 }

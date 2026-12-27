@@ -6,6 +6,7 @@
 #include "../tools/build.h"
 
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1522,7 +1523,7 @@ static void test_link_requests(void)
 
     /* Nonsense */
     vm = new_vm(64 * 1024, 4096);
-    static const char ops[] = "ILCGMRTx", *const words[] = {"Object", "Leg", "i", "c", "1", "x ^1", "x", "", "nil", "a b", "Object class", "y: z ^z x", "-1", "isNil", "Smalltalk"};
+    static const char ops[] = "ILCGMRTPSFOAEVHx", *const words[] = {"Object", "Leg", "i", "c", "1", "x ^1", "x", "", "nil", "a b", "Object class", "y: z ^z x", "-1", "isNil", "Smalltalk"};
     srand(5);
     for (int i = 0; i < (stress ? 300 : 20000); i++) {
         char data[200];
@@ -1536,6 +1537,371 @@ static void test_link_requests(void)
         ask(vm, (uint8_t)ops[(size_t)rand() % (sizeof ops - 1)], data, size);
     }
     expect(vm, "3 + 4", "7");
+    vm_delete(vm);
+}
+
+/* ---- The debugger ---------------------------------------------------------- */
+
+static const char *dbg(VM *vm, uint8_t op, const char *fmt, ...)
+{
+    char data[1000];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(data, sizeof data, fmt, ap);
+    va_end(ap);
+    for (int i = 0; i < n; i++) if (data[i] == '|') data[i] = 0; /* so code cannot use | here, but see ~ */
+    for (int i = 0; i < n; i++) if (data[i] == '~') data[i] = '|';
+    const char *got = ask(vm, op, data, (size_t)n);
+    if (!gc_check(vm)) { printf("heap is damaged after request %c\n", op); exit(1); }
+    return got;
+}
+/* Let the processes run until they have nothing more to do. */
+static void settle(VM *vm) { vm_idle(vm, true); }
+
+typedef struct { long handle, stops; char state[20], error[200]; } Seen;
+static Seen see(VM *vm, const char *name)
+{
+    char text[20000], *p = text;
+    Seen s = {.state = "none"};
+    snprintf(text, sizeof text, "%s", dbg(vm, LINK_PROCESSES, "60|"));
+    while (*p) {
+        char *f[6];
+        for (int i = 0; i < 6; i++) { f[i] = p; p = strchr(p, '|'); if (!p) { check(false, "process list"); return s; } *p++ = 0; }
+        if (strcmp(f[1], name) != 0) continue;
+        s.handle = atol(f[0]);
+        s.stops = atol(f[4]);
+        snprintf(s.state, sizeof s.state, "%s", f[3]);
+        snprintf(s.error, sizeof s.error, "%s", f[5]);
+    }
+    return s;
+}
+static Seen act(VM *vm, const char *name, char action, int frame)
+{
+    Seen s = see(vm, name);
+    const char *got = dbg(vm, LINK_ACTION, "%ld|%ld|%c|%d|", s.handle, s.stops, action, frame);
+    if (*got) printf("     action %c: %s\n", action, got);
+    check(!*got, "the action is accepted");
+    settle(vm);
+    return see(vm, name);
+}
+/* The stack as "2 Foo>>bar 1 [Foo>>baz] ..." */
+static const char *stack_of(VM *vm, const char *name)
+{
+    static char text[4000];
+    char got[20000], *p = got;
+    size_t n = 0;
+    snprintf(got, sizeof got, "%s", dbg(vm, LINK_STACK, "%ld|", see(vm, name).handle));
+    p = strchr(p, '|');
+    text[0] = 0;
+    if (!p) return got[0] ? "error" : "";
+    for (p++; *p;) {
+        char *f[4];
+        for (int i = 0; i < 4; i++) { f[i] = p; p = strchr(p, '|'); *p++ = 0; }
+        n += (size_t)snprintf(text + n, sizeof text - n, *f[1] == 'b' ? "%s%s [%s>>%s]" : "%s%s %s>>%s", n ? " " : "", f[0], f[2], f[3]);
+    }
+    return text;
+}
+/* "current statement; self=text a=text", without handles */
+static const char *frame_of(VM *vm, const char *name, int frame)
+{
+    static char text[4000];
+    char got[20000], *f[200], *p = got;
+    int n = 0;
+    snprintf(got, sizeof got, "%s", dbg(vm, LINK_FRAME, "%ld|%d|", see(vm, name).handle, frame));
+    if (got[0] == '!') { snprintf(text, sizeof text, "%.300s", got); return text; }
+    /* The source can contain the separator that answer_text() makes, so read the packet itself. */
+    static char raw[20000];
+    static uint8_t buf[sizeof reply];
+    Link l = {.buf = buf, .cap = sizeof buf};
+    uint8_t passed[4];
+    for (size_t i = 0; i < nreply; i++) link_feed(&l, (uint8_t)reply[i], 0, passed);
+    memcpy(raw, buf, l.size);
+    for (p = raw; p < raw + l.size && n < 200; p += strlen(p) + 1) f[n++] = p;
+    size_t k = 0;
+    if (*f[1]) k = (size_t)snprintf(text, sizeof text, "%.*s;", atoi(f[2]) - atoi(f[1]), f[0] + atoi(f[1]));
+    else k = (size_t)snprintf(text, sizeof text, "?;");
+    for (int i = 3; i + 2 < n; i += 3) k += (size_t)snprintf(text + k, sizeof text - k, " %s=%s", f[i], f[i + 2]);
+    return text;
+}
+static void same(const char *got, const char *want, const char *what)
+{
+    check(strcmp(got, want) == 0, what);
+    if (strcmp(got, want) != 0) printf("     answer: %s\n     expected: %s\n", got, want);
+}
+#define AT(name, frame, want) do { char what_[60]; snprintf(what_, sizeof what_, "line %d", __LINE__); same(frame_of(vm, name, frame), want, what_); } while (0)
+#define STATE(seen, want) same((seen).state, want, "state")
+
+static int eval_number;
+static const char *evaluate_in(VM *vm, const char *name, int frame, const char *code)
+{
+    static char text[2000];
+    const char *got;
+    eval_number++;
+    if (name) got = dbg(vm, LINK_EVALUATE, "%d|%ld|%d|%s|", eval_number, see(vm, name).handle, frame, code);
+    else got = dbg(vm, LINK_EVALUATE, "%d||0|%s|", eval_number, code);
+    if (got[0] == '!') return got;
+    settle(vm);
+    snprintf(text, sizeof text, "%s", dbg(vm, LINK_RESULT, "%d|", eval_number));
+    if (strncmp(text, "done|", 5) == 0) { /* without the handle */
+        char *p = strchr(text + 5, '|');
+        memmove(text, p + 1, strlen(p + 1) + 1);
+        text[strlen(text) - 1] = 0;
+    }
+    return text;
+}
+
+static void start(VM *vm, const char *name, const char *code)
+{
+    char src[500];
+    snprintf(src, sizeof src, "p := [%s] newProcess. p name: '%s'; resume. 0", code, name);
+    expect(vm, src, "0");
+    settle(vm);
+}
+
+static void test_debugger(void)
+{
+    test_link = (Link){.buf = link_buf, .cap = sizeof link_buf};
+    VM *vm = new_vm(128 * 1024, 8192);
+    expect(vm, "log := ''. t := Object. Object subclass: #Calc instanceVariableNames: 'total'. 0", "0");
+    static const char *const methods[] = {
+        "add: n ~ twice ~ twice := n * 2. total := (total isNil ifTrue: [0] ifFalse: [total]) + twice. ^twice",
+        "sum: list ~ all ~ all := 0. list do: [:each ~ ~ d ~ d := self add: each. all := all + d]. ^all",
+        "bad: n ~ x ~ x := n + 1. x zork. ^x",
+        "safe: n [self bad: n] ensure: [log := log , 'c']. ^n",
+        "stop self halt. ^5",
+        "loop: n 1 to: n do: [:i ~ ~ q ~ q := i * i. total := q]. ^total",
+        "casc total := Array new: 2. total at: 1 put: 3; at: 2 put: 4; yourself. ^total",
+    };
+    for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
+        char src[400];
+        size_t n = (size_t)snprintf(src, sizeof src, "Calc compile: '%s'. 0", methods[i]);
+        for (size_t k = 0; k < n; k++) if (src[k] == '~') src[k] = '|';
+        /* quotes in the source are doubled */
+        char quoted[500], *q = quoted;
+        const char *body = strchr(src, '\'') + 1, *end = strrchr(src, '\'');
+        for (const char *p = src; *p; p++) { *q++ = *p; if (*p == '\'' && p >= body && p < end) *q++ = '\''; }
+        *q = 0;
+        expect(vm, quoted, "0");
+    }
+
+    /* Without a debugger an error ends the process; with one it waits. */
+    start(vm, "a", "Calc new safe: 3");
+    expect(vm, "log", "'c'");
+    see(vm, "a"); /* the debugger is there from now on */
+    start(vm, "b", "Calc new safe: 3");
+    Seen s = see(vm, "b");
+    STATE(s, "halted");
+    check(strstr(s.error, "doesNotUnderstand") != NULL, s.error);
+    expect(vm, "log", "'c'"); /* not cleaned up yet */
+    same(stack_of(vm, "b"), "4 Calc>>bad: 3 [Calc>>safe:] 2 BlockClosure>>ensure: 1 Calc>>safe: 0 [>>]", "stack");
+    AT("b", 4, "x zork; self=a Calc n=3 x=4");
+    AT("b", 3, "self bad: n; self=a Calc n=3");
+    AT("b", 1, "[self bad: n] ensure: [log := log , 'c']; self=a Calc n=3");
+    AT("b", 9, "!there is no such frame any more");
+    s = see(vm, "b");
+    same(dbg(vm, LINK_ACTION, "%ld|%ld|r|0|", s.handle, s.stops), "!it stopped because of an error; restart one of its methods in the debugger, or terminate it", "resume after an error");
+    same(dbg(vm, LINK_ACTION, "%ld|%ld|v|0|", s.handle, s.stops), "!it cannot go on after an error; restart one of its methods, or terminate it", "step after an error");
+
+    /* Evaluate there, and change variables. */
+    same(evaluate_in(vm, "b", 4, "x + n"), "7", "evaluate");
+    same(evaluate_in(vm, "b", 4, "x := 40. x + 1"), "41", "assign");
+    AT("b", 4, "x zork; self=a Calc n=3 x=40");
+    same(evaluate_in(vm, "b", 4, "total := 9. self"), "a Calc", "instance variable");
+    same(evaluate_in(vm, "b", 4, "n := 9"), "!column 1: cannot assign to argument n", "argument");
+    same(evaluate_in(vm, "b", 4, "x + ("), "!column 6: expression expected, but the code ends here", "syntax");
+    same(evaluate_in(vm, NULL, 0, "3 + 4"), "7", "evaluate outside");
+    same(evaluate_in(vm, NULL, 0, "nil foo"), "error|UndefinedObject doesNotUnderstand: #foo|", "error in evaluation");
+    same(evaluate_in(vm, NULL, 0, "3 + 5"), "8", "evaluate after an error");
+    act(vm, "evaluation", 't', 0);
+
+    /* Fix the method and go on. */
+    expect(vm, "Calc compile: 'bad: n | x | x := n + 1. ^x'. 0", "0");
+    s = act(vm, "b", 'b', 4);
+    STATE(s, "halted");
+    same(s.error, "", "the error is forgotten");
+    AT("b", 4, "x := n + 1; self=a Calc n=3 x=nil");
+    s = act(vm, "b", 'v', 4);
+    AT("b", 4, "^x; self=a Calc n=3 x=4");
+    s = act(vm, "b", 'r', 0);
+    STATE(s, "none");
+    expect(vm, "log", "'cc'");
+
+    /* Restarting a method further down runs what there is to clean up. */
+    expect(vm, "log := ''. Calc compile: 'bad: n ^n zork'. 0", "0");
+    start(vm, "c", "log := log , (Calc new safe: 3) printString");
+    expect(vm, "Calc compile: 'bad: n ^n'. 0", "0");
+    s = act(vm, "c", 'b', 1);
+    STATE(s, "halted");
+    expect(vm, "log", "'c'");
+    same(stack_of(vm, "c"), "1 Calc>>safe: 0 [>>]", "restarted below");
+    s = act(vm, "c", 'r', 0);
+    expect(vm, "log", "'3'"); /* log was read before the call */
+
+    /* Terminate one that stands at an error. */
+    expect(vm, "log := ''. Calc compile: 'bad: n ^n zork'. 0", "0");
+    start(vm, "d", "Calc new safe: 3");
+    s = act(vm, "d", 't', 0);
+    STATE(s, "none");
+    expect(vm, "log", "'c'");
+
+    /* halt, and stepping */
+    start(vm, "e", "t := Calc new. t stop. t sum: #(1 2). t casc");
+    s = see(vm, "e");
+    STATE(s, "halted");
+    AT("e", 1, "self halt; self=a Calc");
+    s = act(vm, "e", 'o', 1);
+    AT("e", 0, "t stop; self=nil");
+    s = act(vm, "e", 'v', 0);
+    AT("e", 0, "t sum: #(1 2); self=nil");
+    s = act(vm, "e", 'i', 0);
+    AT("e", 1, "all := 0; self=a Calc list=(1 2) all=nil");
+    s = act(vm, "e", 'v', 1);
+    check(strncmp(frame_of(vm, "e", 1), "list do: [", 10) == 0, "at do:");
+    s = act(vm, "e", 'i', 1); /* into do: */
+    same(stack_of(vm, "e"), "2 ArrayedCollection>>do: 1 Calc>>sum: 0 [>>]", "in do:");
+    for (int i = 0; i < 10 && !strstr(stack_of(vm, "e"), "[Calc>>sum:]"); i++) s = act(vm, "e", 'i', 2);
+    AT("e", 3, "d := self add: each; self=a Calc all=0 each=1 d=nil");
+    s = act(vm, "e", 'i', 3);
+    AT("e", 4, "twice := n * 2; self=a Calc n=1 twice=nil");
+    s = act(vm, "e", 'v', 4);
+    AT("e", 4, "total := (total isNil ifTrue: [0] ifFalse: [total]) + twice; self=a Calc n=1 twice=2");
+    s = act(vm, "e", 'o', 4);
+    AT("e", 3, "d := self add: each; self=a Calc all=0 each=1 d=nil");
+    s = act(vm, "e", 'v', 3);
+    AT("e", 3, "all := all + d; self=a Calc all=0 each=1 d=2");
+    /* A variable that is shared by a block and its method */
+    same(evaluate_in(vm, "e", 3, "all := 100"), "100", "assign to a shared variable");
+    AT("e", 1, "list do: [:each | | d | d := self add: each. all := all + d]; self=a Calc list=(1 2) all=100");
+    s = act(vm, "e", 'o', 2);
+    AT("e", 1, "list do: [:each | | d | d := self add: each. all := all + d]; self=a Calc list=(1 2) all=106");
+    s = act(vm, "e", 'v', 1);
+    AT("e", 1, "^all; self=a Calc list=(1 2) all=106");
+    s = act(vm, "e", 'v', 1);
+    s = act(vm, "e", 'v', 0);
+    AT("e", 0, "t casc; self=nil");
+    s = act(vm, "e", 'i', 0);
+    s = act(vm, "e", 'v', 1);
+    AT("e", 1, "total at: 1 put: 3; at: 2 put: 4; yourself; self=a Calc");
+    s = act(vm, "e", 'v', 1);
+    AT("e", 1, "^total; self=a Calc");
+    s = act(vm, "e", 'r', 0);
+    STATE(s, "none");
+    expect(vm, "t casc", "(3 4)");
+
+    /* An inlined loop with its own variables */
+    start(vm, "f", "Object new halt. t loop: 3");
+    s = act(vm, "f", 'i', 0);
+    if (strcmp(stack_of(vm, "f"), "0 [>>]") == 0) s = act(vm, "f", 'i', 0);
+    s = act(vm, "f", 'v', 1);
+    AT("f", 1, "q := i * i; self=a Calc n=3 i=1 q=nil");
+    s = act(vm, "f", 'v', 1);
+    s = act(vm, "f", 'v', 1);
+    AT("f", 1, "q := i * i; self=a Calc n=3 i=2 q=nil");
+    long before = s.stops;
+    dbg(vm, LINK_ACTION, "%ld|%ld|v|1|", s.handle, s.stops - 1);
+    settle(vm);
+    check(see(vm, "f").stops == before, "an old request is ignored");
+    s = act(vm, "f", 'r', 0);
+
+    /* Objects */
+    expect(vm, "t loop: 3. t casc. 0", "0");
+    evaluate_in(vm, NULL, 0, "t");
+    {
+        char got[2000];
+        snprintf(got, sizeof got, "%s", dbg(vm, LINK_RESULT, "%d|", eval_number));
+        long h = atol(got + 5);
+        snprintf(got, sizeof got, "%s", dbg(vm, LINK_OBJECT, "%ld|0|50|", h));
+        check(strncmp(got, "Calc|a Calc|1|total|", 20) == 0 && strstr(got, "|(3 4)|"), got);
+        h = atol(got + 20);
+        same(dbg(vm, LINK_OBJECT, "%ld|0|50|", h), "Array|(3 4)|2|1||3|2||4|", "an Array");
+        same(dbg(vm, LINK_OBJECT, "%ld|1|50|", h), "Array|(3 4)|2|2||4|", "part of it");
+        same(dbg(vm, LINK_OBJECT, "%ld|9|50|", h), "Array|(3 4)|2|", "beyond it");
+        dbg(vm, LINK_FORGET, "");
+        same(dbg(vm, LINK_OBJECT, "%ld|0|50|", h), "!this object is not known any more", "forgotten");
+        same(dbg(vm, LINK_STACK, "0|"), "!this object is not known any more", "no handle");
+    }
+
+    /* Suspend and go on, while waiting and while running */
+    expect(vm, "n := 0. s := Semaphore new. 0", "0");
+    start(vm, "g", "s wait. n := n + 1");
+    s = act(vm, "g", 's', 0);
+    STATE(s, "suspended");
+    AT("g", 0, "s wait; self=nil");
+    expect(vm, "s signal. n", "0");
+    s = act(vm, "g", 'r', 0);
+    expect(vm, "n", "1");
+    start(vm, "h", "s wait. n := 50. n := 51");
+    act(vm, "h", 's', 0);
+    s = see(vm, "h");
+    same(dbg(vm, LINK_ACTION, "%ld|%ld|v|0|", s.handle, s.stops), "", "step while waiting");
+    expect(vm, "s signal. Smalltalk wait: 1. n", "1");
+    settle(vm);
+    AT("h", 0, "n := 50; self=nil");
+    act(vm, "h", 'r', 0);
+    expect(vm, "n", "51");
+
+    /* The debugger says goodbye, or is just gone. */
+    expect(vm, "log := ''. 0", "0");
+    start(vm, "i", "Calc new safe: 3");
+    start(vm, "j", "self halt. log := log , 'j'");
+    expect(vm, "log", "''");
+    dbg(vm, LINK_PROCESSES, "0|");
+    settle(vm);
+    expect(vm, "log size", "2");
+    see(vm, "");
+    start(vm, "k", "[self halt. log := ''] ensure: [log := log , 'k']");
+    expect(vm, "log size", "2");
+    dbg(vm, LINK_PROCESSES, "1|");
+    settle(vm);
+    expect(vm, "Smalltalk wait: 1200. log", "'k'");
+    expect(vm, "3 halt", "!no debugger");
+    start(vm, "l", "3 halt. log := 0");
+    expect(vm, "log", "'k'");
+    vm_delete(vm);
+
+    /* Random actions: whatever happens, the VM stays whole. */
+    vm = new_vm(64 * 1024, 4096);
+    see(vm, "");
+    static const char *const jobs[] = {
+        "| x | x := 0. [x < 30] whileTrue: [x := x + 1. Processor yield]", "[self halt. nil zork] ensure: [n := 3]", "#(3 4) do: [:e | [e zork] ensure: [e halt]]",
+        "(1 to: 3) zork: [:z | z]", "Smalltalk wait: 1. [:a | a halt] value: 4", "[[nil halt] ensure: [nil zork]] ensure: [nil halt]",
+    };
+    expect(vm, "n := 0. 0", "0");
+    srand(11);
+    for (int i = 0; i < (stress ? 150 : 6000); i++) {
+        char src[300];
+        nout = 0;
+        if (rand() % 6 == 0) {
+            snprintf(src, sizeof src, "[%s] fork. 0", jobs[(size_t)rand() % (sizeof jobs / sizeof *jobs)]);
+            run(vm, src);
+        }
+        long handles[60];
+        int n = 0;
+        char *list = strdup(dbg(vm, LINK_PROCESSES, "60|")), *p = list;
+        long stops[60];
+        while (*p && n < 60) {
+            char *f[6];
+            for (int k = 0; k < 6; k++) { f[k] = p; p = strchr(p, '|'); *p++ = 0; }
+            handles[n] = atol(f[0]);
+            stops[n++] = atol(f[4]);
+        }
+        free(list);
+        if (!n) continue;
+        int k = rand() % n, fr = rand() % 6;
+        switch (rand() % 6) {
+        case 0: dbg(vm, LINK_STACK, "%ld|", handles[k]); break;
+        case 1: dbg(vm, LINK_FRAME, "%ld|%d|", handles[k], fr); break;
+        case 2: dbg(vm, LINK_OBJECT, "%ld|0|20|", handles[k]); break;
+        case 3: dbg(vm, LINK_EVALUATE, "%d|%ld|%d|%s|", ++eval_number, handles[k], fr, rand() % 2 ? "self printString" : "nil zork"); break;
+        case 4: dbg(vm, LINK_RESULT, "%d|", eval_number); break;
+        default: dbg(vm, LINK_ACTION, "%ld|%ld|%c|%d|", handles[k], stops[k], "srtivobbvi"[rand() % 10], fr);
+        }
+        if (n > 40) for (int j = 0; j < n; j++) dbg(vm, LINK_ACTION, "%ld|%ld|t|0|", handles[j], stops[j]);
+        if (rand() % 3) run(vm, "Smalltalk wait: 0. 0");
+        if (rand() % 50 == 0) dbg(vm, LINK_FORGET, "");
+    }
+    dbg(vm, LINK_PROCESSES, "0|");
+    expect(vm, "Processor terminateOthers. 3 + 4", "7");
     vm_delete(vm);
 }
 
@@ -1559,6 +1925,8 @@ int main(int argc, char **argv)
         test_snippets();
     } else if (strcmp(section, "link") == 0) {
         test_link_requests();
+    } else if (strcmp(section, "debugger") == 0) {
+        test_debugger();
     } else if (strcmp(section, "processes") == 0) {
         test_processes();
     } else if (strcmp(section, "gc") == 0) {

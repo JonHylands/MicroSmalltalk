@@ -57,6 +57,7 @@ typedef struct {
 typedef struct {
     uint32_t first_var, first_slot;
     uint32_t env_size; /* captured variables; 0 means no environment */
+    uint32_t trace;    /* number in the Trace */
 } Scope;
 
 typedef struct {
@@ -66,6 +67,7 @@ typedef struct {
     uint32_t env_index; /* 0 if not captured */
     uint32_t level;     /* nesting of the function that declares it */
     bool is_arg;
+    uint32_t trace;
 } Variable;
 
 typedef struct {
@@ -74,6 +76,8 @@ typedef struct {
     oop cls;        /* class of the method, or nil for a do-it */
     bool doit;      /* assigning to an unknown name defines a global */
     bool first_pass;
+    Trace *trace;   /* wanted from the second pass, or NULL */
+    const ExtraVars *extra; /* or NULL */
     uint8_t captured[MAX_DECLARED]; /* by Variable.number */
 
     /* Everything from here on is reset between the passes */
@@ -379,6 +383,12 @@ static void insert_dup(Compiler *c, uint32_t at)
     emit(c, 0);
     memmove(c->code + at + 1, c->code + at, c->ncode - at - 1);
     c->code[at] = OP_DUP;
+    if (c->trace && !c->first_pass) {
+        Trace *t = c->trace;
+#define SHIFT(x) ((x) += (x) > at)
+        for (uint32_t i = 0; i < t->nstatements; i++) { SHIFT(t->statements[i].from); SHIFT(t->statements[i].to); }
+        for (uint32_t i = 0; i < t->nscopes; i++) { SHIFT(t->scopes[i].from); SHIFT(t->scopes[i].env_from); if (t->scopes[i].to != UINT16_MAX) SHIFT(t->scopes[i].to); }
+    }
     grew(c);
     /* The arguments compiled after this point sat one deeper than counted. */
     if (++c->fn.maxdepth > 250) vm_error(c->vm, "expression is too complicated");
@@ -500,7 +510,13 @@ static bool reserved(const Compiler *c)
 static void open_scope(Compiler *c)
 {
     if (c->nscopes >= MAX_SCOPES) ERROR(c, "nested too deeply");
-    c->scopes[c->nscopes++] = (Scope){.first_var = c->nvars, .first_slot = c->fn.slots};
+    c->scopes[c->nscopes++] = (Scope){.first_var = c->nvars, .first_slot = c->fn.slots, .trace = TRACE_SCOPES};
+    if (!c->trace || c->first_pass || c->trace->nscopes >= TRACE_SCOPES) return;
+    c->scopes[c->nscopes - 1].trace = c->trace->nscopes;
+    c->trace->scopes[c->trace->nscopes].from = c->trace->scopes[c->trace->nscopes].env_from = (uint16_t)c->ncode;
+    c->trace->scopes[c->trace->nscopes].to = UINT16_MAX; /* so far */
+    c->trace->scopes[c->trace->nscopes].env = false;
+    c->trace->scopes[c->trace->nscopes++].level = (uint8_t)c->level;
 }
 
 /* Declare the current token in the innermost scope. */
@@ -515,7 +531,16 @@ static void declare(Compiler *c, uint32_t slot, bool is_arg)
             ERROR(c, "%.*s is already declared", (int)n, s);
     if (c->nvars >= MAX_VARS || c->ndeclared >= MAX_DECLARED) ERROR(c, "too many variables");
     c->vars[c->nvars++] = (Variable){.s = s, .n = n, .slot = slot, .number = c->ndeclared++,
-                                     .level = c->level, .is_arg = is_arg};
+                                     .level = c->level, .is_arg = is_arg, .trace = TRACE_VARS};
+    uint32_t scope = c->scopes[c->nscopes - 1].trace;
+    if (!c->trace || c->first_pass || c->trace->nvars >= TRACE_VARS || scope >= TRACE_SCOPES || n > 255) return;
+    c->vars[c->nvars - 1].trace = c->trace->nvars;
+    c->trace->vars[c->trace->nvars].src = (uint32_t)(s - c->lx.src);
+    c->trace->vars[c->trace->nvars].len = (uint8_t)n;
+    c->trace->vars[c->trace->nvars].slot = (uint8_t)slot;
+    c->trace->vars[c->trace->nvars].env_index = 0;
+    c->trace->vars[c->trace->nvars].is_arg = is_arg;
+    c->trace->vars[c->trace->nvars++].scope = (uint8_t)scope;
 }
 
 /* Parse | a b |, if present, then set up storage for the whole scope.
@@ -532,6 +557,8 @@ static void declare_temps(Compiler *c, bool inlined)
     }
     for (uint32_t i = scope->first_var; i < c->nvars; i++)
         if (c->captured[c->vars[i].number]) c->vars[i].env_index = ++scope->env_size;
+    for (uint32_t i = scope->first_var; i < c->nvars; i++)
+        if (c->trace && !c->first_pass && c->vars[i].trace < TRACE_VARS) c->trace->vars[c->vars[i].trace].env_index = (uint8_t)c->vars[i].env_index;
     if (scope->env_size) {
         emit(c, OP_NEW_ENV);
         emit(c, scope->env_size);
@@ -559,6 +586,7 @@ static void declare_temps(Compiler *c, bool inlined)
 static void close_scope(Compiler *c, bool inlined)
 {
     const Scope *scope = &c->scopes[--c->nscopes];
+    if (c->trace && !c->first_pass && scope->trace < TRACE_SCOPES) c->trace->scopes[scope->trace].to = (uint16_t)c->ncode;
     if (inlined && scope->env_size) emit(c, OP_POP_ENV);
     c->nvars = scope->first_var;
     c->fn.slots = scope->first_slot;
@@ -645,6 +673,8 @@ static Ending statements(Compiler *c, TokenType close)
         if (ending == RETURNED) ERROR(c, "statement after ^ can never run");
         if (ending == HAS_VALUE) emit_pop(c);
         ending = HAS_VALUE;
+        uint32_t from = c->ncode;
+        const char *src = c->lx.start;
         if (c->lx.type == T_CARET) {
             advance(c);
             expression(c);
@@ -652,6 +682,14 @@ static Ending statements(Compiler *c, TokenType close)
             ending = RETURNED;
         } else {
             expression(c);
+        }
+        if (c->trace && !c->first_pass && c->trace->nstatements < TRACE_STATEMENTS) {
+            const char *end = c->lx.type == T_END ? c->lx.end : c->lx.start;
+            while (end > src && isspace((unsigned char)end[-1])) end--;
+            c->trace->statements[c->trace->nstatements].from = (uint16_t)from;
+            c->trace->statements[c->trace->nstatements].to = (uint16_t)c->ncode;
+            c->trace->statements[c->trace->nstatements].src_from = (uint32_t)(src - c->lx.src);
+            c->trace->statements[c->trace->nstatements++].src_to = (uint32_t)(end - c->lx.src);
         }
         if (c->lx.type == T_PERIOD) advance(c);
         else if (c->lx.type != close && c->lx.type != T_END) ERROR(c, "end of statement expected");
@@ -1184,7 +1222,7 @@ static void body(Compiler *c)
 static oop finish(Compiler *c, oop selector, uint32_t nargs)
 {
     VM *vm = c->vm;
-    bool keep = vm->keep_source && !c->doit, typed = keep && !vm->from_link;
+    bool keep = vm->keep_source && !c->extra, typed = keep && !c->doit && !vm->from_link; /* a do-it keeps it for the debugger */
     oop source = OOP_NIL;
     if (keep) source = new_string(vm, C_String, c->lx.src, (uint32_t)(c->lx.end - c->lx.src));
     push(vm, source);
@@ -1210,6 +1248,13 @@ static void start_pass(Compiler *c, const char *src, size_t n)
     memset((char *)c + offsetof(Compiler, code), 0, sizeof *c - offsetof(Compiler, code));
     c->lx = (Lexer){.src = src, .p = src, .start = src, .end = src + n};
     open_scope(c);
+    if (c->extra) {
+        for (uint32_t i = 0; i < c->extra->n; i++)
+            c->vars[c->nvars++] = (Variable){.s = c->extra->vars[i].s, .n = c->extra->vars[i].n, .number = c->ndeclared++,
+                                             .env_index = i + 1, .is_arg = c->extra->vars[i].is_arg, .trace = TRACE_VARS};
+        c->scopes[0].env_size = c->extra->n;
+        open_scope(c);
+    }
     advance(c);
 }
 
@@ -1218,22 +1263,39 @@ static void init_compiler(Compiler *c, VM *vm, oop cls)
     c->vm = vm;
     c->cls = cls;
     c->doit = cls == OOP_NIL;
+    c->trace = NULL;
+    c->extra = NULL;
     memset(c->captured, 0, sizeof c->captured);
     c->nlits = 0;
     vm->compiler_lits = c->lits;
     vm->compiler_nlits = &c->nlits;
 }
 
+static oop doit(Compiler *cp, const char *src, size_t n)
+{
+    for (int pass = 1; pass <= 2; pass++) {
+        cp->first_pass = pass == 1;
+        start_pass(cp, src, n);
+        body(cp);
+    }
+    return finish(cp, OOP_NIL, 0);
+}
+
 oop compile_doit(VM *vm, const char *src, size_t n)
 {
     Compiler c;
     init_compiler(&c, vm, OOP_NIL);
-    for (int pass = 1; pass <= 2; pass++) {
-        c.first_pass = pass == 1;
-        start_pass(&c, src, n);
-        body(&c);
-    }
-    return finish(&c, OOP_NIL, 0);
+    return doit(&c, src, n);
+}
+
+oop compile_in_frame(VM *vm, oop cls, const char *src, size_t n, const ExtraVars *extra)
+{
+    Compiler c;
+    init_compiler(&c, vm, cls);
+    c.doit = true;
+    c.extra = extra->n ? extra : NULL;
+    if (extra->n > MAX_VARS / 2) vm_error(vm, "too many variables");
+    return doit(&c, src, n);
 }
 
 /* Parses the method's name and arguments; returns the argument count. */
@@ -1273,4 +1335,25 @@ oop compile_method(VM *vm, oop cls, const char *src, size_t n)
     oop m = finish(&c, selector, nargs);
     install_method(vm, cls, selector, m);
     return m;
+}
+
+void compile_trace(VM *vm, oop method, oop source, Trace *trace)
+{
+    Compiler c;
+    oop selector = om_get(vm, method, METHOD_SELECTOR);
+    trace->nstatements = trace->nscopes = trace->nvars = 0;
+    init_compiler(&c, vm, om_get(vm, method, METHOD_CLASS));
+    c.doit = selector == OOP_NIL;
+    c.trace = trace;
+    vm->pinned = source;
+    for (int pass = 1; pass <= 2; pass++) {
+        c.first_pass = pass == 1;
+        start_pass(&c, (const char *)om_bytes(vm, source), om_size(vm, source));
+        if (!c.doit) method_pattern(&c, &selector);
+        body(&c);
+    }
+    vm->pinned = OOP_NONE;
+    vm->compiler_lits = NULL;
+    trace->ncode = c.ncode;
+    if (c.ncode != om_size(vm, method) - (METHOD_FIXED + method_info(vm, method).nlits) * 4) vm_error(vm, "the source does not fit the method");
 }

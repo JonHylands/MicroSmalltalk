@@ -252,11 +252,10 @@ static void send(VM *vm, oop cls, oop selector, uint32_t argc)
 
 /* Usually the field exists, but the receiver of a running method can lose
  * it: its class is changed, or it becomes another object. */
-static void check_field(VM *vm, oop o, uint32_t i)
+static bool has_field(const VM *vm, oop o, uint32_t i)
 {
     Format f = om_format(vm, o);
-    if ((f != FMT_FIXED && f != FMT_POINTERS) || i >= om_size(vm, o))
-        vm_error(vm, "this method uses an instance variable that was removed");
+    return (f == FMT_FIXED || f == FMT_POINTERS) && i < om_size(vm, o);
 }
 
 /* Where an element of an Array or similar is; NULL if anything is unusual. */
@@ -269,8 +268,10 @@ static inline oop *element(const VM *vm, oop o, oop cls, oop index)
     return (oop *)(h + 1) + i;
 }
 
-/* Run until the prompt's bottom frame returns, or it has something to read. */
-static oop interpret(VM *vm)
+/* Run until the prompt's bottom frame returns, or it has something to read.
+ * This is compiled twice: once for the process that is being stepped, asking
+ * step_here before every instruction, and once for all others. */
+static inline __attribute__((always_inline)) oop interpret_(VM *vm, const bool stepping)
 {
     /* Cached from the top frame and vm->sp. SAVE before anything that can
      * switch frames or allocate, and LOAD after it, because allocation can
@@ -308,6 +309,7 @@ static oop interpret(VM *vm)
 /* The bottom frame has returned. */
 #define ENDED(result) do { \
         if (vm->active == vm->prompt) return result; \
+        vm->answer = result; \
         process_ended(vm); \
         vm->attention = true; \
         CALLED(); \
@@ -315,6 +317,10 @@ static oop interpret(VM *vm)
 
     LOAD();
     for (;;) {
+        if (stepping) {
+            SAVE();
+            if (step_here(vm)) CALLED();
+        }
         switch ((Opcode)*ip++) {
         case OP_PUSH_LIT: PUSH(lits[*ip++]); break;
         case OP_PUSH_INT8: PUSH(int_oop((int8_t)*ip++)); break;
@@ -440,7 +446,10 @@ static oop interpret(VM *vm)
         }
         case OP_PUSH_FIELD: case OP_STORE_FIELD: {
             oop self = temps[-1];
-            check_field(vm, self, *ip);
+            if (!has_field(vm, self, *ip)) {
+                SAVE();
+                vm_error(vm, "this method uses an instance variable that was removed");
+            }
             uint32_t field = *ip++;
             if (ip[-2] == OP_PUSH_FIELD) {
                 PUSH(om_get(vm, self, field));
@@ -562,6 +571,18 @@ static oop interpret(VM *vm)
     }
 }
 
+static __attribute__((noinline)) oop interpret_steps(VM *vm) { return interpret_(vm, true); }
+static __attribute__((noinline)) oop interpret_fast(VM *vm) { return interpret_(vm, false); }
+static oop interpret(VM *vm)
+{
+    for (;;) {
+        vm->shift = false;
+        vm->stepping = vm->active && vm->active == vm->stepper;
+        oop answer = vm->stepping ? interpret_steps(vm) : interpret_fast(vm);
+        if (!vm->shift) return answer;
+    }
+}
+
 oop vm_run(VM *vm, oop method, oop receiver)
 {
     push(vm, receiver);
@@ -569,4 +590,8 @@ oop vm_run(VM *vm, oop method, oop receiver)
     return interpret(vm);
 }
 
-oop vm_continue(VM *vm) { return attend(vm) ? interpret(vm) : vm->answer; }
+oop vm_continue(VM *vm)
+{
+    vm->shift = false;
+    return attend(vm) || vm->shift ? interpret(vm) : vm->answer;
+}
