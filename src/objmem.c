@@ -28,15 +28,6 @@ void om_free(VM *vm)
     vm->dealloc(vm->permanent);
 }
 
-ObjHeader *om_header(const VM *vm, oop o)
-{
-    assert(is_obj(o) && (o >> 2) > 0 && (o >> 2) < vm->ot_used);
-    assert(((uintptr_t)vm->ot[o >> 2] & 1) == 0); /* a collected object */
-    ObjHeader *h = (ObjHeader *)(void *)vm->ot[o >> 2];
-    assert(h);
-    return h;
-}
-
 /* Running code cannot use the last of the memory. The prompt can, so that
  * after "out of memory" there is room to compile "big := nil". */
 static bool heap_fits(const VM *vm, uint32_t bytes)
@@ -105,21 +96,7 @@ void om_new_body(VM *vm, oop o, uint32_t size)
 }
 
 /* The one place references are stored; a write barrier would go here. */
-void om_store(VM *vm, oop obj, uint32_t i, oop value)
-{
-    assert(om_format(vm, obj) == FMT_METHOD ? i * 4 + 4 <= om_size(vm, obj) : i < om_size(vm, obj));
-    assert(om_in_ram(vm, obj >> 2)); /* else om_unshare was forgotten */
-    ((oop *)(om_header(vm, obj) + 1))[i] = value;
-}
-
 void om_set_class(VM *vm, oop obj, oop cls) { om_header(vm, obj)->cls = cls; }
-
-oop class_of(const VM *vm, oop o)
-{
-    if (is_int(o)) return vm->cls[C_SmallInteger];
-    if (is_char(o)) return vm->cls[C_Character];
-    return om_header(vm, o)->cls;
-}
 
 bool is_class(const VM *vm, oop o)
 {

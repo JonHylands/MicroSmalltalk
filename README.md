@@ -144,6 +144,10 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 - `ifTrue:`, `and:`, `ifNil:`, `whileTrue:`, `repeat`, `to:do:`, `timesRepeat:`
   and relatives compile to jumps when their blocks are literal. Otherwise they
   are ordinary messages, defined in `lib/`.
+- `at:` and `at:put:` on Arrays skip the call to the primitive, but only once the
+  method cache says that the primitive is what would run, so overriding them works.
+  A comparison followed by a conditional jump is done in one step.
+- The build for chips leaves the asserts out; the Linux build and the tests have them.
 - An image is a heap written to a file. Objects refer to each other by table
   index, so it works at any address and is used in place, from flash. Booting
   fills in the object table and needs no heap. The first change to an object in

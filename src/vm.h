@@ -6,6 +6,7 @@
 #ifndef MST_VM_H
 #define MST_VM_H
 
+#include <assert.h>
 #include <setjmp.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -196,10 +197,14 @@ typedef struct {
     bool is_block;
     uint16_t home;    /* index of the method's frame; its own unless a block */
     uint16_t ip;      /* saved while the frame is not on top */
+    uint16_t code;    /* where the bytecodes start in the body of the method */
     uint16_t base;    /* stack index of the receiver; args and temps follow */
 } Frame;
 
-typedef struct { oop cls, selector, method; } CacheEntry;
+typedef struct {
+    oop cls, selector, method;
+    uint32_t shape, limits; /* of the method, see METHOD_SHAPE */
+} CacheEntry;
 
 #define RESERVE_BYTES 1024 /* kept back from running code, see om_alloc */
 #define RESERVE_OBJECTS 32
@@ -256,6 +261,7 @@ typedef struct VM {
     /* Global method cache; emptied whenever a method is installed */
     CacheEntry cache[CACHE_ENTRIES];
     uint32_t cache_misses;
+    uint32_t prim_at, prim_at_put; /* numbers of the primitives that interpret() knows */
 
     /* Error recovery and output */
     jmp_buf trap;
@@ -279,9 +285,15 @@ static inline bool om_in_ram(const VM *vm, uint32_t index)
     return vm->ot[index] >= vm->heap && vm->ot[index] < vm->heap + vm->heap_size;
 }
 static inline bool om_permanent(const VM *vm, uint32_t index) { return (vm->permanent[index / 8] >> index % 8 & 1) != 0; }
-void om_store(VM *vm, oop obj, uint32_t i, oop value);
 void om_set_class(VM *vm, oop obj, oop cls);
-ObjHeader *om_header(const VM *vm, oop o);
+static inline ObjHeader *om_header(const VM *vm, oop o)
+{
+    assert(is_obj(o) && (o >> 2) > 0 && (o >> 2) < vm->ot_used);
+    assert(((uintptr_t)vm->ot[o >> 2] & 1) == 0); /* a collected object */
+    ObjHeader *h = (ObjHeader *)(void *)vm->ot[o >> 2];
+    assert(h);
+    return h;
+}
 static inline uint32_t om_size(const VM *vm, oop o) { return om_header(vm, o)->info >> 8; }
 static inline Format om_format(const VM *vm, oop o) { return (Format)(om_header(vm, o)->info & 0xF); }
 /* Body pointers are only good until the next allocation: the collector
@@ -290,7 +302,19 @@ static inline const oop *om_fields(const VM *vm, oop o) { return (const oop *)(o
 static inline oop om_get(const VM *vm, oop o, uint32_t i) { return om_fields(vm, o)[i]; }
 static inline uint8_t *om_bytes(const VM *vm, oop o) { return (uint8_t *)(om_header(vm, o) + 1); }
 
-oop class_of(const VM *vm, oop o);
+static inline void om_store(VM *vm, oop obj, uint32_t i, oop value)
+{
+    assert(om_format(vm, obj) == FMT_METHOD ? i * 4 + 4 <= om_size(vm, obj) : i < om_size(vm, obj));
+    assert(om_in_ram(vm, obj >> 2)); /* else om_unshare was forgotten */
+    ((oop *)(om_header(vm, obj) + 1))[i] = value;
+}
+
+static inline oop class_of(const VM *vm, oop o)
+{
+    if (is_int(o)) return vm->cls[C_SmallInteger];
+    if (is_char(o)) return vm->cls[C_Character];
+    return om_header(vm, o)->cls;
+}
 bool is_class(const VM *vm, oop o); /* a class or a metaclass */
 bool inherits_from(const VM *vm, oop cls, oop ancestor); /* or is the same */
 static inline uint32_t class_fields(const VM *vm, oop cls) { return (uint32_t)oop_int(om_get(vm, cls, CLASS_FORMAT)) >> 4; }
@@ -331,6 +355,7 @@ oop method_source(VM *vm, oop method);
 uint32_t selector_args(const uint8_t *s, uint32_t n);
 typedef bool (*PrimFn)(VM *vm, const oop *args, oop *result); /* args[0] is the receiver */
 PrimFn prim_lookup(uint32_t n);
+void prim_init(VM *vm);
 uint32_t prim_table_hash(uint32_t h);
 void install_primitives(VM *vm);
 void install_method(VM *vm, oop cls, oop selector, oop method);

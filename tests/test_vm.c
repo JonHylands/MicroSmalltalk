@@ -148,6 +148,28 @@ static const char *const snippets[][2] = {
 };
 
 static const char *const block_snippets[][2] = {
+    /* The interpreter's shortcuts */
+    {"{1073741823 + 0. 1073741822 + 1. -1073741824 - 0. -1073741823 - 1. -1073741824 + 1073741823}", "(1073741823 1073741823 -1073741824 -1073741824 -1)"},
+    {"1073741823 + 1", "!result too large"},
+    {"-1073741824 - 1", "!result too large"},
+    {"0 - -1073741824", "!result too large"},
+    {"-1073741824 + -1073741824", "!result too large"},
+    {"{-1 < 0. 0 > -1. -5 <= -5. -5 >= -4. -1 = 1. -1 ~= 1. 3 == 3}", "(true true true false false true true)"},
+    {"{1 < 2 ifTrue: [#a] ifFalse: [#b]. 2 < 1 ifTrue: [#a] ifFalse: [#b]. (2 < 1 or: [nil == nil]) ifTrue: [#c]}", "(#a #b #c)"},
+    {"| i | i := 0. [i < 5] whileTrue: [i := i + 1]. [i >= 3] whileTrue: [i := i - 1]. i", "2"},
+    {"| b | b := 3 > 2. b printString", "'true'"},
+    {"| a | a := Array new: 2. a at: 1 put: (a at: 2 put: 7). {a at: 1. a at: 2}", "(7 7)"},
+    {"(Array new: 2) at: 0", "!out of bounds"},
+    {"(Array new: 2) at: 3 put: 1", "!out of bounds"},
+    {"(Array new: 2) at: -1073741824", "!out of bounds"},
+    {"(Array new: 2) at: nil", "!must be an integer"},
+    {"3 at: 1", "!not indexable"},
+    {"| a | a := #(1 2 3). a at: 2 put: a size. a", "(1 3 3)"},
+    {"Array subclass: #Shy instanceVariableNames: 'hidden'. #ok", "#ok"},
+    {"| s | Shy compile: 'hide: x hidden := x'. s := (Shy new: 2) hide: 9; at: 1 put: 5; yourself. {s at: 1. s at: 2. s size}", "(5 nil 2)"},
+    {"Array subclass: #Odd. #ok", "#ok"},
+    {"Odd compile: 'at: i ^i * 100'. (Odd new: 1) at: 7", "700"},
+    {"Shy compile: 'at: i put: x ^#no'. (Shy new: 1) at: 1 put: 3", "#no"},
     /* Real blocks */
     {"[3] value", "3"}, {"[] value", "nil"}, {"[3]", "a BlockClosure"}, {"[:x | x + 1] value: 4", "5"},
     {"[:x :y | x * y] value: 3 value: 4", "12"}, {"[:a :b :c :d | a + b + c + d] value: 1 value: 2 value: 3 value: 4", "10"},

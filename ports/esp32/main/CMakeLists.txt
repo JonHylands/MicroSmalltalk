@@ -15,7 +15,8 @@ add_custom_command(OUTPUT ${ROOT}/build/base_image.c
     COMMAND make -C ${ROOT} build/base_image.c build/base.img
     DEPENDS ${LIB} ${VM_FILES} VERBATIM)
 
+# The asserts are for the tests on Linux.
 # uint32_t is unsigned long here, the same size as the unsigned %u expects.
-set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-Wno-format")
+set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-Wno-format;-Wno-unused;-DNDEBUG")
 # ESP-IDF turns jump tables off, which makes the bytecode switch crawl.
 set_property(SOURCE ${ROOT}/src/interp.c APPEND PROPERTY COMPILE_OPTIONS "-fjump-tables" "-ftree-switch-conversion")

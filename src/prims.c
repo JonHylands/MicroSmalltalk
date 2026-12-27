@@ -32,7 +32,11 @@ static uint32_t named(const VM *vm, oop o)
     return om_format(vm, o) == FMT_POINTERS ? class_fields(vm, class_of(vm, o)) : 0;
 }
 static uint32_t indexed_size(const VM *vm, oop o) { return om_size(vm, o) - named(vm, o); }
-static bool is_byte_array(const VM *vm, oop o) { return inherits_from(vm, class_of(vm, o), vm->cls[C_ByteArray]); }
+static bool is_byte_array(const VM *vm, oop o)
+{
+    oop cls = class_of(vm, o);
+    return cls == vm->cls[C_ByteArray] || (cls != vm->cls[C_String] && inherits_from(vm, cls, vm->cls[C_ByteArray]));
+}
 
 PRIM(p_size) { ANSWER(int_oop(indexable(vm, args[0]) ? (int32_t)indexed_size(vm, args[0]) : 0)); }
 PRIM(p_error)
@@ -559,6 +563,14 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
 #define NPRIMS (sizeof table / sizeof table[0])
 
 PrimFn prim_lookup(uint32_t n) { return table[n - 1].fn; }
+
+void prim_init(VM *vm)
+{
+    for (uint32_t i = 0; i < NPRIMS; i++) {
+        if (table[i].fn == p_at) vm->prim_at = i + 1;
+        if (table[i].fn == p_atPut) vm->prim_at_put = i + 1;
+    }
+}
 
 uint32_t prim_table_hash(uint32_t h)
 {

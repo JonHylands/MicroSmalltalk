@@ -87,24 +87,34 @@ bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result)
 
 void flush_cache(VM *vm) { memset(vm->cache, 0, sizeof vm->cache); }
 
-oop lookup(VM *vm, oop start, oop selector)
+static inline CacheEntry *cache_entry(VM *vm, oop cls, oop selector)
 {
-    CacheEntry *e = &vm->cache[((start >> 2) * 31 ^ (selector >> 2)) & (CACHE_ENTRIES - 1)];
-    if (e->cls == start && e->selector == selector) return e->method;
+    return &vm->cache[((cls >> 2) * 31 ^ (selector >> 2)) & (CACHE_ENTRIES - 1)];
+}
+
+/* The cache entry of the method, or NULL. */
+static CacheEntry *find_method(VM *vm, oop start, oop selector)
+{
+    CacheEntry *e = cache_entry(vm, start, selector);
+    if (e->cls == start && e->selector == selector) return e;
     vm->cache_misses++;
     for (oop cls = start; cls != OOP_NIL; cls = om_get(vm, cls, CLASS_SUPER)) {
         oop dict = om_get(vm, cls, CLASS_METHODS);
         if (dict == OOP_NIL) continue;
         oop m = idict_get(vm, dict, selector);
         if (m == OOP_NONE) continue;
-        *e = (CacheEntry){start, selector, m};
-        return m;
+        *e = (CacheEntry){start, selector, m, (uint32_t)oop_int(om_get(vm, m, METHOD_SHAPE)),
+                          (uint32_t)oop_int(om_get(vm, m, METHOD_LIMITS))};
+        return e;
     }
-    return OOP_NONE;
+    return NULL;
 }
 
-/* Bytecodes start after the literals; frame ips are offsets from there. */
-static uint32_t code_offset(const MethodInfo *mi) { return (METHOD_FIXED + mi->nlits) * 4; }
+oop lookup(VM *vm, oop start, oop selector)
+{
+    const CacheEntry *e = find_method(vm, start, selector);
+    return e ? e->method : OOP_NONE;
+}
 
 static void check_interrupt(VM *vm)
 {
@@ -113,22 +123,25 @@ static void check_interrupt(VM *vm)
     vm_error(vm, "interrupted");
 }
 
-static Frame *push_frame(VM *vm, oop method, uint32_t nargs, uint32_t ntemps, uint32_t maxstack)
+static inline Frame *push_frame(VM *vm, oop method, uint32_t nargs, uint32_t ntemps, uint32_t maxstack, uint32_t code)
 {
     check_interrupt(vm);
     if (vm->nframes >= MAX_FRAMES || vm->sp + ntemps + maxstack > STACK_OOPS)
         vm_error(vm, "stack overflow (recursion too deep)");
     Frame *f = &vm->frames[vm->nframes];
-    *f = (Frame){.method = method, .env = OOP_NIL, .home = (uint16_t)vm->nframes,
+    *f = (Frame){.method = method, .env = OOP_NIL, .home = (uint16_t)vm->nframes, .code = (uint16_t)code,
                  .base = (uint16_t)(vm->sp - nargs - 1)};
     vm->nframes++;
     for (uint32_t i = nargs; i < ntemps; i++) vm->stack[vm->sp++] = OOP_NIL;
     return f;
 }
 
-static void activate(VM *vm, oop method, const MethodInfo *mi)
+/* Bytecodes start after the literals. */
+static uint32_t code_start(uint32_t shape) { return (METHOD_FIXED + (shape >> 12)) * 4; }
+
+static inline void activate(VM *vm, oop method, uint32_t shape, uint32_t limits)
 {
-    push_frame(vm, method, mi->nargs, mi->ntemps, mi->maxstack);
+    push_frame(vm, method, shape >> 8 & 0xF, shape & 0xFF, limits & 0xFF, code_start(shape));
 }
 
 /* The block's stack slot becomes self, so its code runs like a method's. */
@@ -139,7 +152,8 @@ void activate_block(VM *vm, uint32_t argc)
     uint32_t shape = (uint32_t)oop_int(b[BLOCK_SHAPE]), nargs = shape >> 16;
     if (nargs != argc)
         vm_error(vm, "block takes %u argument%s, not %u", nargs, nargs == 1 ? "" : "s", argc);
-    Frame *f = push_frame(vm, b[BLOCK_METHOD], nargs, shape >> 8 & 0xFF, shape & 0xFF);
+    Frame *f = push_frame(vm, b[BLOCK_METHOD], nargs, shape >> 8 & 0xFF, shape & 0xFF,
+                          code_start((uint32_t)oop_int(om_get(vm, b[BLOCK_METHOD], METHOD_SHAPE))));
     f->is_block = true;
     f->env = b[BLOCK_ENV];
     f->ip = (uint16_t)oop_int(b[BLOCK_START]);
@@ -196,8 +210,8 @@ static void make_message(VM *vm, oop selector, uint32_t argc)
 static void send(VM *vm, oop cls, oop selector, uint32_t argc)
 {
     for (;;) {
-        oop method = lookup(vm, cls, selector);
-        if (method == OOP_NONE) {
+        const CacheEntry *e = find_method(vm, cls, selector);
+        if (!e) {
             /* ProtoObject implements it, so this happens only once. */
             make_message(vm, selector, argc);
             selector = vm->dnu_selector;
@@ -205,16 +219,16 @@ static void send(VM *vm, oop cls, oop selector, uint32_t argc)
             cls = class_of(vm, vm->stack[vm->sp - 2]);
             continue;
         }
-        MethodInfo mi = method_info(vm, method);
-        if (!mi.prim) {
-            activate(vm, method, &mi);
+        uint32_t prim = e->limits >> 8;
+        if (!prim) {
+            activate(vm, e->method, e->shape, e->limits);
             return;
         }
         oop *args = &vm->stack[vm->sp - argc - 1], result = OOP_NIL;
         vm->prim_error = "primitive failed";
         vm->prim_done = false;
         vm->resend = OOP_NONE;
-        if (!prim_lookup(mi.prim)(vm, args, &result)) {
+        if (!prim_lookup(prim)(vm, args, &result)) {
             char name[64];
             class_name(vm, cls, name, sizeof name);
             vm_error(vm, "%s>>#%.*s: %s", name, (int)om_size(vm, selector),
@@ -242,29 +256,39 @@ static void check_field(VM *vm, oop o, uint32_t i)
         vm_error(vm, "this method uses an instance variable that was removed");
 }
 
+/* Where an element of an Array or similar is; NULL if anything is unusual. */
+static inline oop *element(const VM *vm, oop o, oop cls, oop index)
+{
+    if (!is_obj(o) || !is_int(index)) return NULL;
+    ObjHeader *h = om_header(vm, o);
+    uint32_t i = (uint32_t)oop_int(index) - 1;
+    if ((h->info & 0xF) != FMT_POINTERS || i >= h->info >> 8 || class_fields(vm, cls)) return NULL;
+    return (oop *)(h + 1) + i;
+}
+
 /* Run until the bottom frame returns. */
 static oop interpret(VM *vm)
 {
-    MethodInfo mi;
-    /* Cached from the top frame. Reloaded after anything that can switch
-     * frames or allocate, because allocation can move method bodies. */
+    /* Cached from the top frame and vm->sp. SAVE before anything that can
+     * switch frames or allocate, and LOAD after it, because allocation can
+     * move method bodies. */
     Frame *f;
-    const uint8_t *ip;
+    const uint8_t *ip, *code;
     const oop *lits;
-    oop *temps;
-    const uint8_t *code;
+    oop *temps, *sp;
 #define LOAD() do { \
         f = &vm->frames[vm->nframes - 1]; \
-        mi = method_info(vm, f->method); \
-        lits = om_fields(vm, f->method) + METHOD_FIXED; \
-        code = om_bytes(vm, f->method) + code_offset(&mi); \
+        code = om_bytes(vm, f->method); \
+        lits = (const oop *)(const void *)code + METHOD_FIXED; \
+        code += f->code; \
         ip = code + f->ip; \
         temps = &vm->stack[f->base + 1]; \
+        sp = &vm->stack[vm->sp]; \
     } while (0)
-#define SAVE() (f->ip = (uint16_t)(ip - code))
+#define SAVE() (f->ip = (uint16_t)(ip - code), vm->sp = (uint32_t)(sp - vm->stack))
     /* activate() reserved maxstack slots, so these need no check. */
-#define PUSH(x) (vm->stack[vm->sp] = (x), vm->sp++)
-#define TOP (vm->stack[vm->sp - 1])
+#define PUSH(x) (*sp = (x), sp++)
+#define TOP (sp[-1])
 
     LOAD();
     for (;;) {
@@ -274,7 +298,7 @@ static oop interpret(VM *vm)
         case OP_PUSH_NIL: PUSH(OOP_NIL); break;
         case OP_PUSH_TRUE: PUSH(OOP_TRUE); break;
         case OP_PUSH_FALSE: PUSH(OOP_FALSE); break;
-        case OP_PUSH_SELF: PUSH(vm->stack[f->base]); break;
+        case OP_PUSH_SELF: PUSH(temps[-1]); break;
         case OP_PUSH_TEMP: PUSH(temps[*ip++]); break;
         case OP_STORE_TEMP: temps[*ip++] = TOP; break;
         case OP_PUSH_GLOBAL: PUSH(om_get(vm, lits[*ip++], ASSOC_VALUE)); break;
@@ -289,13 +313,43 @@ static oop interpret(VM *vm)
             break;
         }
         case OP_DUP: { oop t = TOP; PUSH(t); break; }
-        case OP_POP: vm->sp--; break;
+        case OP_POP: sp--; break;
         case OP_SEND: {
             oop selector = lits[ip[0]];
             uint32_t argc = ip[1];
             ip += 2;
+            oop cls = class_of(vm, sp[-(int32_t)argc - 1]);
+            const CacheEntry *e = cache_entry(vm, cls, selector);
+            if (e->cls == cls && e->selector == selector) {
+                uint32_t prim = e->limits >> 8;
+                if (!prim) {
+                    SAVE();
+                    activate(vm, e->method, e->shape, e->limits);
+                    LOAD();
+                    break;
+                }
+                /* Element access in Arrays and the like, when all is well;
+                 * the primitives handle everything else. */
+                if (prim == vm->prim_at) {
+                    oop *field = element(vm, sp[-2], cls, sp[-1]);
+                    if (field) {
+                        sp--;
+                        TOP = *field;
+                        break;
+                    }
+                } else if (prim == vm->prim_at_put && om_in_ram(vm, sp[-3] >> 2)) {
+                    oop *field = element(vm, sp[-3], cls, sp[-2]);
+                    if (field) {
+                        oop v = TOP;
+                        om_store(vm, sp[-3], (uint32_t)(field - om_fields(vm, sp[-3])), v);
+                        sp -= 2;
+                        TOP = v;
+                        break;
+                    }
+                }
+            }
             SAVE();
-            send(vm, class_of(vm, vm->stack[vm->sp - argc - 1]), selector, argc);
+            send(vm, cls, selector, argc);
             LOAD();
             break;
         }
@@ -310,23 +364,59 @@ static oop interpret(VM *vm)
         }
         case OP_SEND_SPECIAL: {
             SpecialSelector op = (SpecialSelector)*ip++;
-            oop *a = &vm->stack[vm->sp - 2];
-            oop r;
-            if (op == SP_IDENT) {
-                a[0] = bool_oop(a[0] == a[1]);
-                vm->sp--;
-            } else if (is_int(a[0]) && is_int(a[1]) && int_op(op, oop_int(a[0]), oop_int(a[1]), &r)) {
-                a[0] = r;
-                vm->sp--;
+            oop a = sp[-2], b = sp[-1];
+            bool yes;
+            if (a & b & 1) { /* both are SmallIntegers; the tag does not disturb their order */
+                int32_t r;
+                oop o;
+                switch (op) {
+                case SP_ADD:
+                    if (__builtin_add_overflow((int32_t)a, (int32_t)(b - 1), &r)) goto ordinary;
+                    sp--;
+                    TOP = (oop)r;
+                    continue;
+                case SP_SUB:
+                    if (__builtin_sub_overflow((int32_t)a, (int32_t)(b - 1), &r)) goto ordinary;
+                    sp--;
+                    TOP = (oop)r;
+                    continue;
+                case SP_LT: yes = (int32_t)a < (int32_t)b; break;
+                case SP_GT: yes = (int32_t)a > (int32_t)b; break;
+                case SP_LE: yes = (int32_t)a <= (int32_t)b; break;
+                case SP_GE: yes = (int32_t)a >= (int32_t)b; break;
+                case SP_EQ: case SP_IDENT: yes = a == b; break;
+                case SP_NE: yes = a != b; break;
+                default:
+                    if (!int_op(op, oop_int(a), oop_int(b), &o)) goto ordinary;
+                    sp--;
+                    TOP = o;
+                    continue;
+                }
+            } else if (op == SP_IDENT) {
+                yes = a == b;
             } else {
+            ordinary:
                 SAVE();
-                send(vm, class_of(vm, a[0]), vm->special[op], 1);
+                send(vm, class_of(vm, a), vm->special[op], 1);
                 LOAD();
+                break;
             }
+            /* Usually a conditional jump comes next. Do it at once. */
+            if (*ip == OP_JUMP_FALSE) {
+                int16_t distance = (int16_t)(ip[1] | ip[2] << 8);
+                sp -= 2;
+                ip += 3;
+                if (yes) break;
+                if (distance < 0) check_interrupt(vm);
+                ip += distance;
+                break;
+            }
+            sp--;
+            TOP = bool_oop(yes);
             break;
         }
         case OP_PUSH_FIELD: case OP_STORE_FIELD: {
-            oop self = vm->stack[f->base];
+            oop self = temps[-1];
             check_field(vm, self, *ip);
             uint32_t field = *ip++;
             if (ip[-2] == OP_PUSH_FIELD) {
@@ -345,10 +435,10 @@ static oop interpret(VM *vm)
             uint32_t n = *ip++;
             SAVE();
             oop a = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, n);
-            for (uint32_t i = 0; i < n; i++) om_store(vm, a, i, vm->stack[vm->sp - n + i]);
+            for (uint32_t i = 0; i < n; i++) om_store(vm, a, i, sp[(int32_t)i - (int32_t)n]);
             vm->sp -= n;
-            PUSH(a);
             LOAD();
+            PUSH(a);
             break;
         }
         case OP_NEW_ENV: {
@@ -375,8 +465,8 @@ static oop interpret(VM *vm)
             ip += 5 + (ip[3] | ip[4] << 8);
             SAVE();
             oop b = make_block(vm, f, operands, start);
-            PUSH(b);
             LOAD();
+            PUSH(b);
             break;
         }
         case OP_JUMP: case OP_JUMP_TRUE: case OP_JUMP_FALSE: case OP_JUMP_NIL: case OP_JUMP_NOT_NIL: {
@@ -384,7 +474,7 @@ static oop interpret(VM *vm)
             int16_t distance = (int16_t)(ip[0] | ip[1] << 8);
             ip += 2;
             if (op != OP_JUMP) {
-                oop v = vm->stack[--vm->sp];
+                oop v = *--sp;
                 bool jump;
                 if (op == OP_JUMP_NIL) jump = v == OOP_NIL;
                 else if (op == OP_JUMP_NOT_NIL) jump = v != OOP_NIL;
@@ -407,8 +497,8 @@ static oop interpret(VM *vm)
             vm->sp = vm->frames[home].base;
             vm->nframes = home;
             if (vm->nframes == 0) return result;
-            PUSH(result);
             LOAD();
+            PUSH(result);
             break;
         }
         case OP_RETURN_TOP: {
@@ -416,20 +506,24 @@ static oop interpret(VM *vm)
             vm->sp = f->base;
             vm->nframes--;
             if (vm->nframes == 0) return result;
-            PUSH(result);
             LOAD();
+            PUSH(result);
             break;
         }
-        default: vm_error(vm, "bad bytecode %u", ip[-1]);
+        default:
+#ifdef NDEBUG
+            __builtin_unreachable(); /* saves a test for every bytecode */
+#else
+            vm_error(vm, "bad bytecode %u", ip[-1]);
+#endif
         }
     }
 }
 
 oop vm_run(VM *vm, oop method, oop receiver)
 {
-    MethodInfo mi = method_info(vm, method);
     push(vm, receiver);
-    activate(vm, method, &mi);
+    activate(vm, method, (uint32_t)oop_int(om_get(vm, method, METHOD_SHAPE)), (uint32_t)oop_int(om_get(vm, method, METHOD_LIMITS)));
     return interpret(vm);
 }
 

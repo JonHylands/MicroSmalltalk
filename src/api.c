@@ -21,6 +21,7 @@ VM *vm_new(const VMConfig *cfg)
     vm->write = cfg->write;
     vm->write_ctx = cfg->write_ctx;
     vm->gc_stress = cfg->gc_stress;
+    prim_init(vm);
     if (!om_init(vm, cfg->heap_bytes, cfg->ot_entries)) {
         vm_delete(vm);
         return NULL;
