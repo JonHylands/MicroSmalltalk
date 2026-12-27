@@ -145,7 +145,7 @@ static bool methods_header(const char *s, BuiltMethod *m)
 
 static bool class_definition(Builder *b, const SourceFile *f, const Chunk *c, const char *super, const char *s)
 {
-    ClassDef d = {.file = (size_t)(f - b->files)};
+    ClassDef d = {.file = (size_t)(f - b->files), .start = c->start, .end = c->end};
     Tok t = next_tok(&s);
     if (t.kind != TOK_SYMBOL) return fail(b, "%s: line %d: subclass: needs a #Name", f->name, c->line);
     snprintf(d.super, sizeof d.super, "%.63s", super);
@@ -210,7 +210,8 @@ static bool parse_file(Builder *b, size_t index)
             continue;
         }
         free(c.text);
-        BuiltMethod m = {.file = index};
+        BuiltMethod m = {.file = index, .section = c.start};
+        size_t first = b->nmethods;
         if (!read_chunk(b, f, &p, &line, &c, &ok)) break;
         bool header = methods_header(c.text, &m);
         free(c.text);
@@ -226,6 +227,7 @@ static bool parse_file(Builder *b, size_t index)
             b->methods[b->nmethods++] = m;
         }
         if (!ok) return false;
+        for (size_t i = first; i < b->nmethods; i++) b->methods[i].section_end = (size_t)(p - f->text);
     }
     return ok;
 }

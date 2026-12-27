@@ -7,12 +7,15 @@
 #define _GNU_SOURCE
 #include "../src/link.h"
 #include "build.h"
+#include "web.h"
 
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -43,24 +46,47 @@ static struct termios saved_termios;
 static void restore_terminal(void) { if (terminal) tcsetattr(STDIN_FILENO, TCSANOW, &saved_termios); }
 
 static bool line_open; /* the board's output did not end with a newline */
-static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void note(const char *fmt, ...)
-{
-    va_list ap;
-    if (terminal && line_open) fputs("\r\n", stdout);
-    line_open = false;
-    if (terminal) fputs("[mstlink] ", stdout);
-    va_start(ap, fmt);
-    vprintf(fmt, ap);
-    va_end(ap);
-    fputs(terminal ? "\r\n" : "\n", stdout);
-    fflush(stdout);
-}
-
 static void *must(void *p)
 {
     if (!p) { restore_terminal(); fputs("out of memory\n", stderr); exit(1); }
     return p;
+}
+
+typedef struct { char *s; size_t n, room; } Text; /* s ends with a 0, or is NULL */
+static void append(Text *t, const char *s, size_t n)
+{
+    if (t->n + n + 1 > t->room) t->s = must(realloc(t->s, t->room = 2 * (t->n + n) + 200));
+    memcpy(t->s + t->n, s, n);
+    t->s[t->n += n] = 0;
+}
+static void append_string(Text *t, const char *s) { append(t, s, strlen(s)); }
+static void clear(Text *t) { free(t->s); *t = (Text){0}; }
+
+/* For the web page: what the board and we ourselves said, the last part of it. */
+static char said[1 << 16];
+static size_t said_total;
+static void say(const char *s, size_t n) { for (size_t i = 0; i < n; i++) said[said_total++ % sizeof said] = s[i]; }
+static Text notes; /* since the page's request began */
+
+static void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void note(const char *fmt, ...)
+{
+    va_list ap;
+    char *text;
+    va_start(ap, fmt);
+    if (vasprintf(&text, fmt, ap) < 0) must(NULL);
+    va_end(ap);
+    if (line_open) say("\n", 1);
+    say("[mstlink] ", 10);
+    say(text, strlen(text));
+    say("\n", 1);
+    append_string(&notes, text);
+    append_string(&notes, "\n");
+    if (terminal && line_open) fputs("\r\n", stdout);
+    line_open = false;
+    printf("%s%s%s", terminal ? "[mstlink] " : "", text, terminal ? "\r\n" : "\n");
+    fflush(stdout);
+    free(text);
 }
 
 static uint32_t now_ms(void)
@@ -165,6 +191,8 @@ static bool open_socket(const char *name)
             fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC, a->ai_protocol);
             if (fd >= 0 && connect(fd, a->ai_addr, a->ai_addrlen) != 0) hang_up();
         }
+    int yes = 1;
+    if (fd >= 0) setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes);
     if (found) freeaddrinfo(found);
     free(host);
     return fd >= 0;
@@ -217,15 +245,20 @@ static void write_line(void *ctx, const char *s, size_t n)
     }
 }
 
-/* Pass text both ways until a packet arrives or the time is over. */
-static void pump(uint32_t ms)
+/* Pass text both ways until a packet arrives, the time is over or, if that
+ * is wanted, something comes from the web page. */
+static bool web, page_waits;
+static void pump(uint32_t ms, bool for_page)
 {
     uint32_t start = now_ms();
     while (!quit && fd >= 0 && !link_ready(&incoming)) {
         uint32_t gone = now_ms() - start;
         if (gone >= ms) return;
-        struct pollfd p[2] = {{fd, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
-        if (poll(p, terminal ? 2 : 1, (int)(ms - gone)) <= 0) continue;
+        struct pollfd p[2 + WEB_POLLS] = {{fd, POLLIN, 0}, {terminal ? STDIN_FILENO : -1, POLLIN, 0}};
+        int pages = web ? web_polls(p + 2) : 0;
+        if (poll(p, (nfds_t)(2 + pages), (int)(ms - gone)) <= 0) continue;
+        for (int i = 0; i < pages; i++) page_waits |= p[2 + i].revents != 0;
+        if (page_waits) web_receive();
         uint8_t buf[4096], text[4];
         if (p[1].revents) {
             ssize_t n = read(STDIN_FILENO, buf, sizeof buf);
@@ -233,6 +266,9 @@ static void pump(uint32_t ms)
             for (ssize_t i = 0; i < n && !quit; i++) quit = buf[i] == KEY_EXIT || buf[i] == KEY_EXIT_2;
             if (!quit) write_line(NULL, (const char *)buf, (size_t)n);
         }
+        bool stop = page_waits && for_page;
+        page_waits &= !for_page;
+        if (stop && !p[0].revents) return;
         if (!p[0].revents || fd < 0) continue;
         ssize_t n = read(fd, buf, sizeof buf);
         if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) { hang_up(); return; }
@@ -240,6 +276,7 @@ static void pump(uint32_t ms)
             uint32_t k = link_feed(&incoming, buf[i], now_ms(), text);
             if (!k || once) continue;
             fwrite(text, 1, k, stdout);
+            for (uint32_t j = 0; j < k; j++) if (text[j] != '\r') say((const char *)text + j, 1);
             line_open = text[k - 1] != '\n';
         }
         fflush(stdout);
@@ -276,7 +313,7 @@ static Outcome request(uint8_t op, const Data *d, Reader *r)
         link_done(&incoming);
         link_send(write_line, NULL, seq, op, d ? d->data : "", d ? d->n : 0);
         for (uint32_t start = now_ms(); fd >= 0 && !quit && now_ms() - start < 1500;) {
-            pump(1500 - (now_ms() - start));
+            pump(1500 - (now_ms() - start), false);
             if (!link_ready(&incoming)) continue;
             if (incoming.seq != seq) { link_done(&incoming); continue; } /* a late one */
             answer[incoming.size] = 0;
@@ -287,7 +324,7 @@ static Outcome request(uint8_t op, const Data *d, Reader *r)
             return result == LINK_OK ? ANSWERED : REFUSED;
         }
     }
-    if (!quit && fd >= 0) note("the board does not answer. Is it running MicroSmalltalk v0.7 or later?");
+    if (!quit && fd >= 0) note("the board does not answer. Is it running MicroSmalltalk v0.8 or later?");
     hang_up();
     return LOST;
 }
@@ -295,6 +332,8 @@ static Outcome request(uint8_t op, const Data *d, Reader *r)
 /* ---- The class files ----------------------------------------------------- */
 
 typedef struct { VM *vm; Builder b; } Project;
+static struct { const char *path, *text; } draft; /* a file that is not written yet */
+static char problem[400]; /* why open_project said no */
 typedef struct { char cls[64]; bool meta; char *selector; uint32_t hash; } Known;
 typedef struct { Known *items; size_t n; } KnownList;
 
@@ -397,18 +436,30 @@ static bool open_project(Project *p)
     *p = (Project){.vm = base_vm()};
     p->b.vm = p->vm;
     Paths l = find_files();
-    bool ok = true;
+    bool ok = true, drafted = !draft.path;
+    for (size_t i = 0; i < l.n; i++) drafted |= draft.path && !strcmp(l.paths[i], draft.path);
+    if (!drafted) add_path(&l, draft.path);
     for (size_t i = 0; ok && i < l.n; i++) {
         size_t size;
-        char *text = read_file(l.paths[i], &size);
-        if (!text) note("%s: %s", l.paths[i], strerror(errno));
+        bool is_draft = draft.path && !strcmp(l.paths[i], draft.path);
+        char *text = is_draft ? must(strdup(draft.text)) : read_file(l.paths[i], &size);
+        if (is_draft) size = strlen(text);
+        if (!text) snprintf(p->b.error, sizeof p->b.error, "%s: %s", l.paths[i], strerror(errno));
         ok = text && build_add(&p->b, l.paths[i], text, size);
-        if (text && !ok) note("%s", p->b.error);
         free(text);
     }
     free_paths(&l);
-    if (ok && !build_compile(&p->b)) { note("%s", p->b.error); ok = false; }
-    if (!ok) close_project(p);
+    ok = ok && build_compile(&p->b);
+    if (!ok) {
+        snprintf(problem, sizeof problem, "%s", p->b.error);
+        close_project(p);
+    }
+    return ok;
+}
+static bool open_or_note(Project *p)
+{
+    bool ok = open_project(p);
+    if (!ok) note("%s", problem);
     return ok;
 }
 
@@ -616,32 +667,126 @@ static bool sync_all(Project *p, bool *lost)
 
 /* ---- Edits made on the board --------------------------------------------- */
 
-/* Put a method into its class file, or make a file for it. */
-static bool pull_method(const char *cls, bool meta, const char *selector, const char *typed)
+/* What a file is to become */
+typedef struct { char *path, *text; bool is_new; } Edit;
+static void free_edit(Edit *e) { free(e->path); free(e->text); *e = (Edit){0}; }
+
+static bool folder(void)
 {
-    Project p;
-    if (!open_project(&p)) return false;
-    char *src = chunk_quote(typed, strlen(typed)), *text = NULL, *path = NULL;
-    const char *side = side_name(meta), unfiled[] = "as yet unclassified";
-    const BuiltMethod *m = find_built(&p, cls, meta, selector), *neighbor = NULL;
-    const SourceFile *file = m ? &p.b.files[m->file] : NULL;
-    bool ok = true;
-    for (size_t i = 0; !m && i < p.b.nmethods; i++) {
-        const BuiltMethod *other = &p.b.methods[i];
-        if (strcmp(other->class_name, cls)) continue;
-        if (!file) file = &p.b.files[other->file];
-        if (other->meta == meta && !strcmp(other->category, unfiled)) neighbor = other;
+    struct stat st;
+    return nargs && stat(args[0], &st) == 0 && S_ISDIR(st.st_mode);
+}
+/* Where the file for a class would be: with the others. */
+static char *new_path(const char *cls, const char *more)
+{
+    const char *dir = nargs ? args[0] : ".", *slash = strrchr(dir, '/');
+    bool is_dir = !nargs || folder();
+    int n = is_dir ? (int)strlen(dir) : slash ? (int)(slash - dir) : 0;
+    char *path;
+    if (asprintf(&path, "%.*s%s%s%s.st", n, dir, n && dir[n - 1] != '/' ? "/" : "", cls, more) < 0) must(NULL);
+    return path;
+}
+static bool commit(const Edit *e)
+{
+    if (e->is_new && access(e->path, F_OK) == 0) {
+        snprintf(problem, sizeof problem, "%s exists, but is not one of the files in use", e->path);
+        return false;
     }
-    for (size_t i = 0; !m && i < p.b.nclasses; i++) if (!strcmp(p.b.classes[i].cls, cls)) file = &p.b.files[p.b.classes[i].file];
-    if (neighbor) file = &p.b.files[neighbor->file];
+    if (!write_file(e->path, e->text, strlen(e->text))) {
+        snprintf(problem, sizeof problem, "%s: cannot write", e->path);
+        return false;
+    }
+    if (e->is_new && !folder()) {
+        args = must(memcpy(must(malloc((nargs + 1) * sizeof *args)), args, nargs * sizeof *args));
+        args[nargs++] = must(strdup(e->path));
+    }
+    return true;
+}
+
+static bool blank(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
+/* The file without this method, and without its section if nothing else is there. */
+static Edit cut_method(const Project *p, const BuiltMethod *m)
+{
+    const char *text = p->b.files[m->file].text;
+    size_t from = m->start, to = m->end;
+    bool alone = true;
+    for (size_t i = 0; i < p->b.nmethods; i++) alone &= &p->b.methods[i] == m || p->b.methods[i].file != m->file || p->b.methods[i].section != m->section;
+    if (alone) {
+        from = m->section;
+        to = m->section_end;
+    } else {
+        while (blank(text[to])) to++;
+        to++; /* its ! */
+    }
+    while (blank(text[to])) to++;
+    /* The last one of a section: the ! that ends that goes behind the one before. */
+    bool last = !alone && text[to] == '!';
+    if (last || alone) while (from && blank(text[from - 1])) from--;
+    Edit e = {.path = must(strdup(p->b.files[m->file].name))};
+    if (asprintf(&e.text, "%.*s%s%s", (int)from, text, last ? " " : !alone || !from ? "" : text[to] ? "\n\n" : "\n", text + to) < 0) must(NULL);
+    return e;
+}
+
+/* Put a method into its class file, or make a file for it. Without a
+ * category it stays where it is. */
+static bool place_method(const Project *p, const char *cls, bool meta, const char *selector, const char *category, const char *source, Edit *e)
+{
+    const BuiltMethod *m = find_built(p, cls, meta, selector), *neighbor = NULL;
+    const SourceFile *file = m ? &p->b.files[m->file] : NULL;
+    *e = (Edit){0};
+    if (m && category && strcmp(m->category, category)) { /* moves */
+        Edit without = cut_method(p, m);
+        Project q;
+        draft.path = without.path;
+        draft.text = without.text;
+        bool ok = open_project(&q);
+        draft.path = NULL;
+        if (ok) {
+            /* The file may have nothing else about this class. */
+            const BuiltMethod *other = NULL;
+            for (size_t i = 0; i < q.b.nmethods; i++) if (!strcmp(q.b.methods[i].class_name, cls)) other = &q.b.methods[i];
+            char *src = chunk_quote(source, strlen(source));
+            const BuiltMethod *near = NULL;
+            for (size_t i = 0; other && i < q.b.nmethods; i++) {
+                const BuiltMethod *o = &q.b.methods[i];
+                if (!strcmp(o->class_name, cls) && o->meta == meta && !strcmp(o->category, category) && !strcmp(q.b.files[o->file].name, without.path)) near = o;
+            }
+            size_t n = strlen(without.text);
+            while (n && blank(without.text[n - 1])) n--;
+            e->path = must(strdup(without.path));
+            if (near) {
+                if (asprintf(&e->text, "%.*s!\n\n%s%s", (int)near->end, without.text, src, without.text + near->end) < 0) must(NULL);
+            } else {
+                if (asprintf(&e->text, "%.*s%s!%s%s methodsFor: '%s'!\n%s! !\n", (int)n, without.text, n ? "\n\n" : "", cls, side_name(meta), category, src) < 0) must(NULL);
+            }
+            free(src);
+            close_project(&q);
+        }
+        free_edit(&without);
+        return ok;
+    }
+    char *src = chunk_quote(source, strlen(source));
+    const char *side = side_name(meta);
+    if (!category) category = "as yet unclassified";
+    for (size_t i = 0; !m && i < p->b.nmethods; i++) {
+        const BuiltMethod *other = &p->b.methods[i];
+        if (strcmp(other->class_name, cls)) continue;
+        if (!file) file = &p->b.files[other->file];
+        if (other->meta == meta && !strcmp(other->category, category)) neighbor = other;
+    }
+    for (size_t i = 0; !m && i < p->b.nclasses; i++) if (!strcmp(p->b.classes[i].cls, cls)) file = &p->b.files[p->b.classes[i].file];
+    if (neighbor) file = &p->b.files[neighbor->file];
+    bool ok = true;
+    if (file) e->path = must(strdup(file->name));
     if (m) {
-        if (asprintf(&text, "%.*s%s%s", (int)m->start, file->text, src, file->text + m->end) < 0) must(NULL);
+        if (asprintf(&e->text, "%.*s%s%s", (int)m->start, file->text, src, file->text + m->end) < 0) must(NULL);
     } else if (neighbor) {
-        if (asprintf(&text, "%.*s!\n\n%s%s", (int)neighbor->end, file->text, src, file->text + neighbor->end) < 0) must(NULL);
+        if (asprintf(&e->text, "%.*s!\n\n%s%s", (int)neighbor->end, file->text, src, file->text + neighbor->end) < 0) must(NULL);
     } else if (file) {
         size_t n = strlen(file->text);
-        while (n && strchr(" \t\r\n", file->text[n - 1])) n--;
-        if (asprintf(&text, "%.*s\n\n!%s%s methodsFor: '%s'!\n%s! !\n", (int)n, file->text, cls, side, unfiled, src) < 0) must(NULL);
+        while (n && blank(file->text[n - 1])) n--;
+        if (asprintf(&e->text, "%.*s\n\n!%s%s methodsFor: '%s'!\n%s! !\n", (int)n, file->text, cls, side, category, src) < 0) must(NULL);
     } else {
         /* A class that no file is about. */
         BoardClass c = {0};
@@ -649,28 +794,28 @@ static bool pull_method(const char *cls, bool meta, const char *selector, const 
         oop name = intern_z(vm, cls);
         bool extend = idict_get(vm, vm->globals, name) != OOP_NONE;
         vm_delete(vm);
-        struct stat st;
-        const char *dir = nargs ? args[0] : ".", *slash = strrchr(dir, '/');
-        bool is_dir = stat(dir, &st) == 0 && S_ISDIR(st.st_mode);
-        int n = is_dir ? (int)strlen(dir) : slash ? (int)(slash - dir) : 0;
-        if (asprintf(&path, "%.*s%s%s%s.st", n, dir, n ? "/" : "", cls, extend ? "Extensions" : "") < 0) must(NULL);
-        ok = extend || list_class(cls, &c);
-        if (ok && access(path, F_OK) == 0) { note("%s exists, but is not one of the files in use", path); ok = false; }
+        ok = extend || (list_class(cls, &c) && !c.missing);
+        if (!ok) snprintf(problem, sizeof problem, "%s is not a class", cls);
         char definition[900] = "";
         if (!extend) snprintf(definition, sizeof definition, "%s subclass: #%s\n    instanceVariableNames: '%s'!\n\n", c.super, cls, c.vars);
-        if (ok && asprintf(&text, "%s!%s%s methodsFor: '%s'!\n%s! !\n", definition, cls, side, unfiled, src) < 0) must(NULL);
+        e->path = new_path(cls, extend ? "Extensions" : "");
+        e->is_new = true;
+        if (asprintf(&e->text, "%s!%s%s methodsFor: '%s'!\n%s! !\n", definition, cls, side, category, src) < 0) must(NULL);
         free_class(&c);
-        if (ok && !is_dir) {
-            args = must(memcpy(must(malloc((nargs + 1) * sizeof *args)), args, nargs * sizeof *args));
-            args[nargs++] = must(strdup(path));
-        }
     }
-    const char *to = file ? file->name : path;
-    ok = ok && write_file(to, text, strlen(text));
-    if (ok) note("wrote %s%s>>%s to %s", cls, side_name(meta), selector, to);
     free(src);
-    free(text);
-    free(path);
+    return ok;
+}
+
+static bool pull_method(const char *cls, bool meta, const char *selector, const char *typed)
+{
+    Project p;
+    Edit e;
+    if (!open_or_note(&p)) return false;
+    bool ok = place_method(&p, cls, meta, selector, NULL, typed, &e) && commit(&e);
+    if (ok) note("wrote %s%s>>%s to %s", cls, side_name(meta), selector, e.path);
+    else note("%s", problem);
+    free_edit(&e);
     close_project(&p);
     return ok;
 }
@@ -705,6 +850,336 @@ static bool collect(bool *changed_files)
     return fd >= 0;
 }
 
+/* ---- The web page ---------------------------------------------------------- */
+
+/* The page, and the source of the base classes, which the page shows. */
+#define INCLUDE_FILE(name, path) \
+    __asm__(".section .rodata\n.global " #name "\n" #name ":\n.incbin \"" path "\"\n.byte 0\n.previous\n"); \
+    extern const char name[]
+INCLUDE_FILE(page_text, "tools/page.html");
+INCLUDE_FILE(lib_text, "build/lib.st");
+
+static uint32_t debug_until, debug_told; /* the page's wish, and when the board last heard of it */
+static bool debugging;
+static bool sync_files(bool *lost);
+
+static void add_json(Text *t, const char *s, size_t n)
+{
+    append_string(t, "\"");
+    for (size_t i = 0; i < n; i++) {
+        char buf[8];
+        if (s[i] == '"' || s[i] == '\\' || (uint8_t)s[i] < ' ') append(t, buf, (size_t)snprintf(buf, sizeof buf, "\\u%04x", (uint8_t)s[i]));
+        else append(t, s + i, 1);
+    }
+    append_string(t, "\"");
+}
+static void add_field(Text *t, const char *name, const char *s) /* the first field starts an object */
+{
+    append_string(t, !t->n || t->s[t->n - 1] == ',' ? "{" : ",");
+    add_json(t, name, strlen(name));
+    append_string(t, ":");
+    add_json(t, s, strlen(s));
+}
+
+static void add_class_json(Text *t, const char *name, const char *super, const char *vars, const char *file)
+{
+    add_field(t, "name", name);
+    add_field(t, "super", super);
+    add_field(t, "vars", vars);
+    add_field(t, "file", file);
+    append_string(t, "},");
+}
+static void add_method_json(Text *t, const char *cls, bool meta, const char *category, const char *selector, const char *source, const char *file)
+{
+    add_field(t, "cls", cls);
+    add_field(t, "side", meta ? "c" : "i");
+    add_field(t, "category", category);
+    add_field(t, "selector", selector);
+    add_field(t, "source", source);
+    add_field(t, "file", file);
+    append_string(t, "},");
+}
+
+/* The firmware's classes and methods. Images have no categories, so those come from the class files. */
+typedef struct { Text classes, methods; } Listing;
+static void list_firmware(VM *vm, void *ctx)
+{
+    Listing *l = ctx;
+    Builder lib = {0};
+    if (!build_add(&lib, "lib", lib_text, strlen(lib_text))) vm_error(vm, "%s", lib.error);
+    for (oop o = om_next(vm, OOP_NONE); o != OOP_NONE; o = om_next(vm, o)) {
+        if (!is_class(vm, o)) continue;
+        bool meta = class_of(vm, o) == vm->cls[C_Metaclass];
+        oop cls = meta ? om_get(vm, o, META_THIS_CLASS) : o, dict = om_get(vm, o, CLASS_METHODS), super = om_get(vm, cls, CLASS_SUPER);
+        char name[64], super_name[64] = "nil", vars[MAX_NAMES] = "";
+        class_name(vm, cls, name, sizeof name);
+        if (!meta) {
+            oop names = om_get(vm, cls, CLASS_INSTVARS);
+            size_t k = 0;
+            for (uint32_t i = 0; names != OOP_NIL && i < om_size(vm, names) && k < sizeof vars; i++) {
+                oop v = om_get(vm, names, i);
+                k += (size_t)snprintf(vars + k, sizeof vars - k, "%s%.*s", i ? " " : "", (int)om_size(vm, v), (const char *)om_bytes(vm, v));
+            }
+            if (super != OOP_NIL) class_name(vm, super, super_name, sizeof super_name);
+            add_class_json(&l->classes, name, super_name, vars, "");
+        }
+        for (uint32_t i = 1; dict != OOP_NIL && i + 1 < om_size(vm, dict); i += 2) {
+            if (om_get(vm, dict, i) == OOP_NIL) continue;
+            oop selector = om_get(vm, dict, i), source = method_source(vm, om_get(vm, dict, i + 1));
+            char sel[256];
+            snprintf(sel, sizeof sel, "%.*s", (int)om_size(vm, selector), (const char *)om_bytes(vm, selector));
+            char *src = must(source == OOP_NIL ? strdup("") : strndup((const char *)om_bytes(vm, source), om_size(vm, source)));
+            const char *category = source == OOP_NIL ? "written in C" : "as yet unclassified";
+            for (size_t k = 0; k < lib.nmethods; k++) {
+                const BuiltMethod *m = &lib.methods[k];
+                if (m->meta == meta && !strcmp(m->class_name, name) && !strcmp(m->source, src)) category = m->category;
+            }
+            add_method_json(&l->methods, name, meta, category, sel, src, "");
+            free(src);
+        }
+    }
+    build_free(&lib);
+}
+
+static void end_list(Text *t) { if (t->n) t->s[--t->n] = 0; } /* the last comma */
+
+static void web_code(const WebRequest *r)
+{
+    static Listing firmware;
+    if (!firmware.classes.n) {
+        VM *vm = base_vm();
+        if (!vm_try(vm, list_firmware, &firmware)) note("%s", vm->error);
+        vm_delete(vm);
+        end_list(&firmware.classes);
+        end_list(&firmware.methods);
+    }
+    Listing own = {0};
+    Project p;
+    problem[0] = 0;
+    char version[40];
+    snprintf(version, sizeof version, "X-Code: %llx\r\n", (unsigned long long)fingerprint());
+    if (open_project(&p)) {
+        char sel[256];
+        for (size_t i = 0; i < p.b.nclasses; i++) {
+            const ClassDef *c = &p.b.classes[i];
+            add_class_json(&own.classes, c->cls, c->super, c->vars, p.b.files[c->file].name);
+        }
+        for (size_t i = 0; i < p.b.nmethods; i++) {
+            const BuiltMethod *m = &p.b.methods[i];
+            add_method_json(&own.methods, m->class_name, m->meta, m->category, selector_of(&p, m, sel), m->source, p.b.files[m->file].name);
+        }
+        close_project(&p);
+        end_list(&own.classes);
+        end_list(&own.methods);
+    }
+    Text t = {0};
+    add_field(&t, "error", problem);
+    add_field(&t, "editable", nargs ? "yes" : "");
+    const Text *const lists[] = {&firmware.classes, &firmware.methods, &own.classes, &own.methods};
+    static const char *const names[] = {"baseClasses", "baseMethods", "classes", "methods"};
+    for (int i = 0; i < 4; i++) {
+        append_string(&t, ",\"");
+        append_string(&t, names[i]);
+        append_string(&t, "\":[");
+        if (lists[i]->n) append(&t, lists[i]->s, lists[i]->n);
+        append_string(&t, "]");
+    }
+    append_string(&t, "}");
+    web_reply(r, 200, "application/json", version, t.s, t.n);
+    clear(&t);
+    clear(&own.classes);
+    clear(&own.methods);
+}
+
+static void web_error(const WebRequest *r, const char *why) { web_reply(r, 422, "text/plain; charset=utf-8", "", why, strlen(why)); }
+
+/* If the files still make sense with this change, make it, and send it to the board. */
+static void web_commit(const WebRequest *r, Edit *e, const char *selector)
+{
+    Project p;
+    draft.path = e->path;
+    draft.text = e->text;
+    bool ok = open_project(&p);
+    draft.path = NULL;
+    if (ok) close_project(&p);
+    if (!ok || !commit(e)) { web_error(r, problem); return; }
+    bool lost;
+    clear(&notes);
+    if (fd >= 0) sync_files(&lost);
+    else note("saved; it goes to the board when that is connected");
+    Text t = {0};
+    append(&t, selector, strlen(selector) + 1);
+    if (notes.n) append(&t, notes.s, notes.n);
+    web_reply(r, 200, "text/plain; charset=utf-8", "", t.s, t.n);
+    clear(&t);
+}
+
+typedef struct { const char *cls, *source; bool meta; char selector[256]; } Trial;
+static void try_method(VM *vm, void *ctx)
+{
+    Trial *t = ctx;
+    oop cls = find_class(vm, t->cls), m = compile_method(vm, t->meta ? class_of(vm, cls) : cls, t->source, strlen(t->source));
+    oop selector = om_get(vm, m, METHOD_SELECTOR);
+    snprintf(t->selector, sizeof t->selector, "%.*s", (int)om_size(vm, selector), (const char *)om_bytes(vm, selector));
+}
+
+static void web_method(const WebRequest *r)
+{
+    Reader in = {r->body, r->body + r->size};
+    Trial t = {.cls = next(&in)};
+    t.meta = *next(&in) == 'c';
+    const char *category = next(&in), *typed = next(&in);
+    typed += strspn(typed, " \t\r\n"); /* as the class files will have it */
+    size_t n = strlen(typed);
+    while (n && blank(typed[n - 1])) n--;
+    char *source = must(strndup(typed, n));
+    t.source = source;
+    Project p;
+    Edit e = {0};
+    if (!*category || strpbrk(category, "'!\n") || strlen(category) > 63) {
+        web_error(r, "The category needs a name, without quotes and !");
+    } else if (!open_project(&p)) {
+        web_error(r, problem);
+    } else {
+        if (!vm_try(p.vm, try_method, &t)) web_error(r, p.vm->error);
+        else if (!place_method(&p, t.cls, t.meta, t.selector, category, source, &e)) web_error(r, problem);
+        else web_commit(r, &e, t.selector);
+        close_project(&p);
+    }
+    free_edit(&e);
+    free(source);
+}
+
+static void web_remove(const WebRequest *r)
+{
+    Reader in = {r->body, r->body + r->size};
+    const char *cls = next(&in);
+    bool meta = *next(&in) == 'c';
+    const char *selector = next(&in);
+    Project p;
+    if (!open_project(&p)) { web_error(r, problem); return; }
+    const BuiltMethod *m = find_built(&p, cls, meta, selector);
+    if (m) {
+        Edit e = cut_method(&p, m);
+        web_commit(r, &e, selector);
+        free_edit(&e);
+    } else {
+        web_error(r, "This method is not in the class files.");
+    }
+    close_project(&p);
+}
+
+/* A class definition: replace the one in the files, or make a new file. */
+static void web_class(const WebRequest *r)
+{
+    Project p;
+    Builder b = {0};
+    Edit e = {0};
+    size_t n = strlen(r->body);
+    while (n && (blank(r->body[n - 1]) || r->body[n - 1] == '.')) n--;
+    char *quoted, *text = must(strndup(r->body, n));
+    if (asprintf(&quoted, "%s!", text) < 0) must(NULL);
+    if (!open_project(&p)) {
+        web_error(r, problem);
+    } else {
+        if (strchr(text, '!') || !build_add(&b, "definition", quoted, strlen(quoted)) || b.nclasses != 1 || b.nmethods) {
+            web_error(r, b.error[0] ? b.error : "This is not a class definition: Object subclass: #Name instanceVariableNames: 'a b'");
+        } else {
+            const ClassDef *c = &b.classes[0], *old = NULL;
+            for (size_t i = 0; i < p.b.nclasses; i++) if (!strcmp(p.b.classes[i].cls, c->cls)) old = &p.b.classes[i];
+            if (old) {
+                const SourceFile *f = &p.b.files[old->file];
+                e.path = must(strdup(f->name));
+                if (asprintf(&e.text, "%.*s%s%s", (int)old->start, f->text, text, f->text + old->end) < 0) must(NULL);
+                web_commit(r, &e, c->cls);
+            } else if (idict_get(p.vm, p.vm->globals, intern_z(p.vm, c->cls)) != OOP_NONE) {
+                web_error(r, "There is something else with this name already.");
+            } else {
+                e.path = new_path(c->cls, "");
+                e.is_new = true;
+                if (asprintf(&e.text, "%s\n", quoted) < 0) must(NULL);
+                web_commit(r, &e, c->cls);
+            }
+        }
+        close_project(&p);
+    }
+    build_free(&b);
+    free_edit(&e);
+    free(quoted);
+    free(text);
+}
+
+/* A request for the board, as in link.h */
+static void web_link(const WebRequest *r, char op)
+{
+    static Data d;
+    if (!op || !strchr("PSFOAEVH", op)) { web_error(r, "There is no such request."); return; }
+    if (r->size > sizeof d.data) { web_error(r, "This is too long."); return; }
+    memcpy(d.data, r->body, r->size);
+    d.n = (uint32_t)r->size;
+    if (op == LINK_PROCESSES) {
+        /* The page can be slow to ask again, when it is not on top. If something
+         * happens to us, however, the board should not wait that long. */
+        uint32_t seconds = (uint32_t)strtoul(r->body, NULL, 10);
+        debugging = seconds > 0;
+        debug_until = now_ms() + (seconds > 600 ? 600 : seconds) * 1000;
+        debug_told = now_ms();
+        d = (Data){0};
+        put_string(&d, seconds ? "10" : "0");
+    }
+    Reader in;
+    Outcome o = request((uint8_t)op, &d, &in);
+    if (o == LOST) web_reply(r, 503, "text/plain", "", "The board is not connected.", 27);
+    else if (o == REFUSED) web_error(r, (const char *)answer);
+    else web_reply(r, 200, "application/octet-stream", "", in.p, (size_t)(in.end - in.p));
+}
+
+/* On behalf of a page that has not said goodbye */
+static void keep_debugging(void)
+{
+    static Data d;
+    if (!debugging || now_ms() - debug_told < 3000) return;
+    debug_told = now_ms();
+    debugging = (int32_t)(debug_until - now_ms()) > 0;
+    d = (Data){0};
+    put_string(&d, debugging ? "10" : "0");
+    request(LINK_PROCESSES, &d, NULL);
+}
+
+static void web_events(const WebRequest *r)
+{
+    size_t from = strtoul(r->query, NULL, 10);
+    if (from > said_total) from = 0;
+    if (said_total - from > sizeof said) from = said_total - sizeof said;
+    Text t = {0};
+    for (size_t i = from; i < said_total; i++) append(&t, &said[i % sizeof said], 1);
+    char headers[200];
+    snprintf(headers, sizeof headers, "X-Next: %zu\r\nX-Board: %s\r\nX-Code: %llx\r\n", said_total, fd >= 0 ? "yes" : "no", (unsigned long long)fingerprint());
+    web_reply(r, 200, "text/plain; charset=utf-8", headers, t.s ? t.s : "", t.n);
+    clear(&t);
+}
+
+static void serve_page(void)
+{
+    WebRequest r;
+    while (web && web_next(&r)) {
+        bool post = !strcmp(r.method, "POST");
+        clear(&notes);
+        if (!post && !strcmp(r.path, "/"))
+            web_reply(&r, 200, "text/html; charset=utf-8", "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:\r\n",
+                      page_text, strlen(page_text));
+        else if (!post && !strcmp(r.path, "/code")) web_code(&r);
+        else if (!post && !strcmp(r.path, "/events")) web_events(&r);
+        else if (post && !strncmp(r.path, "/link/", 6)) web_link(&r, r.path[6]);
+        else if (post && !nargs) web_error(&r, "Start mstlink with class files or a folder to change code.");
+        else if (post && !strcmp(r.path, "/method")) web_method(&r);
+        else if (post && !strcmp(r.path, "/remove")) web_remove(&r);
+        else if (post && !strcmp(r.path, "/class")) web_class(&r);
+        else web_reply(&r, 404, "text/plain", "", "There is nothing here.", 22);
+    }
+    clear(&notes);
+}
+
 /* ---- Main ---------------------------------------------------------------- */
 
 static uint32_t uptime;
@@ -730,7 +1205,7 @@ static bool sync_files(bool *lost)
 {
     Project p;
     *lost = false;
-    if (!open_project(&p)) return false;
+    if (!open_or_note(&p)) return false;
     bool ok = sync_all(&p, lost);
     close_project(&p);
     return ok;
@@ -745,10 +1220,12 @@ static int session(void)
                                     once ? "" : "; waiting for it");
             told = true;
             if (once) return 1;
-            struct pollfd in = {STDIN_FILENO, POLLIN, 0};
+            struct pollfd in[1 + WEB_POLLS] = {{terminal ? STDIN_FILENO : -1, POLLIN, 0}};
             char c;
-            if (terminal && poll(&in, 1, 500) > 0) quit = read(STDIN_FILENO, &c, 1) != 1 || c == KEY_EXIT || c == KEY_EXIT_2 || c == 3;
-            else if (!terminal) usleep(500000);
+            int pages = web ? web_polls(in + 1) : 0;
+            if (poll(in, (nfds_t)(1 + pages), 500) > 0 && in[0].revents) quit = read(STDIN_FILENO, &c, 1) != 1 || c == KEY_EXIT || c == KEY_EXIT_2 || c == 3;
+            if (web) web_receive();
+            serve_page();
         }
         if (quit) return 0;
         char typed[32] = "", typed_now[32];
@@ -764,7 +1241,7 @@ static int session(void)
             if (nargs) {
                 /* What is in the files is not news. */
                 Project p;
-                if (open_project(&p)) {
+                if (open_or_note(&p)) {
                     char sel[256];
                     for (size_t i = 0; i < p.b.nmethods; i++) {
                         const BuiltMethod *m = &p.b.methods[i];
@@ -780,11 +1257,13 @@ static int session(void)
         }
         if (once) return ok && fd >= 0 && !lost ? 0 : 1;
         while (fd >= 0 && !quit) {
-            pump(300);
+            pump(300, true);
             link_done(&incoming); /* nothing was asked */
+            serve_page();
+            if (fd >= 0) keep_debugging();
             uint64_t now = nargs ? fingerprint() : files;
             if (now != files) {
-                pump(100); /* let the editor finish */
+                pump(100, false); /* let the editor finish */
                 files = fingerprint();
                 sync_files(&lost);
             }
@@ -806,6 +1285,7 @@ static int session(void)
             if (changed && fd >= 0) sync_files(&lost);
             files = fingerprint();
         }
+        if (debugging && fd >= 0) link_send(write_line, NULL, 0, LINK_PROCESSES, "0", 2); /* goodbye */
         hang_up();
         if (quit) return 0;
         note("lost the connection");
@@ -814,10 +1294,11 @@ static int session(void)
 
 int main(int argc, char **argv)
 {
-    int opt;
-    while ((opt = getopt(argc, argv, "d:l:1pf")) != -1) {
+    int opt, port = 0;
+    while ((opt = getopt(argc, argv, "d:l:w:1pf")) != -1) {
         if (opt == 'd') device = optarg;
         else if (opt == 'l') changes_path = optarg;
+        else if (opt == 'w') port = atoi(optarg) > 0 && atoi(optarg) < 65536 ? atoi(optarg) : -1;
         else if (opt == '1') once = true;
         else if (opt == 'p') pull = true;
         else if (opt == 'f') force = true;
@@ -825,6 +1306,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "usage: %s [options] [class files or folders...]\n"
                             "Sends changed methods to a running board, again whenever a file is saved, and is\n"
                             "a terminal for its prompt. Ctrl-X or Ctrl-] ends it.\n"
+                            "  -w PORT    also show a class browser and debugger, at http://localhost:PORT\n"
                             "  -1         send the changes once and exit\n"
                             "  -p         put methods that were edited on the board into the files\n"
                             "  -f         discard such edits when they differ from the files\n"
@@ -839,6 +1321,10 @@ int main(int argc, char **argv)
     if (pull && force) { fputs("-p and -f contradict each other\n", stderr); return 2; }
     if (once && !nargs) { fputs("-1 needs class files\n", stderr); return 2; }
     if (device && device[0] != '/' && !strchr(device, ':')) { fputs("-d needs /dev/... or host:port\n", stderr); return 2; }
+    if (port < 0) { fputs("-w needs a port number, such as 8001\n", stderr); return 2; }
+    if (once && port) { fputs("-1 and -w do not go together\n", stderr); return 2; }
+    web = port && web_open(port);
+    if (port && !web) { fprintf(stderr, "port %d: %s\n", port, strerror(errno)); return 1; }
     terminal = !once && isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &saved_termios) == 0;
     if (terminal) {
         struct termios raw = saved_termios;
@@ -846,6 +1332,7 @@ int main(int argc, char **argv)
         tcsetattr(STDIN_FILENO, TCSANOW, &raw);
         note("Ctrl-X ends this");
     }
+    if (web) note("the class browser and debugger are at http://localhost:%d", port);
     int status = session();
     restore_terminal();
     if (terminal) puts("");

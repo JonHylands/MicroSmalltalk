@@ -15,7 +15,7 @@ initialize
 
 !Blinker methodsFor: 'running'!
 blink
-    led red: 0 green: 2 blue: 20.
+    led red: 0 green: 0 blue: 20.
     Smalltalk wait: 125.
     led off.
     Smalltalk wait: 125!

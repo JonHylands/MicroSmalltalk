@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """End to end: mstlink keeps a program running in build/mst up to date."""
 import atexit
+import http.client
+import json
 import os
 import pathlib
 import pty
@@ -70,6 +72,72 @@ def check(ok, what, got=""):
     if not ok:
         failures += 1
         print(f"FAIL {what}\n     got: {got}")
+
+
+def test_web(folder, code, ticker, port):
+    """The requests of the web page; tests/test_page.mjs uses the page itself."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        web = str(s.getsockname()[1])
+    link = Process(ROOT / "build/mstlink", "-d", "localhost:" + port, "-w", web, "code", cwd=folder)
+    link.wait_for("same code")
+    here = "localhost:" + web
+
+    def ask(path, *strings, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", int(web), timeout=10)
+        c.request("POST" if strings else "GET", path, "".join(s + "\0" for s in strings) if strings else None, {"Host": here, **headers})
+        r = c.getresponse()
+        return r.status, r.read().decode()
+
+    check(ask("/")[0] == 200, "the page")
+    check(ask("/", Host="evil.example:" + web)[0] == 403, "another host name is refused")
+    check(ask("/link/P", "0", Origin="http://evil.example")[0] == 403, "another site is refused")
+    check(ask("/link/P", "0", Origin="http://" + here)[0] == 200, "our own page is not")
+    check(ask("/nothing")[0] == 404, "no such page")
+    check(ask("/link/M", "Ticker", "i", "1", "word ^1")[0] == 422, "code only goes through the files")
+    idle = [socket.create_connection(("127.0.0.1", int(web))) for _ in range(30)]
+    check(ask("/events?0")[0] == 200, "idle connections do no harm")
+    for s in idle:
+        s.close()
+    listing = json.loads(ask("/code")[1])
+    check(any(m["cls"] == "Array" and m["category"] != "as yet unclassified" for m in listing["baseMethods"]), "base classes have categories")
+
+    # A file with odd spacing and comments, which must survive
+    odd = code / "Odd.st"
+    first = '"A comment!!"!\nObject subclass: #Odd!\n\n!Odd methodsFor: \'a\'!\none\n    ^1!\n\ntwo\n    ^2! !\n"between"!\n!Odd methodsFor: \'b\'!three ^3!!!   !\n'
+    first = first.replace("^3!!!", "^\'3!!\'!")
+    odd.write_text(first)
+    link.wait_for("added Odd>>three")
+
+    def file_is(want, what):
+        check(odd.read_text() == want, what, odd.read_text())
+
+    check(ask("/method", "Odd", "i", "a", "two\n    ^zork") == (422, "line 2, column 6: undeclared variable zork"), "a mistake", )
+    check(ask("/method", "Odd", "i", "it's", "two ^2")[0] == 422, "a bad category")
+    file_is(first, "nothing has changed")
+    status, answer = ask("/method", "Odd", "i", "a", "  two\n    ^'2!'\n")
+    check(status == 200 and answer.startswith("two\0changed Odd>>two"), "changing a method", answer)
+    second = first.replace("^2", "^'2!!'")
+    file_is(second, "only the method has changed")
+    ask("/method", "Odd", "i", "b", "two ^2")
+    file_is(second.replace("!\n\ntwo\n    ^'2!!'! !", "! !").replace("three ^'3!!'!   !", "three ^'3!!'!\n\ntwo ^2!   !"), "moving to another category")
+    ask("/remove", "Odd", "i", "three")
+    ask("/remove", "Odd", "i", "one")
+    file_is('"A comment!!"!\nObject subclass: #Odd!\n\n"between"!\n!Odd methodsFor: \'b\'!two ^2!   !\n', "removing methods and an empty section")
+    ask("/class", "Object subclass: #Odd instanceVariableNames: 'x'.")
+    check(odd.read_text().startswith("\"A comment!!\"!\nObject subclass: #Odd instanceVariableNames: 'x'!\n\n"), "changing a class", odd.read_text())
+    for bad in ("Object subclass: #Odd!", "3 + 4", "", "Nope subclass: #Odd", "Object subclass: #String"):
+        check(ask("/class", bad)[0] == 422, "bad definition: " + bad)
+    check(ask("/remove", "Odd", "i", "nope")[0] == 422, "removing what is not there")
+    check(ask("/method", "String", "i", "extra", "twice ^self, self")[0] == 200 and "twice" in (code / "StringExtensions.st").read_text(), "extending a base class")
+    status, answer = ask("/link/E", "1", "", "0", "'ab' twice")
+    for _ in range(100):
+        answer = ask("/link/V", "1")[1]
+        if not answer.startswith("running"):
+            break
+        time.sleep(0.02)
+    check(answer.startswith("done\0") and "'abab'" in answer, "evaluating", answer)
+    link.process.kill()
 
 
 def main():
@@ -171,6 +239,8 @@ def main():
         link.wait_for("changed Ticker>>word")
         vm.wait_for("five")
         link.process.kill()
+
+        test_web(folder, code, ticker, port)
 
         # Everything is in the changes file.
         changes = (folder / "changes.st").read_text()

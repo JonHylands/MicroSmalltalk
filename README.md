@@ -162,32 +162,50 @@ The same works with a program running on Linux:
 
 A change is taken in at the next send or loop, or at once if everything is waiting.
 
-## The debugger, so far
+## The class browser and debugger
 
-The VM answers the questions of a debugger on the PC; `src/link.h` lists them. The
-debugger itself, a web page, does not exist yet. `tests/debug_on_board.py` shows
-the requests at work.
+    ./build/mstlink -w 8001 examples/blink
+
+Then open http://localhost:8001. `mstlink` goes on doing everything else it does.
+
+**Browser.** Classes, categories and methods, as usual; the chunk format does not show.
+Accept (Ctrl-S) compiles the method. If that works, it goes into its class file and to
+the board, and otherwise nothing changes. Class definitions are edited the same way, and
+a new class gets its own file. Methods added to base classes go to a file such as
+`StringExtensions.st`. Senders are found by the look of the text. Files can still be
+edited elsewhere; the page follows. A class can only be deleted by deleting its file.
+
+**Workspace.** Do it, print it or inspect it: the selection, or the line of the cursor.
+Each runs in a process of its own, so an error in it can be debugged. Global variables
+stay, temporary ones do not.
+
+**Debugger.** A process that stops at an error or a `self halt` opens in it.
 
 - While a debugger is connected, an error suspends its process where it happened,
   before any `ensure:` block runs, and so does `self halt`. All other processes run
   on. Without a debugger, `halt` is an error like any other.
-- It can look at the stack of any process, at the variables of each method and
-  block, and into every object, and evaluate code that uses and changes these
+- It shows the stack of any process, at the variables of each method and
+  block, and the inside of every object, and evaluates code that uses and changes these
   variables.
-- It can suspend, resume and terminate a process, step into, over and out of a
-  method, and restart one. That is how to go on after an error: change the method
-  and restart it. Cleanup blocks of what was above it on the stack run first.
-- When the debugger leaves, or has not been heard from for the time it asked for,
-  processes that stand at an error clean up and fail, and halted ones go on. So
+- It suspends, resumes and terminates processes, steps into, over and out of a
+  method, and restarts one. That is how to go on after an error: change the method,
+  then "Accept and restart". Cleanup blocks of what was above it on the stack run first.
+- When the page is closed, or "Stop at errors" is switched off, or `mstlink` has not
+  been heard from for 10 seconds, processes that stand at an error clean up and fail, and halted ones go on. So
   `ensure: [motor off]` does not wait forever, but it does wait while you look.
   A motor that must not wait needs a time limit in its controller.
 - What was typed at the prompt cannot be debugged, unless it is forked.
 - A block only shows those variables of its surroundings that it uses.
 
 The board stores nothing extra for this. Variable names and the current statement
-are found by compiling the method's source again.
+are found by compiling the method's source again. `src/link.h` lists the requests, and
+`tests/debug_on_board.py` shows them at work.
 
-## Status: milestone 7, processes, and the board's half of the debugger
+The page is only for this computer: `mstlink` listens on the local address, and refuses
+requests that come from other web sites. Other users of the same computer are not kept
+out.
+
+## Status: milestone 8
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -229,6 +247,7 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/bootstrap.c` | Making the kernel classes from nothing (host only) |
 | `src/main_linux.c` | Linux front end |
 | `tools/build.c`, `tools/mstc.c` | Turning class files into images (host only) |
+| `tools/web.c`, `tools/page.html` | The web server in `mstlink`, and its page (host only) |
 | `tools/mstlink.c` | Keeping a running board up to date, and its terminal (host only) |
 | `lib/` | The base classes, in Smalltalk |
 | `examples/legs/` | A small application |

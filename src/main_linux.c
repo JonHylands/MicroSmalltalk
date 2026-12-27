@@ -7,6 +7,7 @@
 
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
 #include <semaphore.h>
@@ -72,6 +73,8 @@ static void *link_thread(void *ctx)
     for (;;) {
         int c = accept(listener, NULL, NULL);
         if (c < 0) continue;
+        int yes = 1;
+        setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &yes, sizeof yes); /* a packet is written in pieces */
         __atomic_store_n(&client, c, __ATOMIC_RELEASE);
         uint8_t buf[4096], text[4];
         for (ssize_t n; (n = recv(c, buf, sizeof buf, 0)) > 0;)

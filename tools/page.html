@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Micro Smalltalk</title>
+<style>
+:root{color-scheme:light dark;--paper:light-dark(#fff,#161616);--ink:light-dark(#111,#ececec);--soft:light-dark(#5a5a5a,#a4a4a4);--desk:light-dark(#b9b9b9,#2c2c2c);
+--rule:light-dark(#111,#6a6a6a);--faint:light-dark(#e4e4e4,#2a2a2a);--stop:light-dark(#c22a12,#ff7d63);--mark:light-dark(#ffd9cf,#5b2417);
+--comment:light-dark(#5f6b5f,#93a593);--literal:light-dark(#1b4f9c,#8fb8f5);
+--sans:"Helvetica Neue",Arial,"Liberation Sans",sans-serif;--mono:"DejaVu Sans Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--desk);color:var(--ink);font:14px/1.45 var(--sans);display:grid;grid-template-rows:auto minmax(0,1fr)}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--paper);border:1px solid var(--rule);padding:4px 11px;border-radius:0;cursor:pointer}
+button:hover:enabled,button[aria-pressed=true],[role=tab][aria-selected=true]{background:var(--ink);color:var(--paper)}
+button:disabled{color:var(--soft);border-color:var(--soft);cursor:default;opacity:.6}
+:focus-visible{outline:2px solid var(--literal);outline-offset:1px}
+input[type=text]{background:var(--paper);border:1px solid var(--rule);padding:4px 7px;width:100%}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;background:var(--paper);border-bottom:1px solid var(--rule);padding:8px 14px}
+h1{font-size:17px;margin:0}
+h2{font-size:14px;margin:0;background:var(--ink);color:var(--paper);padding:3px 9px;display:flex;justify-content:space-between;gap:10px}
+h2 small{font-weight:400;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tabs{display:flex}.row.tabs{gap:0}.tabs button+button{border-left:0}
+#board{margin-left:auto}#board.off{color:var(--stop);font-weight:700}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,360px);gap:10px;padding:10px;min-height:0}
+.pane{background:var(--paper);border:1px solid var(--rule);display:flex;flex-direction:column;min-height:0;box-shadow:2px 2px 0 rgb(0 0 0/.35)}
+#side{display:grid;grid-template-rows:minmax(110px,1fr) minmax(150px,1.3fr) minmax(110px,1fr);gap:10px;min-height:0}
+[hidden]{display:none!important}
+.lists{display:grid;grid-template-columns:1.2fr 1fr 1.4fr;grid-template-rows:minmax(0,1fr);height:40%;min-height:130px;border-bottom:1px solid var(--rule)}
+.lists>div{display:flex;flex-direction:column;border-left:1px solid var(--rule)}.lists>div:first-child{border-left:0}
+.list{list-style:none;margin:0;padding:0;overflow:auto;flex:1}
+.list li{padding:2px 9px;cursor:pointer;white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.list li:hover{background:var(--faint)}.list li[aria-selected=true]{background:var(--ink);color:var(--paper)}
+.list li.base{color:var(--soft)}.list li.base[aria-selected=true]{color:var(--paper)}
+.list li.head{font-size:13px;color:var(--soft);cursor:default;border-bottom:1px solid var(--faint);background:none;margin-top:4px}
+.row{display:flex;flex-wrap:wrap;gap:7px;align-items:center;padding:7px 9px}
+.row input[type=text]{flex:1 1 130px;width:auto}
+.edit{position:relative;flex:1;min-height:90px;overflow:hidden}
+.edit pre,.edit textarea{position:absolute;inset:0;margin:0;padding:9px 11px;border:0;font:14px/1.5 var(--mono);white-space:pre-wrap;overflow-wrap:break-word;overflow-y:scroll;tab-size:4;width:100%;height:100%;resize:none}
+.edit pre{pointer-events:none;color:var(--ink)}
+.edit textarea{background:transparent;color:transparent;caret-color:var(--ink);outline-offset:-2px}
+.edit textarea::selection{background:rgb(80 140 255/.35)}
+pre .c{color:var(--comment);font-style:italic}pre .l{color:var(--literal)}pre .n{font-weight:700}pre mark{background:var(--mark);color:inherit}
+.message{padding:5px 11px;border-top:1px solid var(--rule);white-space:pre-wrap;max-height:7.5em;overflow:auto;font-size:13px}
+.message.bad,.bad{color:var(--stop)}
+table{border-collapse:collapse;width:100%}
+td{padding:2px 9px;vertical-align:baseline;border-bottom:1px solid var(--faint)}
+td:first-child{white-space:nowrap}
+td.empty{white-space:normal}
+.scroll{overflow:auto;flex:1}
+tr[data-go]{cursor:pointer}tr[data-go]:hover{background:var(--faint)}
+.value{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
+tr[aria-selected=true]{background:var(--ink)!important;color:var(--paper)}tr[aria-selected=true] .bad{color:inherit}
+#output{margin:0;padding:7px 10px;font:13px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;flex:1}
+#debug-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(100px,30%) minmax(0,1fr) minmax(110px,34%);flex:1;min-height:0}
+#debug-body>div{display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--rule)}
+#debug-body>.wide{grid-column:1/-1}#inspect{border-left:1px solid var(--rule)}
+#why{font-weight:700;padding:7px 11px}
+.crumbs{display:flex;flex-wrap:wrap;gap:0 4px;padding:4px 9px;border-bottom:1px solid var(--faint)}
+.crumbs button{border:0;padding:0 3px;text-decoration:underline}
+.empty{padding:12px;color:var(--soft)}
+@media(max-width:820px){html,body{height:auto}body{display:block}main{grid-template-columns:minmax(0,1fr)}#side{grid-template-rows:none}#side .pane{height:240px}#browser,#debugger{height:max(640px,86vh)}#board{margin-left:0}}
+</style>
+</head>
+<body>
+<header>
+<h1>Micro Smalltalk</h1>
+<div class="tabs" role="tablist"><button role="tab" id="tab-browser" aria-controls="browser">Browser</button><button role="tab" id="tab-debugger" aria-controls="debugger">Debugger</button></div>
+<label title="While this is on, an error or halt suspends its process on the spot, and its ensure: blocks wait"><input type="checkbox" id="stop-at-errors" checked> Stop at errors</label>
+<span id="board" role="status"></span>
+</header>
+<main>
+<section class="pane" id="browser" role="tabpanel" aria-label="Browser">
+<h2>Browser <small id="where"></small></h2>
+<div class="lists">
+<div><div class="row"><input type="text" id="filter" placeholder="Find a class or method" aria-label="Find a class or method"></div><ul class="list" id="classes" role="listbox" aria-label="Classes" tabindex="0"></ul></div>
+<div><div class="row tabs"><button id="side-i" aria-pressed="true">Instance</button><button id="side-c" aria-pressed="false">Class</button></div><ul class="list" id="categories" role="listbox" aria-label="Categories" tabindex="0"></ul></div>
+<div><div class="row tabs"><button id="senders">Senders</button><button id="implementors">Implementors</button></div><ul class="list" id="selectors" role="listbox" aria-label="Methods" tabindex="0"></ul></div>
+</div>
+<div class="edit" id="code"></div>
+<div class="message" id="code-message" role="status" hidden></div>
+<div class="row" style="border-top:1px solid var(--rule)">
+<button id="accept" title="Ctrl-S">Accept</button><button id="cancel">Cancel</button>
+<label for="category" id="category-label">Category</label><input type="text" id="category" list="category-names" maxlength="63"><datalist id="category-names"></datalist>
+<button id="new-method">New method</button><button id="new-class">New class</button><button id="remove">Remove method</button>
+</div>
+</section>
+<section class="pane" id="debugger" role="tabpanel" aria-label="Debugger" hidden>
+<h2>Debugger <small id="who"></small></h2>
+<div id="why"></div>
+<div class="row" style="padding-top:0">
+<button id="into" title="F11">Step into</button><button id="over" title="F10">Step over</button><button id="out">Step out</button>
+<button id="restart" title="Run the selected method again from its start">Restart method</button><button id="resume" title="F8">Resume</button><button id="suspend">Suspend</button><button id="terminate">Terminate</button>
+</div>
+<div id="debug-body">
+<div class="wide"><ul class="list" id="frames" role="listbox" aria-label="Stack" tabindex="0"></ul></div>
+<div class="wide"><div class="edit" id="frame-code"></div><div class="message" id="frame-message" role="status" hidden></div>
+<div class="row"><button id="frame-accept" title="Ctrl-S">Accept and restart</button><input type="text" id="frame-eval" aria-label="Evaluate in this method" placeholder="Evaluate in this method"><button id="frame-eval-go">Evaluate</button></div></div>
+<div><div class="scroll"><table><tbody id="variables"></tbody></table></div></div>
+<div id="inspect"><div class="crumbs" id="crumbs"></div><div class="scroll"><table><tbody id="parts"></tbody></table></div></div>
+</div>
+</section>
+<div id="side">
+<section class="pane"><h2>Processes</h2><div class="scroll"><table><tbody id="processes"></tbody></table></div></section>
+<section class="pane"><h2>Workspace</h2><div class="edit" id="workspace"></div><div class="message" id="workspace-message" role="status" hidden></div>
+<div class="row"><button id="do-it" title="Ctrl-D">Do it</button><button id="print-it" title="Ctrl-P">Print it</button><button id="inspect-it">Inspect it</button></div></section>
+<section class="pane"><h2>Output</h2><pre id="output"></pre></section>
+</div>
+</main>
+<script>
+'use strict';
+{
+const $ = id => document.getElementById(id), sleep = ms => new Promise(r => setTimeout(r, ms));
+const bytes = new TextEncoder(), chars = new TextDecoder();
+/* Everything from the board is text, never markup. */
+function el(tag, props, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+function fill(parent, kids) { parent.replaceChildren(...kids); }
+function message(id, text, bad) { const e = $(id); e.hidden = !text; e.textContent = text; e.classList.toggle('bad', !!bad); }
+
+/* ---- Talking to mstlink ---- */
+async function post(path, ...strings) {
+  const r = await fetch(path, {method: 'POST', body: strings.map(s => s + '\0').join('')});
+  const text = chars.decode(await r.arrayBuffer());
+  if (!r.ok) throw Object.assign(new Error(text), {offline: r.status === 503});
+  return text;
+}
+async function link(op, ...strings) { return (await post('/link/' + op, ...strings)).split('\0').slice(0, -1); }
+
+/* ---- An editor: a text field on top of its colored copy ---- */
+function editor(id, onSave) {
+  const pre = el('pre', {ariaHidden: 'true'}), area = el('textarea', {spellcheck: false, ariaLabel: 'Code', id: id + '-text'});
+  $(id).append(pre, area);
+  const ed = {area, saved: '', from: -1, to: -1, method: true,
+    get value() { return area.value; },
+    get dirty() { return area.value !== ed.saved; },
+    set(text, from = -1, to = -1) { area.value = ed.saved = text; ed.from = from; ed.to = to; draw(); if (from < 0) { area.scrollTop = 0; } else { reveal(); } },
+    draw};
+  const reveal = () => { const m = pre.querySelector('mark'); if (m) area.scrollTop = Math.max(0, m.offsetTop - area.clientHeight / 3); pre.scrollTop = area.scrollTop; };
+  function draw() {
+    const text = area.value, out = [], token = /"[^"]*"?|'(?:[^']|'')*'?|\$[^]|#[\w:]+|\b\d+\b/g;
+    const mark = ed.from >= 0 && !ed.dirty;
+    const piece = (a, b, cls) => {
+      const cuts = mark ? [a, ed.from, ed.to, b].filter(x => x >= a && x <= b).sort((x, y) => x - y) : [a, b];
+      for (let i = 0; i + 1 < cuts.length; i++) {
+        if (cuts[i] === cuts[i + 1]) continue;
+        let node = document.createTextNode(text.slice(cuts[i], cuts[i + 1]));
+        if (cls) node = el('span', {className: cls}, node);
+        if (mark && cuts[i] >= ed.from && cuts[i + 1] <= ed.to) node = el('mark', {}, node);
+        out.push(node);
+      }
+    };
+    let at = 0;
+    for (const m of text.matchAll(token)) { piece(at, m.index); at = m.index + m[0].length; piece(m.index, at, m[0][0] === '"' ? 'c' : 'l'); }
+    piece(at, text.length);
+    fill(pre, [...out, '\n']);
+    pre.scrollTop = area.scrollTop;
+  }
+  area.addEventListener('input', draw);
+  area.addEventListener('scroll', () => { pre.scrollTop = area.scrollTop; });
+  area.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); onSave?.(); }
+    if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey) { e.preventDefault(); area.setRangeText('    ', area.selectionStart, area.selectionEnd, 'end'); draw(); }
+  });
+  return ed;
+}
+const code = editor('code', () => accept()), frameCode = editor('frame-code', () => fixAndRestart()), space = editor('workspace');
+
+/* ---- Lists that also work with the arrow keys ---- */
+function list(id, items, selected, choose) { /* items: {key, text, title, cls, head} */
+  const ul = $(id), top = ul.scrollTop;
+  fill(ul, items.map(i => {
+    const li = el('li', {textContent: i.text, title: i.title || '', className: (i.head ? 'head ' : '') + (i.cls || '')});
+    if (!i.head) { li.role = 'option'; li.ariaSelected = String(i.key === selected); li.onclick = () => choose(i.key); }
+    return li;
+  }));
+  ul.scrollTop = top;
+  ul.querySelector('[aria-selected=true]')?.scrollIntoView({block: 'nearest'});
+  ul.onkeydown = e => {
+    const step = {ArrowDown: 1, ArrowUp: -1}[e.key], keys = items.filter(i => !i.head).map(i => i.key);
+    if (!step || !keys.length) return;
+    e.preventDefault();
+    choose(keys[Math.max(0, Math.min(keys.length - 1, keys.indexOf(selected) + step))]);
+  };
+}
+
+/* ---- The browser ---- */
+let classes = [], methods = [], editable = false, codeVersion = '';
+const now = {cls: null, side: 'i', category: null, selector: null, results: null, mode: 'class'}; /* mode: what is in the editor */
+const own = m => m.file !== '';
+const unfiled = 'as yet unclassified';
+const findMethod = (cls, side, selector) => methods.find(m => m.cls === cls && m.side === side && m.selector === selector);
+const show = m => m.cls + (m.side === 'c' ? ' class' : '') + '>>' + m.selector;
+
+async function loadCode() {
+  const r = await fetch('/code');
+  codeVersion = r.headers.get('X-Code');
+  const c = await r.json();
+  if (c.error) { message('code-message', c.error, true); if (classes.length) return; }
+  editable = !!c.editable;
+  classes = [...c.classes, ...c.baseClasses];
+  /* A method in the files hides the one of the firmware. */
+  const seen = new Set(c.methods.map(show));
+  methods = [...c.methods, ...c.baseMethods.filter(m => !seen.has(show(m)))];
+  if (!classes.some(k => k.name === now.cls)) Object.assign(now, {cls: classes[0]?.name ?? null, selector: null, category: null, mode: 'class'});
+  if (now.selector && !findMethod(now.cls, now.side, now.selector)) Object.assign(now, {selector: null, mode: 'class'});
+  drawBrowser();
+  if (!code.dirty) loadEditor(true);
+}
+
+const leave = () => !code.dirty || confirm('Discard the changes in the editor?');
+function go(change) {
+  if (!leave()) return;
+  Object.assign(now, change);
+  if ('cls' in change || 'side' in change) $('categories').scrollTop = $('selectors').scrollTop = 0;
+  drawBrowser();
+  loadEditor();
+}
+function goTo(m) { go({cls: m.cls, side: m.side, category: null, selector: m.selector, mode: 'method'}); }
+
+function drawBrowser() {
+  const want = $('filter').value.trim().toLowerCase(), items = [];
+  const add = (k, depth, cls) => items.push({key: k.name, text: '  '.repeat(depth) + k.name, cls});
+  const mine = classes.filter(k => k.file), base = classes.filter(k => !k.file), hit = k => !want || k.name.toLowerCase().includes(want);
+  const tree = (all, top, depth, cls) => { for (const k of all.filter(top).sort((a, b) => a.name < b.name ? -1 : 1)) { add(k, depth, cls); tree(all, x => x.super === k.name, depth + 1, cls); } };
+  if (want) { for (const k of classes.filter(hit)) add(k, 0, k.file ? '' : 'base'); }
+  else {
+    if (mine.length) items.push({head: true, text: 'Your classes'});
+    tree(mine, k => !mine.some(x => x.name === k.super), 0, '');
+    items.push({head: true, text: 'Base classes'});
+    tree(base, k => k.super === 'nil', 0, 'base');
+  }
+  list('classes', items, now.cls, k => go({cls: k, category: null, selector: null, results: null, mode: 'class'}));
+
+  const here = methods.filter(m => m.cls === now.cls && m.side === now.side);
+  const names = [...new Set(here.map(m => m.category))].sort();
+  list('categories', [{key: null, text: 'all'}, ...names.map(n => ({key: n, text: n}))], now.category, c => go({category: c, selector: null, results: null, mode: 'class'}));
+  fill($('category-names'), [...new Set(methods.map(m => m.category))].sort().map(value => el('option', {value})));
+
+  let results = now.results;
+  if (want) results = methods.filter(m => m.selector.toLowerCase().includes(want));
+  if (results) list('selectors', results.map(m => ({key: show(m), text: show(m), cls: own(m) ? '' : 'base'})), now.selector && show({...now}), k => goTo(results.find(m => show(m) === k)));
+  else list('selectors', here.filter(m => now.category === null || m.category === now.category).map(m => m.selector).sort().map(s => ({key: s, text: s, cls: own(findMethod(now.cls, now.side, s)) ? '' : 'base'})),
+            now.selector, s => go({selector: s, mode: 'method'}));
+  $('side-i').ariaPressed = String(now.side === 'i');
+  $('side-c').ariaPressed = String(now.side === 'c');
+}
+
+const newMethodText = 'messageSelectorAndArgumentNames\n    "What it is for"\n    | temporaries |\n    ';
+function loadEditor(again) {
+  const k = classes.find(x => x.name === now.cls), m = now.mode === 'method' ? findMethod(now.cls, now.side, now.selector) : null;
+  let text = '', where = '';
+  if (m) {
+    text = m.source || '"This method is written in C."';
+    where = m.file || 'firmware';
+    $('category').value = own(m) || m.source ? m.category : unfiled;
+  } else if (now.mode === 'new method') {
+    text = newMethodText;
+    $('category').value = now.category || unfiled;
+  } else if (now.mode === 'new class') {
+    text = "Object subclass: #NameOfClass\n    instanceVariableNames: ''";
+  } else if (k) {
+    text = k.super + ' subclass: #' + k.name + "\n    instanceVariableNames: '" + k.vars + "'";
+    where = k.file || 'firmware';
+  }
+  const isMethod = now.mode === 'method' || now.mode === 'new method';
+  if (!again || text !== code.value) code.set(text);
+  $('where').textContent = where;
+  $('category').hidden = $('category-label').hidden = !isMethod;
+  $('accept').disabled = $('cancel').disabled = !editable;
+  $('remove').disabled = !editable || !m || !own(m);
+  $('new-method').disabled = $('new-class').disabled = !editable;
+  $('senders').disabled = $('implementors').disabled = !now.selector && !now.results;
+  if (!again || !editable) message('code-message', editable ? '' : 'Start mstlink with class files or a folder to change code.');
+}
+
+const accept = () => run(save);
+async function save() {
+  if (!editable) return;
+  const isMethod = now.mode === 'method' || now.mode === 'new method', text = code.value;
+  try {
+    const [name, notes] = (isMethod ? await post('/method', now.cls, now.side, $('category').value.trim(), text) : await post('/class', text)).split('\0');
+    code.saved = text; /* it is safe now */
+    if (isMethod) Object.assign(now, {selector: name, mode: 'method', category: now.category === null ? null : $('category').value.trim()});
+    else Object.assign(now, {cls: name, selector: null, mode: 'class', category: null});
+    now.results = null;
+    await loadCode();
+    message('code-message', notes || '');
+  } catch (e) { message('code-message', e.message, true); }
+}
+$('accept').onclick = accept;
+$('cancel').onclick = () => { if (now.mode.startsWith('new')) now.mode = 'class'; loadEditor(); };
+$('new-method').onclick = () => { go({selector: null, mode: 'new method'}); code.area.focus(); code.area.setSelectionRange(0, newMethodText.length); };
+$('new-class').onclick = () => { go({selector: null, mode: 'new class'}); code.area.focus(); };
+$('remove').onclick = () => run(async () => {
+  const m = findMethod(now.cls, now.side, now.selector);
+  if (!m || !confirm('Remove ' + show(m) + ' from ' + m.file + '?')) return;
+  try {
+    const notes = (await post('/remove', m.cls, m.side, m.selector)).split('\0')[1];
+    code.saved = code.value;
+    Object.assign(now, {selector: null, mode: 'class'});
+    await loadCode();
+    message('code-message', notes || '');
+  } catch (e) { message('code-message', e.message, true); }
+});
+$('side-i').onclick = () => go({side: 'i', category: null, selector: null, results: null, mode: 'class'});
+$('side-c').onclick = () => go({side: 'c', category: null, selector: null, results: null, mode: 'class'});
+$('filter').oninput = () => { now.results = null; drawBrowser(); };
+$('implementors').onclick = () => { if (!now.selector) return; $('filter').value = ''; now.results = methods.filter(m => m.selector === now.selector); drawBrowser(); };
+/* By the look of the text: every part of the selector, in order. */
+function mentions(source, selector) {
+  const text = source.replace(/"[^"]*"/g, ' ').replace(/^\s*(?:[A-Za-z_]\w*:\s*\w+\s*)+|^\s*\w+/, ' ');
+  if (!/^\w/.test(selector)) return new RegExp('(^|[^-+*/\\\\~<>=@%&?,])' + selector.replace(/[^]/g, '\\$&') + '($|[^+*/\\\\~<>=@%&?,])').test(text);
+  const parts = selector.includes(':') ? selector.split(':').filter(Boolean).map(p => '\\b' + p + ':(?!=)') : ['\\b' + selector + '\\b(?!:)'];
+  return new RegExp(parts.join('[^]*?')).test(text);
+}
+$('senders').onclick = () => { if (!now.selector) return; $('filter').value = ''; now.results = methods.filter(m => mentions(m.source, now.selector)); drawBrowser(); };
+
+/* ---- Processes ---- */
+let processes = [], online = false;
+const debug = {handle: null, seen: '', frames: [], frame: null, busy: false, inspect: null, place: ''};
+const current = () => processes.find(p => p.handle === debug.handle);
+const stopped = p => p && (p.state === 'halted' || p.state === 'suspended');
+async function loadProcesses() {
+  const f = await link('P', $('stop-at-errors').checked ? '90' : '0');
+  processes = [];
+  for (let i = 0; i + 5 < f.length; i += 6) processes.push({handle: f[i], name: f[i + 1], priority: f[i + 2], state: f[i + 3], stops: f[i + 4], error: f[i + 5]});
+  drawProcesses();
+}
+function drawProcesses() {
+  fill($('processes'), processes.length ? processes.map(p => {
+    const row = el('tr', {}, el('td', {textContent: p.name || 'process ' + p.handle}), el('td', {textContent: p.state, className: p.state === 'halted' || p.error ? 'bad' : '', title: p.error}),
+                   el('td', {textContent: p.priority, title: 'Priority'}));
+    row.dataset.go = '';
+    row.tabIndex = 0;
+    row.ariaSelected = String(p.handle === debug.handle);
+    row.onclick = () => openDebugger(p.handle);
+    row.onkeydown = e => { if (e.key === 'Enter') row.onclick(); };
+    return row;
+  }) : [el('tr', {}, el('td', {textContent: online ? 'Nothing runs.' : 'No board.', className: 'empty'}))]);
+  const n = processes.filter(p => p.state === 'halted').length;
+  $('tab-debugger').textContent = n ? `Debugger (${n})` : 'Debugger';
+}
+
+/* ---- The debugger ---- */
+function tab(name) {
+  for (const t of ['browser', 'debugger']) { $(t).hidden = t !== name; $('tab-' + t).ariaSelected = String(t === name); }
+  (name === 'browser' ? code : frameCode).draw();
+}
+$('tab-browser').onclick = () => tab('browser');
+$('tab-debugger').onclick = () => { if (!debug.handle) debug.handle = (processes.find(p => p.state === 'halted') || {handle: null}).handle; tab('debugger'); run(refreshDebugger); };
+function openDebugger(handle) {
+  if (handle !== debug.handle) {
+    if (frameCode.dirty && !confirm('Discard the changes in the debugger?')) return;
+    Object.assign(debug, {handle, seen: '', frame: null, inspect: null});
+    frameCode.saved = frameCode.value;
+  }
+  tab('debugger');
+  drawProcesses();
+  run(refreshDebugger);
+}
+
+/* One thing at a time, so that an answer still fits what is shown. */
+let line = Promise.resolve();
+function run(f) {
+  line = line.then(f).catch(e => {
+    if (e.offline || e instanceof TypeError && /fetch/i.test(e.message)) return;
+    if (/not known any more|no such frame/.test(e.message)) { debug.seen = ''; return; } /* it has moved on */
+    message('frame-message', e.message, true);
+  });
+  return line;
+}
+
+async function refreshDebugger() {
+  const p = current(), halted = stopped(p);
+  for (const id of ['into', 'over', 'out', 'resume']) $(id).disabled = !halted || p.error !== '';
+  $('restart').disabled = $('frame-accept').disabled = $('frame-eval').disabled = $('frame-eval-go').disabled = !halted;
+  $('suspend').disabled = !p || halted || p.state === 'failed' || p.name === 'prompt';
+  $('terminate').disabled = !p || p.name === 'prompt';
+  $('who').textContent = p ? (p.name || 'process ' + p.handle) + ', ' + p.state : '';
+  $('why').textContent = !p ? (debug.handle ? 'This process has ended.' : 'Choose a process. One that stops at an error or halt opens here by itself.') : p.error || (p.state === 'halted' ? 'Halted' : 'It is ' + p.state + '.');
+  $('why').classList.toggle('bad', !!p?.error);
+  const state = p ? [p.handle, p.stops, p.state].join() : '';
+  if (halted && state === debug.seen) return;
+  if (!p && !debug.seen && !debug.frames.length) return;
+  if (state !== debug.seen) { debug.frame = null; message('frame-message', ''); }
+  debug.seen = state;
+  debug.frames = [];
+  if (p && p.name !== 'prompt') {
+    const f = await link('S', p.handle);
+    for (let i = 1; i + 3 < f.length; i += 4) debug.frames.push({number: +f[i], block: f[i + 1] === 'b', cls: f[i + 2], selector: f[i + 3]});
+  }
+  if (!debug.frames.some(f => f.number === debug.frame)) debug.frame = debug.frames[0]?.number ?? null;
+  drawFrames();
+  await loadFrame();
+}
+function drawFrames() {
+  list('frames', debug.frames.map(f => ({key: f.number, text: (f.block ? '[] in ' : '') + (f.selector ? f.cls + '>>' + f.selector : 'typed code')})), debug.frame, n => {
+    if (frameCode.dirty && !confirm('Discard the changes in the debugger?')) return;
+    frameCode.saved = frameCode.value;
+    debug.frame = n;
+    debug.inspect = null;
+    message('frame-message', '');
+    drawFrames();
+    run(loadFrame);
+  });
+}
+async function loadFrame() {
+  const rows = [];
+  if (debug.frame === null) {
+    frameCode.set('');
+    fill($('variables'), []);
+    debug.vars = [];
+    await drawInspector();
+    return;
+  }
+  const f = await link('F', debug.handle, debug.frame);
+  /* Positions count bytes. */
+  const raw = bytes.encode(f[0]), at = n => n === '' ? -1 : chars.decode(raw.slice(0, +n)).length;
+  /* Leave alone what is being typed, and the cursor. */
+  const text = f[0] || '"There is no source."', place = [debug.handle, debug.frame, f[1], f[2], text].join();
+  if (!frameCode.dirty && (place !== debug.place || text !== frameCode.value)) frameCode.set(text, at(f[1]), at(f[2]));
+  debug.place = place;
+  debug.vars = [];
+  for (let i = 3; i + 2 < f.length; i += 3) debug.vars.push({name: f[i], handle: f[i + 1], text: f[i + 2]});
+  for (const v of debug.vars) {
+    const row = el('tr', {}, el('td', {textContent: v.name}), el('td', {textContent: v.text, className: 'value'}));
+    row.ariaSelected = String(debug.inspect?.variable === v.name);
+    if (v.handle) { row.dataset.go = ''; row.tabIndex = 0; row.onclick = () => { debug.inspect = {variable: v.name, title: v.name, path: []}; run(loadFrame); }; row.onkeydown = e => { if (e.key === 'Enter') row.onclick(); }; }
+    rows.push(row);
+  }
+  fill($('variables'), rows);
+  await drawInspector();
+}
+
+/* It shows a variable, or a result, and from there on parts of parts. Paths
+ * are followed again after every step, so the values are current. */
+async function drawInspector() {
+  const i = debug.inspect;
+  let handle = i && (i.variable ? debug.vars.find(v => v.name === i.variable)?.handle : i.handle);
+  if (!handle) { fill($('crumbs'), []); fill($('parts'), [el('tr', {}, el('td', {className: 'empty', textContent: 'Choose a variable to look inside.'}))]); return; }
+  let o = await link('O', handle, 0, 100);
+  const read = () => { const r = []; for (let k = 3; k + 2 < o.length; k += 3) r.push({name: o[k], handle: o[k + 1], text: o[k + 2]}); return r; };
+  for (let k = 0; k < i.path.length; k++) {
+    const part = read().find(x => x.name === i.path[k]);
+    if (!part?.handle) { i.path.length = k; break; }
+    o = await link('O', part.handle, 0, 100);
+  }
+  fill($('crumbs'), [i.title, ...i.path].map((name, k) => el('button', {textContent: name, onclick: () => { i.path.length = k; run(drawInspector); }})));
+  const parts = read(), rows = [el('tr', {}, el('td', {textContent: o[0]}), el('td', {textContent: o[1], className: 'value'}))];
+  for (const x of parts) {
+    const row = el('tr', {}, el('td', {textContent: x.name}), el('td', {textContent: x.text, className: 'value'}));
+    if (x.handle) { row.dataset.go = ''; row.tabIndex = 0; row.onclick = () => { i.path.push(x.name); run(drawInspector); }; row.onkeydown = e => { if (e.key === 'Enter') row.onclick(); }; }
+    rows.push(row);
+  }
+  if (+o[2] > parts.length) rows.push(el('tr', {}, el('td', {className: 'empty', textContent: `and ${o[2] - parts.length} more`})));
+  fill($('parts'), rows);
+}
+
+async function act(action, frame = debug.frame ?? 0) {
+  const p = current();
+  if (!p) return;
+  message('frame-message', '');
+  await link('A', p.handle, p.stops, action, frame);
+  /* What was shown before need not be kept alive any longer. */
+  if (!debug.inspect?.handle) await link('H');
+  for (let i = 0; i < 25; i++) {
+    await loadProcesses();
+    const q = current();
+    if (!q || q.state === 'suspended' && action === 's' || q.stops !== p.stops && (stopped(q) || action === 'r')) break;
+    await sleep(i < 5 ? 10 : 50);
+  }
+  debug.seen = '';
+  await refreshDebugger();
+}
+/* A block goes on until its own end; its method is further down. */
+$('into').onclick = () => run(() => act('i'));
+$('over').onclick = () => run(() => act('v'));
+$('out').onclick = () => run(() => act('o'));
+$('resume').onclick = () => run(() => act('r'));
+$('suspend').onclick = () => run(() => act('s'));
+$('terminate').onclick = () => run(() => act('t'));
+function methodFrame() { /* a block cannot be restarted, but the method it is in can */
+  const at = debug.frames.findIndex(f => f.number === debug.frame), f = debug.frames[at];
+  if (!f?.block) return f;
+  return debug.frames.slice(at).find(x => !x.block && x.cls === f.cls && x.selector === f.selector);
+}
+async function restart() {
+  const f = methodFrame();
+  debug.place = '';
+  if (!f) throw new Error('The method this block belongs to has already ended. Choose another one to restart.');
+  frameCode.saved = frameCode.value;
+  await act('b', f.number);
+}
+$('restart').onclick = () => { if (!frameCode.dirty || confirm('Discard the changes in the debugger?')) run(restart); };
+function fixAndRestart() {
+  run(async () => {
+    const f = methodFrame();
+    if (!f || !stopped(current())) return;
+    if (!frameCode.dirty) return restart();
+    if (!f.selector) throw new Error('This was typed, so there is no method to change.');
+    const meta = f.cls.endsWith(' class'), cls = meta ? f.cls.slice(0, -6) : f.cls, side = meta ? 'c' : 'i', known = findMethod(cls, side, f.selector);
+    const [selector, notes] = (await post('/method', cls, side, known?.category || unfiled, frameCode.value)).split('\0');
+    await loadCode();
+    if (selector !== f.selector) { frameCode.saved = frameCode.value; throw new Error(`Accepted as a new method, ${selector}. ${f.selector} is as it was.`); }
+    await restart();
+    message('frame-message', notes);
+  });
+}
+$('frame-accept').onclick = fixAndRestart;
+
+/* ---- Evaluating ---- */
+let evaluation = Math.floor(Math.random() * 1e8);
+async function evaluate(text, process = '', frame = 0) {
+  const number = ++evaluation;
+  await link('E', number, process, frame, text);
+  for (let i = 0; ; i++) {
+    const r = await link('V', number);
+    if (r[0] === 'done') return {handle: r[1], text: r[2]};
+    if (r[0] === 'error') throw new Error(r[1]);
+    if (i > 40) return null;
+    await sleep(i < 10 ? 10 : 50);
+  }
+}
+$('frame-eval-go').onclick = () => run(async () => {
+  const text = $('frame-eval').value.trim();
+  if (!text) return;
+  const r = await evaluate(text, debug.handle, debug.frame ?? 0);
+  message('frame-message', r ? r.text : 'It is still running; see the processes.');
+  if (r?.handle) debug.inspect = {handle: r.handle, title: 'result', path: []};
+  await loadFrame();
+});
+$('frame-eval').onkeydown = e => { if (e.key === 'Enter') $('frame-eval-go').onclick(); };
+
+async function workspace(what) {
+  const a = space.area;
+  let from = a.selectionStart, to = a.selectionEnd;
+  if (from === to) { from = a.value.lastIndexOf('\n', from - 1) + 1; to = (a.value + '\n').indexOf('\n', to); }
+  const text = a.value.slice(from, to).trim();
+  if (!text) return;
+  message('workspace-message', '');
+  try {
+    const r = await evaluate(text);
+    if (!r) message('workspace-message', 'It is still running; see the processes.');
+    else if (what === 'print') { a.setRangeText(' ' + r.text, to, to, 'select'); a.focus(); space.draw(); localStorage.workspace = a.value; }
+    else if (what === 'inspect') { debug.inspect = r.handle ? {handle: r.handle, title: 'result', path: []} : null; tab('debugger'); await drawInspector(); if (!r.handle) message('workspace-message', r.text); }
+  } catch (e) { message('workspace-message', e.message, true); }
+}
+$('do-it').onclick = () => run(() => workspace('do'));
+$('print-it').onclick = () => run(() => workspace('print'));
+$('inspect-it').onclick = () => run(() => workspace('inspect'));
+space.area.addEventListener('keydown', e => {
+  const what = (e.ctrlKey || e.metaKey) && {d: 'do', p: 'print', i: 'inspect'}[e.key];
+  if (what) { e.preventDefault(); run(() => workspace(what)); }
+});
+space.area.addEventListener('input', () => { localStorage.workspace = space.value; });
+space.set(localStorage.workspace ?? '"Select code, or put the cursor in a line"\n3 + 4\nProcessor processes');
+
+addEventListener('keydown', e => {
+  const id = {F8: 'resume', F10: 'over', F11: 'into'}[e.key];
+  if (!id || $('debugger').hidden) return;
+  e.preventDefault();
+  if (!$(id).disabled) $(id).onclick();
+});
+addEventListener('beforeunload', e => { if (code.dirty || frameCode.dirty) e.preventDefault(); });
+addEventListener('pagehide', () => navigator.sendBeacon('/link/P', '0\0'));
+$('stop-at-errors').onchange = () => run(loadProcesses);
+
+/* ---- Keeping up ---- */
+let next = 0, stops = new Map();
+async function look() {
+  let events;
+  try { events = await fetch('/events?' + next); } catch { online = false; processes = []; status('mstlink is not running'); drawProcesses(); return; }
+  next = +events.headers.get('X-Next');
+  const text = await events.text(), out = $('output');
+  if (text) {
+    const end = out.scrollHeight - out.scrollTop - out.clientHeight < 30;
+    out.textContent = (out.textContent + text).slice(-60000);
+    if (end) out.scrollTop = out.scrollHeight;
+  }
+  online = events.headers.get('X-Board') === 'yes';
+  status(online ? 'Connected' : 'Waiting for the board');
+  if (events.headers.get('X-Code') !== codeVersion) await loadCode();
+  if (!online) { processes = []; drawProcesses(); return; }
+  await loadProcesses();
+  /* Whatever has just stopped is shown, unless something else is being looked at. */
+  const fresh = processes.find(p => p.state === 'halted' && stops.get(p.handle) !== p.stops);
+  stops = new Map(processes.map(p => [p.handle, p.stops]));
+  if (fresh && fresh.handle !== debug.handle && !code.dirty && !frameCode.dirty && !stopped(current())) {
+    Object.assign(debug, {handle: fresh.handle, seen: '', frame: null, inspect: null});
+    tab('debugger');
+    drawProcesses();
+  }
+  if (!$('debugger').hidden) await refreshDebugger();
+}
+function status(text) { $('board').textContent = text; $('board').classList.toggle('off', text !== 'Connected'); }
+
+tab('browser');
+(async () => { for (;;) { await run(look); await sleep(700); } })();
+}
+</script>
+</body>
+</html>

@@ -9,7 +9,8 @@ typedef struct { char *name, *text; } SourceFile;
 
 typedef struct {
     char cls[64], super[64], vars[MAX_NAMES];
-    size_t file; /* index of its SourceFile */
+    size_t file;       /* index of its SourceFile */
+    size_t start, end; /* where the definition is in there */
 } ClassDef;
 
 typedef struct { char name[64]; size_t file; } Global;
@@ -22,6 +23,7 @@ typedef struct {
     size_t file;       /* index of its SourceFile, */
     int line;          /* where it is in there: the line, */
     size_t start, end; /* and offsets, not counting space around it */
+    size_t section, section_end; /* from the ! of !X methodsFor: to after the last one */
     oop cls, selector, method; /* once compiled */
 } BuiltMethod;
 

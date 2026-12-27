@@ -1,0 +1,225 @@
+#!/usr/bin/env node
+/* Uses mstlink's web page in a headless Chrome, with a program running in
+ * build/mst. Needs node 22 and Chrome or Chromium; skipped without them.
+ *
+ *     tests/test_page.mjs [folder for screenshots] */
+import {spawn, spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '..'), shots = process.argv[2];
+const chrome = ['google-chrome', 'chromium', 'chromium-browser'].find(c => spawnSync('which', [c]).status === 0);
+if (!chrome || typeof WebSocket === 'undefined') { console.log('page: skipped, it needs Chrome and node 22'); process.exit(0); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const free = () => new Promise(r => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
+const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mst-page-')), code = path.join(folder, 'code');
+const children = [];
+const start = (cmd, args, stdio) => { const c = spawn(cmd, args, {cwd: folder, stdio}); children.push(c); return c; };
+let failures = 0, checks = 0;
+
+fs.mkdirSync(code);
+fs.writeFileSync(path.join(code, 'Motor.st'), `Object subclass: #Motor
+    instanceVariableNames: 'speed log'!
+
+!Motor methodsFor: 'running'!
+speed: n
+    speed := n!
+
+ramp: n
+    | step |
+    step := n // 4.
+    1 to: 4 do: [:i | self speed: i * step].
+    ^speed!
+
+safely: aBlock
+    ^aBlock ensure: [self speed: 0]! !
+
+!Motor methodsFor: 'broken'!
+start: n
+    | half |
+    half := n / 2.
+    half zork.
+    ^self ramp: half! !
+`);
+fs.writeFileSync(path.join(code, 'Main.st'), `Object subclass: #Main!
+Smalltalk at: #M put: nil!
+!Main class methodsFor: 'startup'!
+start
+    M := Motor new.
+    [true] whileTrue: [Smalltalk wait: 50]! !
+`);
+
+let ws, id = 0;
+const waiting = new Map(), problems = [];
+function cdp(method, params = {}) { return new Promise((ok, no) => { waiting.set(++id, {ok, no}); ws.send(JSON.stringify({id, method, params})); }); }
+async function js(expression) {
+  const r = await cdp('Runtime.evaluate', {expression, awaitPromise: true, returnByValue: true});
+  if (r.exceptionDetails) throw new Error(expression + ': ' + (r.exceptionDetails.exception?.description ?? r.exceptionDetails.text));
+  return r.result.value;
+}
+async function until(expression, what = expression) {
+  checks++;
+  const begun = Date.now();
+  for (const end = begun + 8000; Date.now() < end; await sleep(40)) if (await js(expression)) { if (process.env.TIMES) console.log(Date.now() - begun, what); return true; }
+  failures++;
+  console.log(`FAIL ${what}\n     why: ${await js(`document.getElementById('why').textContent + ' / ' + [...document.querySelectorAll('.message')].map(e => e.textContent).join(' / ') + ' / ' + document.getElementById('frames').textContent`)}`);
+  return false;
+}
+const click = name => js(`document.getElementById('${name}').click()`);
+const choose = (list, text) => js(`{ const li = [...document.querySelectorAll('#${list} li, #${list} tr')].find(e => e.textContent.trim().startsWith(${JSON.stringify(text)})); if (!li) throw new Error('no ${list} entry ${text}'); li.click(); }`);
+const has = (name, text) => `document.getElementById('${name}').textContent.includes(${JSON.stringify(text)})`;
+const type = (name, text) => js(`{ const a = document.getElementById('${name}'); a.value = ${JSON.stringify(text)}; a.dispatchEvent(new Event('input')); a.setSelectionRange(0, a.value.length); }`);
+const marked = text => `document.querySelector('#frame-code mark')?.parentElement.textContent && [...document.querySelectorAll('#frame-code mark')].map(e => e.textContent).join('') === ${JSON.stringify(text)}`;
+async function shot(name) {
+  if (!shots) return;
+  const r = await cdp('Page.captureScreenshot', {format: 'png'});
+  fs.writeFileSync(path.join(shots, name + '.png'), Buffer.from(r.data, 'base64'));
+}
+
+try {
+  const [port, web, debugPort] = [await free(), await free(), await free()];
+  spawnSync(path.join(root, 'build/mstc'), ['-b', path.join(root, 'build/base.img'), '-o', 'app.img', 'code/Motor.st', 'code/Main.st'], {cwd: folder});
+  start(path.join(root, 'build/mst'), ['-l', String(port), 'app.img'], ['pipe', 'ignore', 'inherit']);
+  await sleep(200);
+  start(path.join(root, 'build/mstlink'), ['-d', `localhost:${port}`, '-w', String(web), 'code'], ['pipe', 'ignore', 'inherit']);
+  start(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${folder}/chrome`, '--window-size=1280,860', 'about:blank'], 'ignore');
+  let page;
+  for (let i = 0; i < 100 && !page; i++) {
+    await sleep(100);
+    page = await fetch(`http://127.0.0.1:${debugPort}/json`).then(r => r.json()).then(l => l.find(p => p.type === 'page')).catch(() => null);
+  }
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise(r => { ws.onopen = r; });
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); m.error ? w.no(new Error(m.error.message)) : w.ok(m.result); }
+    if (m.method === 'Runtime.exceptionThrown') problems.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
+    if (m.method === 'Page.javascriptDialogOpening') cdp('Page.handleJavaScriptDialog', {accept: true});
+  };
+  await cdp('Runtime.enable');
+  await cdp('Page.enable');
+  await cdp('Page.navigate', {url: `http://localhost:${web}/`});
+
+  /* Browsing */
+  await until(`document.getElementById('board')?.textContent === 'Connected'`);
+  await until(has('classes', 'Motor'));
+  await choose('classes', 'Motor');
+  await until(has('categories', 'broken'));
+  await choose('selectors', 'ramp:');
+  await until(`document.getElementById('code-text').value.startsWith('ramp: n')`);
+  await until(`document.getElementById('category').value === 'running'`);
+  await shot('browser');
+  await click('senders');
+  await until(has('selectors', 'Motor>>start:'), 'senders');
+  await click('implementors');
+  await choose('selectors', 'Motor>>ramp:');
+
+  /* Changing a method, with a mistake first */
+  await type('code-text', 'ramp: n\n    ^zork');
+  await click('accept');
+  await until(has('code-message', 'undeclared variable zork'));
+  await type('code-text', 'ramp: n\n    "Steps!"\n    | step |\n    step := n // 4.\n    1 to: 4 do: [:i | self speed: i * step].\n    ^speed');
+  await click('accept');
+  await until(has('code-message', 'changed Motor>>ramp:'));
+  checks++;
+  if (!fs.readFileSync(path.join(code, 'Motor.st'), 'utf8').includes('"Steps!!"')) { failures++; console.log('FAIL the file has the change'); }
+
+  /* The workspace */
+  await type('workspace-text', '3 + 4');
+  await click('print-it');
+  await until(`document.getElementById('workspace-text').value === '3 + 4 7'`, 'print it');
+
+  /* An error in a process opens the debugger. */
+  await type('workspace-text', "p := [M safely: [M start: 9]] newProcess. p name: 'job'; resume");
+  await click('do-it');
+  await until(`!document.getElementById('debugger').hidden`, 'the debugger opens');
+  await until(has('why', 'not an integer'));
+  await until(marked('half := n / 2'), 'the statement is marked');
+  await until(has('variables', 'nil'));
+  await type('frame-eval', 'n + 1');
+  await click('frame-eval-go');
+  await until(has('frame-message', '10'), 'evaluate in a frame');
+  await choose('variables', 'self');
+  await until(has('parts', 'speed'), 'inspector');
+  await shot('error');
+
+  /* Fix it, twice, and go on step by step. */
+  await type('frame-code-text', 'start: n\n    | half |\n    half := n // 2.\n    half zork.\n    ^self ramp: half');
+  await click('frame-accept');
+  await until(marked('half := n // 2'), 'restarted');
+  await click('over');
+  await until(marked('half zork'));
+  await until(has('variables', 'half4'), 'the variable has its value');
+  await click('over');
+  await until(has('why', '#zork'));
+  await type('frame-code-text', 'start: n\n    | half |\n    half := n // 2.\n    ^self ramp: half');
+  await click('frame-accept');
+  await until(marked('half := n // 2'));
+  await click('over');
+  await until(marked('^self ramp: half'));
+  await click('into');
+  await until(marked('step := n // 4'));
+  await until(has('frames', 'Motor>>ramp:'));
+  await click('over');
+  await click('over');
+  await until(marked('self speed: i * step'), 'in the loop');
+  await until(has('variables', 'step1'));
+  await choose('variables', 'self');
+  await click('over');
+  await until(has('parts', 'speed1'), 'the inspector follows');
+  await shot('stepping');
+  await click('out');
+  await until(marked('^self ramp: half'), 'stepped out');
+  await click('resume');
+  await until(has('why', 'has ended'));
+  await type('workspace-text', 'M speed: 0; ramp: 8');
+  await click('print-it');
+  await until(`document.getElementById('workspace-text').value.endsWith(' 8')`, 'the fixed code');
+
+  /* A new class, a new method, another category, and away again */
+  await click('tab-browser');
+  await click('new-class');
+  await type('code-text', "Object subclass: #Pump instanceVariableNames: 'rate'");
+  await click('accept');
+  await until(has('classes', 'Pump'));
+  await until(has('code-message', 'added class Pump'));
+  await click('new-method');
+  await type('code-text', 'rate\n    ^rate');
+  await js(`document.getElementById('category').value = 'accessing'`);
+  await click('accept');
+  await until(has('code-message', 'added Pump>>rate'));
+  await js(`document.getElementById('category').value = 'private'`);
+  await click('accept');
+  await until(has('categories', 'private'));
+  checks++;
+  const pump = fs.readFileSync(path.join(code, 'Pump.st'), 'utf8');
+  if (pump !== "Object subclass: #Pump instanceVariableNames: 'rate'!\n\n!Pump methodsFor: 'private'!\nrate\n    ^rate! !\n") { failures++; console.log('FAIL Pump.st\n' + pump); }
+  await click('remove');
+  await until(has('code-message', 'removed Pump>>rate'));
+
+  /* When the page goes, so does the debugger. */
+  await type('workspace-text', "p := [[M zork] ensure: [M speed: 77]] newProcess. p name: 'last'; resume");
+  await click('do-it');
+  await until(`${has('why', '#zork')} && ${has('who', 'last')}`);
+  await cdp('Emulation.setDeviceMetricsOverride', {width: 400, height: 800, deviceScaleFactor: 1, mobile: true});
+  await until('document.documentElement.scrollWidth <= 400', 'it fits a phone');
+  await shot('narrow');
+  await cdp('Emulation.clearDeviceMetricsOverride');
+  await cdp('Page.navigate', {url: 'about:blank'});
+  await sleep(500);
+  const other = await fetch(`http://localhost:${web}/link/P`, {method: 'POST', body: '0\0'}).then(r => r.text());
+  checks++;
+  if (!/last\0\d+\0failed/.test(other)) { failures++; console.log('FAIL the process was let go: ' + JSON.stringify(other)); }
+} catch (e) {
+  failures++;
+  console.log('FAIL ' + e.stack);
+} finally {
+  for (const c of children) c.kill('SIGKILL');
+  await sleep(300);
+  fs.rmSync(folder, {recursive: true, force: true, maxRetries: 5});
+}
+for (const p of problems) { failures++; console.log('FAIL error in the page: ' + p); }
+console.log(`page: ${checks} checks, ${failures} failures`);
+process.exit(failures ? 1 : 0);

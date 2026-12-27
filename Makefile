@@ -25,8 +25,13 @@ build/base_image.c: build/mstc $(LIB)
 build/mst: $(CORE) $(HAL) src/main_linux.c build/base_image.c $(HEADERS) Makefile
 	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -o $@
 
-build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c build/base_image.c -o $@
+# The web page shows the base classes' categories, which are not in the image.
+build/lib.st: $(LIB) Makefile
+	@mkdir -p build
+	@cat $(LIB) > $@
+
+build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c tools/web.h tools/page.html build/lib.st build/base_image.c $(HEADERS) Makefile
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c build/base_image.c -o $@
 
 build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/blink/*.st))
@@ -38,7 +43,7 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@
 
 # Independent sections, run side by side by "make test".
-SECTIONS = debugger debugger-stress processes processes-stress link link-stress mstlink snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = debugger debugger-stress processes processes-stress link link-stress mstlink page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -52,6 +57,8 @@ run-debugger-stress run-processes-stress run-link-stress run-snippets-stress run
 	@./build/test_vm $* stress
 run-mstlink: build/mst build/mstlink
 	@python3 tests/test_mstlink.py
+run-page: build/mst build/mstlink build/base.img build/mstc
+	@if command -v node > /dev/null; then node tests/test_page.mjs; else echo "page: skipped, it needs node"; fi
 run-snippets-copied run-changes-copied: run-%-copied: build/test_vm
 	@./build/test_vm $* copied
 run-image: build/test_vm
