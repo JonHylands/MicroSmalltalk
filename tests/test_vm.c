@@ -2,6 +2,7 @@
  * An expected string starting with ! matches part of an error message. */
 #include "../src/hal.h"
 #include "../src/hal_linux.h"
+#include "../src/link.h"
 #include "../tools/build.h"
 
 #include <signal.h>
@@ -751,7 +752,7 @@ static void test_app(bool copy)
         {"(Object >> #isNil) source", "'isNil\n    ^false'"}, {"(SmallInteger >> #+) source", "nil"}, {"Knee >> #angle", "!does not define this method"},
         {"Leg >> #angle", "Leg>>#angle"}, {"Knee selectors size", "2"},
         /* Changing things that are in flash */
-        {"Leg compile: 'angle ^angle * 10'. k angle", "40"}, {"(Leg >> #angle) source", "nil"}, {"3 tripled", "9"},
+        {"Leg compile: 'angle ^angle * 10'. k angle", "40"}, {"(Leg >> #angle) source", "'angle ^angle * 10'"}, {"3 tripled", "9"},
         {"SmallInteger compile: 'tripled ^0'. 3 tripled", "0"}, {"Object compile: 'isNil ^7'. 3 isNil", "7"},
         {"Object compile: 'isNil ^false'. 3 isNil", "false"},
         {"Main words at: 1 put: 'uno'. Main words", "('uno' 'two')"}, {"(Main words at: 2) at: 1 put: $T. Main words", "('uno' 'Two')"},
@@ -1019,6 +1020,208 @@ static void test_snippets(void)
 /* test_vm section [normal|stress|copied] [fuzz rounds] [fuzz seed]
  * test_vm image [normal|stress] lib/...st Sections are
  * independent, so the Makefile runs them side by side. */
+/* ---- The live link ------------------------------------------------------- */
+
+static uint8_t link_buf[4000];
+static Link test_link;
+static char reply[20000];
+static size_t nreply;
+static void catch_reply(void *ctx, const char *s, size_t n)
+{
+    (void)ctx;
+    if (nreply + n < sizeof reply) memcpy(reply + nreply, s, n);
+    nreply += n;
+}
+
+static void feed_request(uint8_t op, const char *data, size_t n)
+{
+    uint8_t text[4];
+    uint32_t passed = 0;
+    nreply = 0;
+    link_send(catch_reply, NULL, 7, op, data, (uint32_t)n);
+    for (size_t i = 0; i < nreply; i++) passed += link_feed(&test_link, (uint8_t)reply[i], 0, text);
+    check(passed == 0 && link_ready(&test_link), "a packet arrives");
+    nreply = 0;
+}
+
+/* The answer's data with | for the zeros; "!" in front of an error. */
+static const char *answer_text(void)
+{
+    static uint8_t buf[sizeof reply];
+    static char text[sizeof reply + 2];
+    Link l = {.buf = buf, .cap = sizeof buf};
+    uint8_t passed[4];
+    for (size_t i = 0; i < nreply; i++) link_feed(&l, (uint8_t)reply[i], 0, passed);
+    check(link_ready(&l) && l.seq == 7, "an answer arrives");
+    char *p = text;
+    if (l.op == LINK_ERROR) *p++ = '!';
+    for (uint32_t i = 0; i < l.size; i++) *p++ = buf[i] ? (char)buf[i] : '|';
+    *p = 0;
+    return text;
+}
+
+static const char *ask(VM *vm, uint8_t op, const char *data, size_t n)
+{
+    feed_request(op, data, n);
+    link_serve(vm, &test_link, false, catch_reply, NULL);
+    return answer_text();
+}
+static void expect_answer(VM *vm, uint8_t op, const char *data, size_t n, const char *want)
+{
+    const char *got = ask(vm, op, data, n);
+    bool ok = want[0] == '!' ? got[0] == '!' && strstr(got, want + 1) : strcmp(got, want) == 0;
+    check(ok, data);
+    if (!ok) printf("     request %c, answer: %s\n", op, got);
+}
+#define ASK(op, data, want) expect_answer(vm, op, data, sizeof(data) - 1, want)
+
+static const char *serve_data;
+static size_t serve_size;
+static uint8_t serve_op;
+static int served;
+static void serve_test(void *ctx, VM *vm)
+{
+    (void)ctx;
+    served++;
+    feed_request(serve_op, serve_data, serve_size);
+    link_serve(vm, &test_link, true, catch_reply, NULL);
+}
+/* Run src with a request arriving in the middle of it. */
+static void expect_served(VM *vm, uint8_t op, const char *data, size_t n, const char *src, const char *want)
+{
+    serve_op = op;
+    serve_data = data;
+    serve_size = n;
+    served = 0;
+    oop result;
+    vm->request = false;
+    /* vm_eval leaves request alone, so it is served at the first chance. */
+    vm->request = true;
+    if (vm_eval(vm, src, strlen(src), &result)) {
+        nout = 0;
+        out[0] = 0;
+        print_oop(vm, result, capture, NULL);
+        check(strcmp(out, want) == 0, src);
+        if (strcmp(out, want) != 0) printf("     expected: %s\n", want);
+    } else {
+        check(want[0] == '!' && strstr(vm->error, want + 1), src);
+        if (want[0] != '!') printf("     error: %s\n", vm->error);
+    }
+    check(served == 1, "the request was served once");
+}
+#define SERVED(op, data, src, want) expect_served(vm, op, data, sizeof(data) - 1, src, want)
+
+static void test_link_requests(void)
+{
+    test_link = (Link){.buf = link_buf, .cap = sizeof link_buf};
+    VM *vm = new_vm(64 * 1024, 4096);
+    vm->serve = serve_test;
+
+    /* Text and packets on one line */
+    uint8_t text[4];
+    const char *mixed = "a\x01" "b\x01ms\x01msx";
+    char got[40];
+    size_t n = 0;
+    for (const char *p = mixed; *p; p++) {
+        uint32_t k = link_feed(&test_link, (uint8_t)*p, 0, text);
+        memcpy(got + n, text, k);
+        n += k;
+    }
+    check(n == strlen(mixed) && memcmp(got, mixed, n) == 0, "what only looks like a packet is passed on");
+    feed_request(LINK_INFO, "", 0);
+    link_send(catch_reply, NULL, 8, LINK_LIST, "x", 2);
+    for (size_t i = 0; i < nreply; i++) link_feed(&test_link, (uint8_t)reply[i], 0, text);
+    check(test_link.seq == 7 && test_link.op == LINK_INFO, "a second packet does not disturb a waiting one");
+    link_done(&test_link);
+    nreply = 0;
+    link_send(catch_reply, NULL, 9, LINK_LIST, "xyz", 4);
+    reply[11] ^= 4;
+    for (size_t i = 0; i < nreply; i++) link_feed(&test_link, (uint8_t)reply[i], 0, text);
+    check(!link_ready(&test_link), "a damaged packet is ignored");
+    for (size_t i = 0; i < 12; i++) link_feed(&test_link, (uint8_t)reply[i], 0, text);
+    check(link_feed(&test_link, 'q', 5000, text) == 1 && text[0] == 'q', "half a packet is given up after a while");
+
+    ASK(LINK_GLOBAL, "Total\0", "");
+    expect(vm, "Total", "nil");
+    ASK(LINK_CLASS, "Pump\0Object\0rate n\0", "");
+    ASK(LINK_LIST, "Pump\0", "Object|rate n|");
+    ASK(LINK_METHOD, "Pump\0i\0" "1\0rate ^rate\0", "");
+    ASK(LINK_METHOD, "Pump\0c\0" "1\0fast ^self new\0", "");
+    expect(vm, "Pump fast rate", "nil");
+    expect(vm, "(Pump >> #rate) source", "'rate ^rate'");
+    ASK(LINK_TYPED, "", "");
+    ASK(LINK_METHOD, "Pump\0i\0" "12\0oops\n    ^zork\0", "!line 13, column 6: undeclared variable zork");
+    ASK(LINK_METHOD, "Pomp\0i\0" "1\0a ^1\0", "!Pomp is not a class");
+    ASK(LINK_METHOD, "Pump\0i", "!bad request");
+    ASK('?', "", "!unknown request");
+    ASK(LINK_CLASS, "Pump\0Pump\0\0", "!cannot inherit from itself");
+    expect(vm, "Pump compile: 'rate ^7'", "#rate");
+    ASK(LINK_TYPED, "", "Pump|i|rate|rate ^7|");
+    ASK(LINK_METHOD, "Pump\0i\0" "1\0rate ^7\0", "");
+    ASK(LINK_TYPED, "", "");
+    ASK(LINK_REMOVE, "Pump\0i\0rate\0", "");
+    ASK(LINK_REMOVE, "Pump\0i\0rate\0", "");
+    expect(vm, "Pump new rate", "!doesNotUnderstand");
+    ASK(LINK_METHOD, "Object\0i\0" "1\0isNil ^3\0", "");
+    expect(vm, "4 isNil", "3");
+    ASK(LINK_REMOVE, "Object\0i\0isNil\0", "");
+    expect(vm, "4 isNil", "false");
+    check(strstr(ask(vm, LINK_LIST, "Object", 7), "|i|f|") != NULL, "methods of the firmware are marked");
+    check(strncmp(ask(vm, LINK_INFO, "", 0), "1|" MST_VERSION "|", 6) == 0, "info");
+    expect(vm, "Pump removeSelector: #nope", "!does not define");
+    expect(vm, "Pump compile: 'a ^1'. Pump compile: 'b ^2'. Pump removeSelector: #a. {Pump selectors. Pump new b}", "((#b) 2)");
+
+    /* While code runs */
+    expect(vm, "Object subclass: #Job instanceVariableNames: 'n'", "Job");
+    expect(vm, "Job compile: 'done ^false'. Job compile: 'run n := 0. [self done] whileFalse: [n := n + 1. (Array new: 3) at: 1 put: n]. ^n > 0'", "#run");
+    SERVED(LINK_METHOD, "Job\0i\0" "1\0done ^n > 50\0", "Job new run", "true");
+    expect(vm, "Job compile: 'done ^true'", "#done");
+    SERVED(LINK_METHOD, "Job\0i\0" "1\0run ^#new\0", "| j r | j := Job new. 1 to: 3 do: [:i | r := j run]. r", "#new");
+    expect(vm, "Job compile: 'done ^true'. Job compile: 'nap Smalltalk wait: 1. ^self done'", "#nap");
+    SERVED(LINK_METHOD, "Job\0i\0" "1\0done ^#woken\0", "Job new nap", "#woken");
+    /* A class changes shape under a running method. */
+    expect(vm, "Job compile: 'sum n := 0. 1 to: 30 do: [:i | n := n + i]. ^n'", "#sum");
+    SERVED(LINK_CLASS, "Job\0Object\0extra n\0", "Job new sum", "465");
+    SERVED(LINK_CLASS, "Job\0Object\0extra\0", "Job new sum", "!instance variable that was removed");
+    /* Errors in the request leave the program alone. */
+    SERVED(LINK_METHOD, "Job\0i\0" "1\0a ^((\0", "| x | x := 0. 1 to: 20 do: [:i | x := x + i]. x", "210");
+    check(answer_text()[0] == '!', "the error went to the link");
+    SERVED(LINK_REMOVE, "Job\0i\0sum\0", "| x | x := 0. #(1 2 3) do: [:i | 1 to: 2 do: [:k | x := x + i]]. x", "12");
+    vm_delete(vm);
+
+    /* Not much memory: requests may fail, but nothing breaks. */
+    vm = new_vm(9000, 800);
+    vm->serve = serve_test;
+    int refused = 0;
+    ask(vm, LINK_CLASS, "Big\0Object\0\0", 13);
+    for (int i = 0; i < 60; i++) {
+        char data[600];
+        int size = snprintf(data, sizeof data, "Big%ci%c1%cm%d ^'%0*d'", 0, 0, 0, i, 200, i) + 1;
+        refused += ask(vm, LINK_METHOD, data, (size_t)size)[0] == '!';
+    }
+    check(refused > 5 && refused < 55 && strstr(vm->error, "out of memory"), "the heap filled up");
+    expect(vm, "3 + 4", "7");
+    vm_delete(vm);
+
+    /* Nonsense */
+    vm = new_vm(64 * 1024, 4096);
+    static const char ops[] = "ILCGMRTx", *const words[] = {"Object", "Leg", "i", "c", "1", "x ^1", "x", "", "nil", "a b", "Object class", "y: z ^z x", "-1", "isNil", "Smalltalk"};
+    srand(5);
+    for (int i = 0; i < (stress ? 300 : 20000); i++) {
+        char data[200];
+        size_t size = 0;
+        for (int k = rand() % 6; k > 0; k--) {
+            const char *w = words[(size_t)rand() % (sizeof words / sizeof *words)];
+            memcpy(data + size, w, strlen(w) + 1);
+            size += strlen(w) + 1;
+        }
+        if (size && rand() % 8 == 0) size--;
+        ask(vm, (uint8_t)ops[(size_t)rand() % (sizeof ops - 1)], data, size);
+    }
+    expect(vm, "3 + 4", "7");
+    vm_delete(vm);
+}
+
 int main(int argc, char **argv)
 {
     const char *section = argc > 1 ? argv[1] : "";
@@ -1034,6 +1237,8 @@ int main(int argc, char **argv)
     }
     if (strcmp(section, "snippets") == 0) {
         test_snippets();
+    } else if (strcmp(section, "link") == 0) {
+        test_link_requests();
     } else if (strcmp(section, "gc") == 0) {
         VM *vm = stress ? NULL : new_vm(256 * 1024, 8192);
         if (vm) test_gc(vm); /* makes too much garbage for stress mode */

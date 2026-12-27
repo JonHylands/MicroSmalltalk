@@ -72,8 +72,10 @@ enum { CLASS_SUPER, CLASS_METHODS, CLASS_FORMAT, CLASS_INSTVARS, CLASS_NAME, CLA
 enum { ASSOC_KEY, ASSOC_VALUE, ASSOC_SIZE };
 
 /* CompiledMethod fields; literals follow, then bytecodes */
-enum { METHOD_SHAPE, METHOD_LIMITS, METHOD_SELECTOR, METHOD_CLASS, METHOD_FIXED };
-/* METHOD_SHAPE:  literals << 12 | args << 8 | temps (temps include args)
+enum { METHOD_SHAPE, METHOD_LIMITS, METHOD_SELECTOR, METHOD_CLASS, METHOD_SOURCE, METHOD_FIXED };
+/* METHOD_SOURCE: a String, or nil. For methods in an image it is nil, and the
+ *                source is in the image's SourceSection.
+ * METHOD_SHAPE:  1 << 24 if typed at the prompt | literals << 12 | args << 8 | temps (temps include args)
  * METHOD_LIMITS: primitive << 8 | maximum evaluation stack depth */
 
 /* BlockClosure fields. The code of a block is inside its method. */
@@ -86,6 +88,9 @@ enum {
     BLOCK_HOME_ID,    /* which tells whether that frame still exists */
     BLOCK_SIZE
 };
+
+#define METHOD_TYPED (1u << 24)
+#define SHAPE_LITS(shape) ((shape) >> 12 & 0xFFF)
 
 typedef struct {
     uint32_t nlits, nargs, ntemps, prim, maxstack;
@@ -154,7 +159,7 @@ extern const char *const special_names[SP_COUNT];
  * start of the structure they are in. */
 
 #define IMAGE_MAGIC 0x3154534Du /* MST1 */
-#define IMAGE_VERSION 1
+#define IMAGE_VERSION 2
 #define MAX_LAYERS 2
 
 typedef struct { uint32_t index, offset; } ImageEntry;
@@ -257,6 +262,11 @@ typedef struct VM {
     int line_offset;  /* added to line numbers in compile errors */
     bool in_string;   /* and that was inside a string or comment */
     volatile bool interrupt; /* set from outside to stop the running code */
+    volatile bool request;   /* set from outside to have serve called soon, */
+    void (*serve)(void *ctx, struct VM *vm); /* between two bytecodes. It must */
+    void *serve_ctx;                         /* not run Smalltalk code. */
+    bool keep_source; /* of methods that are compiled; off when building images */
+    bool from_link;   /* carrying out a request of mstlink */
 
     /* Global method cache; emptied whenever a method is installed */
     CacheEntry cache[CACHE_ENTRIES];
@@ -264,7 +274,7 @@ typedef struct VM {
     uint32_t prim_at, prim_at_put; /* numbers of the primitives that interpret() knows */
 
     /* Error recovery and output */
-    jmp_buf trap;
+    jmp_buf *trap;
     char error[200];
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;
@@ -324,6 +334,7 @@ oop intern_z(VM *vm, const char *s);
 uint32_t hash_bytes(const uint8_t *s, uint32_t n);
 oop idict_new(VM *vm);
 oop idict_get(const VM *vm, oop dict, oop key); /* OOP_NONE if absent */
+oop idict_remove(VM *vm, oop dict, oop key); /* the same */
 oop idict_put(VM *vm, oop dict, oop key, oop value); /* returns the dict, which may be new */
 
 /* gc.c */
@@ -334,6 +345,7 @@ bool gc_check(const VM *vm);
 
 /* interp.c */
 _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void serve_request(VM *vm);
 MethodInfo method_info(const VM *vm, oop method);
 oop vm_run(VM *vm, oop method, oop receiver);
 oop vm_perform(VM *vm, oop receiver, oop selector);
@@ -348,6 +360,9 @@ uint32_t image_abi(void);
 uint32_t image_checksum(const ImageHeader *h);
 bool image_load(VM *vm, const void *data, size_t size); /* false: see vm->error */
 oop method_source(VM *vm, oop method);
+uint32_t method_hash(const VM *vm, oop method); /* of its source; 0 if there is none */
+bool in_firmware(const VM *vm, oop o); /* not in the application bundle or made since */
+bool method_typed(const VM *vm, oop method); /* at the prompt, not known to the PC */
 
 /* prims.c
  * A primitive may push a frame instead of setting its result (set
@@ -359,6 +374,7 @@ void prim_init(VM *vm);
 uint32_t prim_table_hash(uint32_t h);
 void install_primitives(VM *vm);
 void install_method(VM *vm, oop cls, oop selector, oop method);
+void remove_method(VM *vm, oop cls, oop selector); /* brings back the one in the firmware, if any */
 
 /* compiler.c */
 oop compile_doit(VM *vm, const char *src, size_t n);
@@ -393,8 +409,12 @@ typedef struct {
      * the time; the heap itself is not fast. Must be zeroed. */
     void *(*alloc)(size_t bytes, bool fast);
     void (*dealloc)(void *p);
+    /* Optional: called in the middle of running code after vm->request is set.
+     * See link.h. */
+    void (*serve)(void *ctx, VM *vm);
+    void *serve_ctx;
 } VMConfig;
-#define MST_VERSION "0.6" /* 0.milestone */
+#define MST_VERSION "0.7" /* 0.milestone */
 
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
 void vm_delete(VM *vm);
@@ -410,6 +430,7 @@ bool vm_start(VM *vm);
  * only safe until the next allocation. */
 bool vm_eval(VM *vm, const char *src, size_t n, oop *result);
 bool vm_try(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx); /* catch vm_error */
+bool vm_inside(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx); /* the same, from serve */
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
 /* One REPL step: evaluate the text, write the result or the error. If the
  * text is unfinished, does nothing and answers REPL_MORE, unless `last`: the

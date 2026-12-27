@@ -17,6 +17,9 @@ typedef struct {
     oop cls, selector, method;
     const char *source;
     uint32_t length;
+    size_t file; /* index of its ClassFile, */
+    int line;    /* and where it starts there */
+    bool meta;
 } BuiltMethod;
 
 typedef struct {

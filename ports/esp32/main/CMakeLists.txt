@@ -1,5 +1,5 @@
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../../..)
-set(CORE objmem gc interp prims compiler print classes image api)
+set(CORE objmem gc interp prims compiler print classes image api link)
 list(TRANSFORM CORE PREPEND ${ROOT}/src/)
 list(TRANSFORM CORE APPEND .c)
 

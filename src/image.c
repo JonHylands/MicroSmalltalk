@@ -126,16 +126,73 @@ static void unpack(const SourceSection *s, const SourceEntry *e, uint8_t *out)
     }
 }
 
+static const SourceEntry *image_source(const VM *vm, oop method, const SourceSection **s)
+{
+    if (!om_permanent(vm, method >> 2)) return NULL;
+    for (uint32_t i = vm->nlayers; i-- > 0;) {
+        const SourceEntry *e = find_source(vm->layers[i], method >> 2, s);
+        if (e) return e;
+    }
+    return NULL;
+}
+
+uint32_t method_hash(const VM *vm, oop method)
+{
+    const SourceSection *s;
+    const SourceEntry *e = image_source(vm, method, &s);
+    oop own = om_get(vm, method, METHOD_SOURCE);
+    return e ? e->hash : own != OOP_NIL ? hash_bytes(om_bytes(vm, own), om_size(vm, own)) : 0;
+}
+
+bool method_typed(const VM *vm, oop method) { return ((uint32_t)oop_int(om_get(vm, method, METHOD_SHAPE)) & METHOD_TYPED) != 0; }
+
 /* A String, or nil if there is no source for this method. */
 oop method_source(VM *vm, oop method)
 {
-    for (uint32_t i = vm->nlayers; i-- > 0;) {
-        const SourceSection *s;
-        const SourceEntry *e = find_source(vm->layers[i], method >> 2, &s);
-        if (!e || !om_permanent(vm, method >> 2)) continue;
-        oop r = om_alloc(vm, vm->cls[C_String], FMT_BYTES, e->length);
-        unpack(s, e, om_bytes(vm, r));
-        return r;
+    const SourceSection *s;
+    const SourceEntry *e = image_source(vm, method, &s);
+    if (!e) return om_get(vm, method, METHOD_SOURCE);
+    oop r = om_alloc(vm, vm->cls[C_String], FMT_BYTES, e->length);
+    unpack(s, e, om_bytes(vm, r));
+    return r;
+}
+
+/* What the firmware image has at this object table index, or NULL. */
+static const ObjHeader *firmware_object(const VM *vm, oop o)
+{
+    const ImageHeader *h = vm->layers[0];
+    const ImageEntry *e = (const ImageEntry *)(h + 1);
+    uint32_t low = 0, high = h->nobjects; /* they are in order of index */
+    while (low < high) {
+        uint32_t mid = (low + high) / 2;
+        if (e[mid].index < o >> 2) low = mid + 1;
+        else high = mid;
     }
-    return OOP_NIL;
+    return low < h->nobjects && e[low].index == o >> 2 ? (const ObjHeader *)(const void *)((const uint8_t *)h + e[low].offset) : NULL;
+}
+bool in_firmware(const VM *vm, oop o) { return vm->nlayers && firmware_object(vm, o); }
+
+/* The method a class has in the firmware itself, or OOP_NONE. */
+static oop firmware_method(const VM *vm, oop cls, oop selector)
+{
+    const ObjHeader *h = vm->nlayers ? firmware_object(vm, cls) : NULL;
+    if (h) h = firmware_object(vm, ((const oop *)(h + 1))[CLASS_METHODS]);
+    for (uint32_t i = 1; h && i < h->info >> 8; i += 2) /* nil has no fields */
+        if (((const oop *)(h + 1))[i] == selector) return ((const oop *)(h + 1))[i + 1];
+    return OOP_NONE;
+}
+
+void remove_method(VM *vm, oop cls, oop selector)
+{
+    oop original = firmware_method(vm, cls, selector);
+    if (original != OOP_NONE) {
+        install_method(vm, cls, selector, original);
+        return;
+    }
+    oop dict = om_get(vm, cls, CLASS_METHODS);
+    if (dict == OOP_NIL || idict_get(vm, dict, selector) == OOP_NONE) return;
+    om_unshare(vm, cls);
+    dict = idict_remove(vm, dict, selector);
+    om_store(vm, cls, CLASS_METHODS, dict);
+    flush_cache(vm);
 }

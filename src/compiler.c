@@ -1184,14 +1184,20 @@ static void body(Compiler *c)
 static oop finish(Compiler *c, oop selector, uint32_t nargs)
 {
     VM *vm = c->vm;
+    bool keep = vm->keep_source && !c->doit, typed = keep && !vm->from_link;
+    oop source = OOP_NIL;
+    if (keep) source = new_string(vm, C_String, c->lx.src, (uint32_t)(c->lx.end - c->lx.src));
+    push(vm, source);
     uint32_t fixed = (METHOD_FIXED + c->nlits) * 4;
     oop m = om_alloc(vm, vm->cls[C_CompiledMethod], FMT_METHOD, fixed + c->ncode);
-    om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)(c->nlits << 12 | nargs << 8 | c->fn.maxslots)));
+    om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)((typed ? METHOD_TYPED : 0) | c->nlits << 12 | nargs << 8 | c->fn.maxslots)));
     om_store(vm, m, METHOD_LIMITS, int_oop((int32_t)c->fn.maxdepth));
     om_store(vm, m, METHOD_SELECTOR, selector);
     om_store(vm, m, METHOD_CLASS, c->cls);
+    om_store(vm, m, METHOD_SOURCE, source);
     for (uint32_t i = 0; i < c->nlits; i++) om_store(vm, m, METHOD_FIXED + i, c->lits[i]);
     memcpy(om_bytes(vm, m) + fixed, c->code, c->ncode);
+    vm->sp--;
     vm->compiler_lits = NULL;
     return m;
 }

@@ -13,10 +13,10 @@ initialize
     led := NeoPixel pin: 18
 
 blink
-    led red: 0 green: 20 blue: 0.
-    Smalltalk wait: 250.
+    led red: 0 green: 2 blue: 20.
+    Smalltalk wait: 125.
     led off.
-    Smalltalk wait: 250
+    Smalltalk wait: 125
 
 run
     "Until Ctrl-C. Then change blink, and run again."

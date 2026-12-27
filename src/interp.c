@@ -34,7 +34,7 @@ void vm_error(VM *vm, const char *fmt, ...)
     va_end(ap);
     vm->pinned = OOP_NONE;
     vm->compiler_lits = NULL;
-    longjmp(vm->trap, 1);
+    longjmp(*vm->trap, 1);
 }
 
 void push(VM *vm, oop o)
@@ -48,7 +48,7 @@ MethodInfo method_info(const VM *vm, oop m)
     uint32_t shape = (uint32_t)oop_int(om_get(vm, m, METHOD_SHAPE));
     uint32_t limits = (uint32_t)oop_int(om_get(vm, m, METHOD_LIMITS));
     return (MethodInfo){
-        .nlits = shape >> 12, .nargs = shape >> 8 & 0xF, .ntemps = shape & 0xFF,
+        .nlits = SHAPE_LITS(shape), .nargs = shape >> 8 & 0xF, .ntemps = shape & 0xFF,
         .prim = limits >> 8, .maxstack = limits & 0xFF,
     };
 }
@@ -123,6 +123,13 @@ static void check_interrupt(VM *vm)
     vm_error(vm, "interrupted");
 }
 
+/* Everything alive must be on the stack or in the frames. */
+void serve_request(VM *vm)
+{
+    vm->request = false;
+    if (vm->serve) vm->serve(vm->serve_ctx, vm);
+}
+
 static inline Frame *push_frame(VM *vm, oop method, uint32_t nargs, uint32_t ntemps, uint32_t maxstack, uint32_t code)
 {
     check_interrupt(vm);
@@ -137,7 +144,7 @@ static inline Frame *push_frame(VM *vm, oop method, uint32_t nargs, uint32_t nte
 }
 
 /* Bytecodes start after the literals. */
-static uint32_t code_start(uint32_t shape) { return (METHOD_FIXED + (shape >> 12)) * 4; }
+static uint32_t code_start(uint32_t shape) { return (METHOD_FIXED + SHAPE_LITS(shape)) * 4; }
 
 static inline void activate(VM *vm, oop method, uint32_t shape, uint32_t limits)
 {
@@ -290,6 +297,16 @@ static oop interpret(VM *vm)
 #define PUSH(x) (*sp = (x), sp++)
 #define TOP (sp[-1])
 
+/* Every loop comes here. */
+#define LOOPED() do { \
+        check_interrupt(vm); \
+        if (vm->request) { \
+            SAVE(); \
+            serve_request(vm); \
+            LOAD(); \
+        } \
+    } while (0)
+
     LOAD();
     for (;;) {
         switch ((Opcode)*ip++) {
@@ -407,8 +424,8 @@ static oop interpret(VM *vm)
                 sp -= 2;
                 ip += 3;
                 if (yes) break;
-                if (distance < 0) check_interrupt(vm);
                 ip += distance;
+                if (distance < 0) LOOPED();
                 break;
             }
             sp--;
@@ -483,8 +500,8 @@ static oop interpret(VM *vm)
                 else not_boolean(vm, v);
                 if (!jump) break;
             }
-            if (distance < 0) check_interrupt(vm); /* every loop comes here */
             ip += distance;
+            if (distance < 0) LOOPED();
             break;
         }
         case OP_RETURN_HOME: {

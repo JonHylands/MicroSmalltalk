@@ -34,7 +34,7 @@ static uint32_t pointer_count(const ObjHeader *h)
 {
     switch ((Format)(h->info & 0xF)) {
     case FMT_FIXED: case FMT_POINTERS: return h->info >> 8;
-    case FMT_METHOD: return METHOD_FIXED + ((uint32_t)oop_int(((const oop *)(h + 1))[METHOD_SHAPE]) >> 12);
+    case FMT_METHOD: return METHOD_FIXED + SHAPE_LITS((uint32_t)oop_int(((const oop *)(h + 1))[METHOD_SHAPE]));
     default: return 0;
     }
 }

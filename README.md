@@ -12,7 +12,7 @@ Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
 
 `mst` takes `-m` heap size in KB (default 256), `-o` object table entries (default
 8192), `-s` for a safe boot that loads the application but runs none of it, and
-`-r` to copy classes and method dictionaries to RAM.
+`-r` to copy classes and method dictionaries to RAM. `-l` is for `mstlink`, see below.
 
 ## Applications
 
@@ -59,8 +59,8 @@ Boards with octal PSRAM (usually 8 MB or more) need another build:
         -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.octal" build flash
 
 If the board runs something else that has taken over USB, hold BOOT and press RESET
-first. The prompt is on the chip's own USB port (GPIO 19 and 20): connect with any
-serial terminal. Applications stay in flash across firmware updates, but have to be
+first. The prompt is on the chip's own USB port (GPIO 19 and 20): connect with
+`build/mstlink` or any serial terminal. Applications stay in flash across firmware updates, but have to be
 rebuilt for the new firmware. Hold BOOT just after a reset to start without
 the application; that also happens after a crash.
 
@@ -75,12 +75,48 @@ Ctrl-C, compile the method, and start it again; its objects are still there:
     Blinker compile: 'blink led red: 20 green: 0 blue: 20. Smalltalk wait: 80. led off. Smalltalk wait: 80'
     Light run
 
-Changes made at the prompt last until the next reset.
+Changes made at the prompt last until the next reset. `mstlink` makes this easier.
 The VM is one FreeRTOS task with core 1 to itself. A second task on core 0 reads
 USB, so that Ctrl-C always gets through. `tests/run_on_board.py` runs the test
 snippets on a board that has no application.
 
-## Status: milestone 6
+## Working on a running board: mstlink
+
+    ./build/mstlink examples/blink
+
+This compares the class files with what is on the board and sends the methods
+that differ. After that it does so whenever a file is saved. The board compiles
+each method in the middle of whatever it is doing: the next call uses the new
+version, nothing restarts, and all objects are kept. New classes, changed
+instance variables and deleted methods are carried over too. If there is a mistake
+in a file, it is reported with its line, and nothing is sent.
+
+It is also a terminal for the prompt, since only one program can use the port at
+a time. Ctrl-X or Ctrl-] ends it. Give it all of the application's files or
+folders: a method on the board that is in none of them gets removed.
+
+Changes live in RAM. After a reset the board has what was flashed, and `mstlink`,
+if it is running, sends the changes again. To keep them, build and flash the
+application. A class-side `initialize` that is new or changed does not run until
+the next boot.
+
+What you compile at the board's own prompt is never silently overwritten. With `-p`
+it is written into the class files; with `-f` it is discarded in favor of the
+files. Without either, `mstlink` only says so, until you change that method in
+its file as well.
+
+Every change, in either direction, is first added to `changes.st`, in Smalltalk-80
+chunk format (`-l` for another name). `-1` sends the changes once and exits, for use
+in scripts and by other tools. `-d` chooses the device.
+
+The same works with a program running on Linux:
+
+    ./build/mst -l 4000 build/blink.img
+    ./build/mstlink -d localhost:4000 examples/blink      # in another terminal
+
+A change is taken in when the running code next repeats a loop or is in `wait:`.
+
+## Status: milestone 7
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -100,7 +136,7 @@ of an existing class alone. `doesNotUnderstand:`, `perform:`,
 
 Not yet: class-side instance variables, one-way `becomeForward:`,
 `allInstances`, `thisContext`, floats, LargeIntegers, processes, exceptions,
-`ensure:`, keeping the source of methods.
+`ensure:`.
 
 ## Source
 
@@ -117,9 +153,11 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/image.c` | Loading images, reading source code |
 | `src/api.c` | What a port uses: starting, evaluating, the REPL step |
 | `src/hal.h`, `src/hal_linux.c` | What a port provides for pins and time; a fake for Linux |
+| `src/link.c`, `src/link.h` | Requests from `mstlink`, and how they are packed |
 | `src/bootstrap.c` | Making the kernel classes from nothing (host only) |
 | `src/main_linux.c` | Linux front end |
 | `tools/build.c`, `tools/mstc.c` | Turning class files into images (host only) |
+| `tools/mstlink.c` | Keeping a running board up to date, and its terminal (host only) |
 | `lib/` | The base classes, in Smalltalk |
 | `examples/legs/` | A small application |
 | `examples/blink/` | Blinks the LED of a TinyS3 |

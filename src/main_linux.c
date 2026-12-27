@@ -1,15 +1,21 @@
 /* Linux front end: a REPL on stdin and stdout. */
 #define _POSIX_C_SOURCE 200809L
+#include "hal.h"
 #include "hal_linux.h"
+#include "link.h"
 #include "vm.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -31,6 +37,81 @@ static void log_hardware(const char *line)
 
 static VM *running;
 static void on_interrupt(int sig) { (void)sig; if (running) running->interrupt = true; }
+
+/* ---- For mstlink: a port on this computer only -------------------------- */
+
+static uint8_t link_buf[40000];
+static Link mst_link = {.buf = link_buf, .cap = sizeof link_buf};
+static int listener = -1, wake[2];
+static int client = -1; /* use __atomic for this one */
+
+static void send_client(void *ctx, const char *s, size_t n)
+{
+    (void)ctx;
+    while (n) {
+        ssize_t sent = send(__atomic_load_n(&client, __ATOMIC_ACQUIRE), s, n, MSG_NOSIGNAL);
+        if (sent <= 0) return;
+        s += sent;
+        n -= (size_t)sent;
+    }
+}
+
+static void serve_running(void *ctx, VM *vm) { (void)ctx; link_serve(vm, &mst_link, true, send_client, NULL); }
+
+static void *link_thread(void *ctx)
+{
+    VM *vm = ctx;
+    for (;;) {
+        int c = accept(listener, NULL, NULL);
+        if (c < 0) continue;
+        __atomic_store_n(&client, c, __ATOMIC_RELEASE);
+        uint8_t buf[4096], text[4];
+        for (ssize_t n; (n = recv(c, buf, sizeof buf, 0)) > 0;)
+            for (ssize_t i = 0; i < n; i++) {
+                bool before = link_ready(&mst_link);
+                link_feed(&mst_link, buf[i], (uint32_t)(hal_microseconds() / 1000), text);
+                if (before || !link_ready(&mst_link)) continue;
+                vm->request = true;
+                if (write(wake[1], "", 1) < 0) perror("link");
+            }
+        __atomic_store_n(&client, -1, __ATOMIC_RELEASE);
+        close(c);
+    }
+    return NULL;
+}
+
+static void start_link(VM *vm, uint32_t port)
+{
+    struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int on = 1;
+    pthread_t thread;
+    listener = socket(AF_INET, SOCK_STREAM, 0);
+    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+    if (listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof a) != 0 || listen(listener, 1) != 0 || pipe(wake) != 0) {
+        perror("cannot open the port for mstlink");
+        exit(1);
+    }
+    setvbuf(stdin, NULL, _IONBF, 0); /* so that poll knows about all input */
+    sigset_t interrupt, old; /* Ctrl-C is for the main thread */
+    sigemptyset(&interrupt);
+    sigaddset(&interrupt, SIGINT);
+    pthread_sigmask(SIG_BLOCK, &interrupt, &old);
+    if (pthread_create(&thread, NULL, link_thread, vm) != 0) exit(1);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
+/* Answer mstlink until there is something to read. False after Ctrl-C. */
+static bool wait_for_input(VM *vm)
+{
+    while (listener >= 0) {
+        struct pollfd p[2] = {{STDIN_FILENO, POLLIN, 0}, {wake[0], POLLIN, 0}};
+        char c;
+        if (poll(p, 2, -1) < 0) return false;
+        if (p[1].revents && read(wake[0], &c, 1) == 1) link_serve(vm, &mst_link, false, send_client, NULL);
+        if (p[0].revents) return true;
+    }
+    return true;
+}
 
 static uint32_t number_arg(const char *s, uint32_t max)
 {
@@ -58,12 +139,14 @@ static const void *map_file(const char *path, size_t *size)
 
 int main(int argc, char **argv)
 {
-    VMConfig cfg = {.heap_bytes = 256 * 1024, .ot_entries = 8192, .write = write_stdout};
+    VMConfig cfg = {.heap_bytes = 256 * 1024, .ot_entries = 8192, .write = write_stdout, .serve = serve_running};
+    uint32_t port = 0;
     bool safe = false, copy = false;
     int opt;
-    while ((opt = getopt(argc, argv, "m:o:srv")) != -1) {
+    while ((opt = getopt(argc, argv, "m:o:l:srv")) != -1) {
         if (opt == 'm') cfg.heap_bytes = number_arg(optarg, 1024 * 1024) * 1024;
         else if (opt == 'o') cfg.ot_entries = number_arg(optarg, 1u << 24);
+        else if (opt == 'l') port = number_arg(optarg, 65535);
         else if (opt == 's') safe = true;
         else if (opt == 'r') copy = true;
         else if (opt == 'v') hal_log = log_hardware;
@@ -72,6 +155,7 @@ int main(int argc, char **argv)
     if (optind < argc - 1 || optind > argc) {
         fprintf(stderr, "usage: %s [options] [bundle]\n"
                         "  -m KB       heap size\n  -o entries  object table size\n"
+                        "  -l port     let mstlink on this computer connect to this port\n"
                         "  -s          safe boot: load the bundle but run none of it\n"
                         "  -r          copy classes and method dictionaries to RAM\n"
                         "  -v          show what the pretend hardware does\n", argv[0]);
@@ -100,6 +184,7 @@ int main(int argc, char **argv)
         printf("MicroSmalltalk v" MST_VERSION " on " __DATE__ "; Linux\n"
                "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
                vm->heap_used / 1024, vm->heap_size / 1024, vm->ot_live, vm->ot_size);
+    if (port) start_link(vm, port);
     if (!safe && !vm_start(vm)) ok = false;
 
     fflush(stdout);
@@ -110,7 +195,7 @@ int main(int argc, char **argv)
         if (tty) fputs(prompt_string(&prompt), stdout);
         fflush(stdout);
         errno = 0;
-        ssize_t n = getline(&line, &size, stdin);
+        ssize_t n = wait_for_input(vm) ? getline(&line, &size, stdin) : -1;
         if (n < 0 && errno == EINTR) { /* Ctrl-C */
             clearerr(stdin);
             puts("");

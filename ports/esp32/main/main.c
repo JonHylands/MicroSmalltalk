@@ -52,6 +52,10 @@ static const char *safe_boot_reason(void)
     return gpio_get_level(BOOT_BUTTON) == 0 ? "the BOOT button is held down" : NULL;
 }
 
+static Link packets; /* from mstlink */
+static void serve_running(void *ctx, VM *vm) { link_serve(vm, &packets, true, console_write_raw, NULL); }
+static void serve_idle(VM *vm) { link_serve(vm, &packets, false, console_write_raw, NULL); }
+
 static void header(const VM *vm)
 {
     char text[240];
@@ -71,6 +75,7 @@ static void run(void *arg)
         .heap_bytes = psram ? psram / 2 : 96 * 1024,
         .ot_entries = psram ? 32768 : 4096,
         .write = console_write, .alloc = alloc, .dealloc = heap_caps_free,
+        .serve = serve_running,
     };
     VM *vm = vm_new(&cfg);
     if (!vm || !vm_load(vm, mst_base_image, mst_base_image_size)) {
@@ -81,6 +86,7 @@ static void run(void *arg)
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
     }
+    console_idle(vm, serve_idle);
     console_attach(vm);
 
     size_t size;
@@ -122,6 +128,9 @@ static void run(void *arg)
 
 void app_main(void)
 {
-    console_init();
+    packets.cap = 36 * 1024;
+    packets.buf = alloc(packets.cap, false);
+    if (!packets.buf) packets.cap = 0;
+    console_init(&packets);
     if (xTaskCreatePinnedToCore(run, "smalltalk", VM_STACK, NULL, 5, NULL, 1) != pdPASS) say("no memory for the Smalltalk task\n");
 }

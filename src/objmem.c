@@ -30,14 +30,16 @@ void om_free(VM *vm)
 
 /* Running code cannot use the last of the memory. The prompt can, so that
  * after "out of memory" there is room to compile "big := nil". */
+/* The reserve is for the prompt, to recover with. */
+static bool may_use_all(const VM *vm) { return !vm->nframes && !vm->from_link; }
 static bool heap_fits(const VM *vm, uint32_t bytes)
 {
-    uint32_t reserve = vm->nframes ? RESERVE_BYTES : 0, avail = vm->heap_size - vm->heap_used;
+    uint32_t reserve = may_use_all(vm) ? 0 : RESERVE_BYTES, avail = vm->heap_size - vm->heap_used;
     return avail >= reserve && avail - reserve >= bytes;
 }
 static bool table_fits(const VM *vm) /* ot_live leaves out entry 0 */
 {
-    return vm->ot_live + 1 + (vm->nframes ? RESERVE_OBJECTS : 0) < vm->ot_size;
+    return vm->ot_live + 1 + (may_use_all(vm) ? 0 : RESERVE_OBJECTS) < vm->ot_size;
 }
 
 oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
@@ -188,6 +190,26 @@ oop idict_get(const VM *vm, oop dict, oop key)
 {
     uint32_t s = idict_slot(vm, dict, key);
     return om_get(vm, dict, s) == key ? om_get(vm, dict, s + 1) : OOP_NONE;
+}
+
+/* Into a new dictionary, because gaps would end searches early. */
+oop idict_remove(VM *vm, oop dict, oop key)
+{
+    uint32_t cap = (om_size(vm, dict) - 1) / 2, tally = 0;
+    push(vm, dict);
+    push(vm, key);
+    oop d = idict_alloc(vm, cap);
+    vm->sp -= 2;
+    for (uint32_t i = 0; i < cap; i++) {
+        oop k = om_get(vm, dict, 1 + i * 2);
+        if (k == OOP_NIL || k == key) continue;
+        uint32_t t = idict_slot(vm, d, k);
+        om_store(vm, d, t, k);
+        om_store(vm, d, t + 1, om_get(vm, dict, 2 + i * 2));
+        tally++;
+    }
+    om_store(vm, d, 0, int_oop((int32_t)tally));
+    return d;
 }
 
 oop idict_put(VM *vm, oop dict, oop key, oop value)

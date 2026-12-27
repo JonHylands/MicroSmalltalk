@@ -114,7 +114,7 @@ static void compile_job(VM *vm, void *ctx)
     oop cls = find_class(vm, job->file->cls);
     if (job->meta) cls = class_of(vm, cls);
     oop m = compile_method(vm, cls, job->src, job->n);
-    job->result = (BuiltMethod){cls, om_get(vm, m, METHOD_SELECTOR), m, job->src, (uint32_t)job->n};
+    job->result = (BuiltMethod){cls, om_get(vm, m, METHOD_SELECTOR), m, job->src, (uint32_t)job->n, 0, 0, job->meta};
 }
 
 /* A method starts at the left margin and runs until the next line that has
@@ -162,6 +162,8 @@ static bool compile_methods(Builder *b, const ClassFile *f)
             if (b->methods[i].cls == job.result.cls && b->methods[i].selector == job.result.selector)
                 return fail(b, "%s: line %d: this method is defined twice", f->name, line);
         b->methods = check_alloc(realloc(b->methods, (b->nmethods + 1) * sizeof *b->methods));
+        job.result.file = (size_t)(f - b->files);
+        job.result.line = line;
         b->methods[b->nmethods++] = job.result;
         p = *end ? end + 1 : end;
         line += lines;
@@ -186,6 +188,7 @@ static void make_boot_list(VM *vm, void *ctx)
 
 bool build_compile(Builder *b)
 {
+    b->vm->keep_source = false; /* b->methods refers to it */
     for (size_t i = 0; i < b->nfiles; i++)
         for (size_t k = 0; k < i; k++)
             if (!b->files[i].extend && !b->files[k].extend && strcmp(b->files[i].cls, b->files[k].cls) == 0)

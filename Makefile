@@ -1,16 +1,16 @@
 CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror
 # The VM itself, as it runs on a chip
-CORE = src/objmem.c src/gc.c src/interp.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c
+CORE = src/objmem.c src/gc.c src/interp.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c
 # The pretend hardware used on Linux
 HAL = src/hal_linux.c
 # Added on the host, to build images
 HOST = src/bootstrap.c tools/build.c
-HEADERS = src/vm.h src/hal.h src/hal_linux.h tools/build.h
+HEADERS = src/vm.h src/link.h src/hal.h src/hal_linux.h tools/build.h
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst build/legs.img build/blink.img
+all: build/mst build/mstlink build/legs.img build/blink.img
 
 build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
@@ -23,7 +23,10 @@ build/base_image.c: build/mstc $(LIB)
 	@./build/mstc -c -o $@ $(LIB) > /dev/null
 
 build/mst: $(CORE) $(HAL) src/main_linux.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -pthread -o $@
+
+build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c build/base_image.c $(HEADERS) Makefile
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c build/base_image.c -o $@
 
 build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/blink/*.st))
@@ -35,18 +38,20 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@
 
 # Independent sections, run side by side by "make test".
-SECTIONS = snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = link link-stress mstlink snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
-test: build/test_vm
+test: build/test_vm build/mst build/mstlink
 	@$(MAKE) --no-print-directory -k -O -j$(JOBS) $(SECTIONS:%=run-%)
 	@echo "all sections passed"
 
-run-snippets run-gc run-changes run-exhaustion: run-%: build/test_vm
+run-link run-snippets run-gc run-changes run-exhaustion: run-%: build/test_vm
 	@./build/test_vm $*
-run-snippets-stress run-gc-stress run-changes-stress run-exhaustion-stress: run-%-stress: build/test_vm
+run-link-stress run-snippets-stress run-gc-stress run-changes-stress run-exhaustion-stress: run-%-stress: build/test_vm
 	@./build/test_vm $* stress
+run-mstlink: build/mst build/mstlink
+	@python3 tests/test_mstlink.py
 run-snippets-copied run-changes-copied: run-%-copied: build/test_vm
 	@./build/test_vm $* copied
 run-image: build/test_vm

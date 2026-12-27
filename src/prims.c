@@ -375,6 +375,15 @@ PRIM(p_selectors)
 
 PRIM(p_source) { ANSWER(method_source(vm, args[0])); }
 
+PRIM(p_removeSelector)
+{
+    if (class_of(vm, args[1]) != vm->cls[C_Symbol]) FAIL("argument must be a Symbol");
+    oop dict = om_get(vm, args[0], CLASS_METHODS);
+    if (dict == OOP_NIL || idict_get(vm, dict, args[1]) == OOP_NONE) FAIL("the class does not define this method itself");
+    remove_method(vm, args[0], args[1]);
+    ANSWER(args[0]);
+}
+
 /* ---- Blocks ------------------------------------------------------------ */
 
 #define VALUE(name, argc) PRIM(name) { (void)args; (void)result; activate_block(vm, argc); return true; }
@@ -469,12 +478,13 @@ PRIM(p_neoPixels)
 PRIM(p_milliseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() / 1000 & 0x3FFFFFFF))); }
 PRIM(p_microseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() & 0x3FFFFFFF))); }
 
-/* In short naps, so that Ctrl-C works. */
+/* In short naps, so that Ctrl-C and mstlink work. */
 PRIM(p_wait)
 {
     if (!is_int(args[1]) || oop_int(args[1]) < 0) FAIL("milliseconds must be a number");
     uint64_t end = hal_microseconds() + (uint64_t)oop_int(args[1]) * 1000;
     for (uint64_t now; !vm->interrupt && (now = hal_microseconds()) < end;) {
+        if (vm->request) serve_request(vm);
         uint64_t left = (end - now + 999) / 1000;
         hal_sleep(left > 20 ? 20 : (uint32_t)left);
     }
@@ -540,6 +550,7 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Class, "subclass:instanceVariableNames:", p_subclass},
     {C_Behavior, ">>", p_methodAt},
     {C_Behavior, "selectors", p_selectors},
+    {C_Behavior, "removeSelector:", p_removeSelector},
     {C_CompiledMethod, "source", p_source},
     {C_BlockClosure, "value", p_value0},
     {C_BlockClosure, "value:", p_value1},
@@ -603,6 +614,7 @@ void install_primitives(VM *vm)
         om_store(vm, m, METHOD_LIMITS, int_oop((int32_t)((i + 1) << 8)));
         om_store(vm, m, METHOD_SELECTOR, sel);
         om_store(vm, m, METHOD_CLASS, cls);
+        om_store(vm, m, METHOD_SOURCE, OOP_NIL);
         install_method(vm, cls, sel, m);
     }
 }

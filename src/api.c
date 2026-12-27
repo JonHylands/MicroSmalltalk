@@ -21,6 +21,9 @@ VM *vm_new(const VMConfig *cfg)
     vm->write = cfg->write;
     vm->write_ctx = cfg->write_ctx;
     vm->gc_stress = cfg->gc_stress;
+    vm->serve = cfg->serve;
+    vm->serve_ctx = cfg->serve_ctx;
+    vm->keep_source = true;
     prim_init(vm);
     if (!om_init(vm, cfg->heap_bytes, cfg->ot_entries)) {
         vm_delete(vm);
@@ -41,7 +44,9 @@ bool vm_eval(VM *vm, const char *src, size_t n, oop *result)
 {
     vm->sp = vm->nframes = 0;
     vm->interrupt = vm->incomplete = vm->in_string = false;
-    if (setjmp(vm->trap)) return false;
+    jmp_buf here;
+    vm->trap = &here;
+    if (setjmp(here)) return false;
     *result = vm_run(vm, compile_doit(vm, src, n), OOP_NIL);
     return true;
 }
@@ -50,9 +55,34 @@ bool vm_try(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx)
 {
     vm->sp = vm->nframes = 0;
     vm->interrupt = false;
-    if (setjmp(vm->trap)) return false;
+    jmp_buf here;
+    vm->trap = &here;
+    if (setjmp(here)) return false;
     fn(vm, ctx);
     return true;
+}
+
+static bool try_here(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx)
+{
+    jmp_buf here;
+    vm->trap = &here;
+    if (setjmp(here)) return false;
+    fn(vm, ctx);
+    return true;
+}
+
+bool vm_inside(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx)
+{
+    jmp_buf *trap = vm->trap;
+    uint32_t sp = vm->sp, nframes = vm->nframes;
+    bool incomplete = vm->incomplete, in_string = vm->in_string;
+    bool ok = try_here(vm, fn, ctx);
+    vm->trap = trap;
+    vm->sp = sp;
+    vm->nframes = nframes;
+    vm->incomplete = incomplete;
+    vm->in_string = in_string;
+    return ok;
 }
 
 typedef struct { const char *cls, *src; } Definition;
