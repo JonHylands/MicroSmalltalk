@@ -86,7 +86,8 @@ nothing can resume a failed process, unless a debugger is connected (see below).
 up, or has to wait for something in doing so (`state` is `#terminating` then). A second
 `terminate` does not wait. A reset or a crash of the VM cleans up nothing.
 
-A collection holds up all processes.
+A garbage collection holds up all processes. The frequent ones, of new objects, are
+short; one of everything is not.
 
 ## ESP32-S3
 
@@ -301,14 +302,19 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
   so `Object class superclass` is `ProtoObject class`.
 - `new` does not send `initialize`.
 - The collector marks, then slides the survivors together, so free memory is
-  always one piece and allocation is a pointer bump. It runs when memory or
-  table entries run out. Marking uses a small fixed stack; if it overflows, the
+  always one piece and allocation is a pointer bump. Small objects start out in a
+  small memory of their own (`young_bytes`; on the ESP32-S3, 32 KB inside the chip).
+  When that is full only it is collected, and what survives twice becomes old.
+  Everything is collected only when the old objects need room, or by `Smalltalk
+  garbageCollect`; that still takes a long time if there are many objects. Marking uses a small fixed stack; if it overflows, the
   heap is rescanned.
 - Running code cannot use the last 1 KB and 32 objects, so that the prompt can
   still compile `big := nil` after running out of memory.
 - Symbols are never collected.
-- `om_store` is the only way to put a reference into an existing object, so a
-  write barrier has one home.
+- `om_store` is the only way to put a reference into an existing object (and
+  `om_set_class` its class). They notice old objects that refer to young ones, so that
+  collecting the young does not have to look at all the others. The list of those can
+  hold 256; if there are more, the whole object table is searched for them once.
 
 ## Rules for C code
 
@@ -320,7 +326,7 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 - Before storing into an object that may not be new, call `om_unshare`; it may be
   in flash. It can collect, like an allocation. `om_store` checks.
 - `compile:` reads its source in place, so it pins that String (`vm->pinned`).
-- Stress mode (`gc_stress`) collects at every allocation and moves the whole heap
+- Stress mode (`gc_stress`) collects at every allocation and moves all objects
   to new memory, so AddressSanitizer catches mistakes with these rules. New
   primitives need a test that runs in it.
 - Adding a bytecode means adding its length to `operand_bytes`, because changing a

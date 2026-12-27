@@ -50,7 +50,7 @@ bool image_load(VM *vm, const void *data, size_t size)
     if (vm->nlayers == 0 && h->parent != 0) return refuse(vm, "this is an application bundle; it needs the firmware image under it");
     if (vm->nlayers == 1 && h->parent != vm->layers[0]->checksum)
         return refuse(vm, h->parent ? "the bundle was built for other firmware; build it again" : "this is a firmware image, not an application bundle");
-    if (vm->nlayers >= MAX_LAYERS || vm->heap_used) return refuse(vm, "too late to load an image");
+    if (vm->nlayers >= MAX_LAYERS || vm->heap_used || vm->young_used) return refuse(vm, "too late to load an image");
     if (h->ot_used + RESERVE_OBJECTS + 1 > vm->ot_size) return refuse(vm, "the object table is too small for this image");
 
     const ImageEntry *e = (const ImageEntry *)(h + 1);

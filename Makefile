@@ -43,7 +43,7 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@
 
 # Independent sections, run side by side by "make test".
-SECTIONS = debugger debugger-stress processes processes-stress link link-stress mstlink page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -61,6 +61,8 @@ run-page: build/mst build/mstlink build/base.img build/mstc
 	@if command -v node > /dev/null; then node tests/test_page.mjs; else echo "page: skipped, it needs node"; fi
 run-snippets-copied run-changes-copied: run-%-copied: build/test_vm
 	@./build/test_vm $* copied
+run-gc-flat run-snippets-flat run-exhaustion-flat: run-%-flat: build/test_vm
+	@./build/test_vm $* flat
 run-image: build/test_vm
 	@./build/test_vm image normal $(LIB)
 run-image-stress: build/test_vm

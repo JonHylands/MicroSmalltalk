@@ -26,7 +26,7 @@ VM *vm_new(const VMConfig *cfg)
     vm->serve_ctx = cfg->serve_ctx;
     vm->keep_source = true;
     prim_init(vm);
-    if (!om_init(vm, cfg->heap_bytes, cfg->ot_entries)) {
+    if (!om_init(vm, (uint32_t)cfg->heap_bytes, (uint32_t)cfg->young_bytes, (uint32_t)cfg->ot_entries)) {
         vm_delete(vm);
         return NULL;
     }

@@ -62,7 +62,7 @@ static void header(const VM *vm)
              "\nMicroSmalltalk v" MST_VERSION " on " __DATE__ "; ESP32-S3 with %u MB PSRAM\n"
              "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-B shows this again.\n",
              (unsigned)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) + (1 << 19)) >> 20,
-             (unsigned)(vm->heap_used / 1024), (unsigned)(vm->heap_size / 1024), (unsigned)vm->ot_live, (unsigned)vm->ot_size);
+             (unsigned)((vm->heap_used + vm->young_used) / 1024), (unsigned)((vm->heap_size + vm->young_size) / 1024), (unsigned)vm->ot_live, (unsigned)vm->ot_size);
     say(text);
 }
 
@@ -72,6 +72,7 @@ static void run(void *arg)
     size_t psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
     VMConfig cfg = {
         .heap_bytes = psram ? psram / 2 : 96 * 1024,
+        .young_bytes = 32 * 1024,
         .ot_entries = psram ? 32768 : 4096,
         .write = console_write, .alloc = alloc, .dealloc = heap_caps_free,
         .serve = serve_running,

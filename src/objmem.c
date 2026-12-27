@@ -1,7 +1,7 @@
 /* Object memory: object table, allocation, symbols, identity dictionaries.
  *
- * om_alloc is the only allocator; it bumps a pointer, and collects when
- * memory or table entries run out. om_store is the only way to put a
+ * om_alloc is the only allocator; it bumps a pointer, for young or, if they
+ * are large, for old objects, and collects when memory or table entries run out. om_store is the only way to put a
  * reference into an existing object.
  */
 #include "vm.h"
@@ -9,13 +9,15 @@
 #include <assert.h>
 #include <string.h>
 
-bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries)
+bool om_init(VM *vm, uint32_t heap_bytes, uint32_t young_bytes, uint32_t ot_entries)
 {
     if (ot_entries < 8 || ot_entries > (1u << 30)) return false;
     vm->heap_size = heap_bytes & ~3u;
     vm->ot_size = ot_entries;
     vm->ot_used = 4; /* unused, nil, true, false */
     vm->heap = vm->alloc(vm->heap_size ? vm->heap_size : 4, false);
+    vm->young = young_bytes >= 256 ? vm->alloc(young_bytes & ~3u, true) : NULL;
+    if (vm->young) vm->young_size = young_bytes & ~3u; /* it also works without */
     vm->ot = vm->alloc(ot_entries * sizeof *vm->ot, true);
     vm->permanent = vm->alloc(ot_entries / 8 + 1, true);
     return vm->heap && vm->ot && vm->permanent;
@@ -24,6 +26,7 @@ bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries)
 void om_free(VM *vm)
 {
     vm->dealloc(vm->heap);
+    if (vm->young) vm->dealloc(vm->young);
     vm->dealloc(vm->ot);
     vm->dealloc(vm->permanent);
 }
@@ -42,18 +45,36 @@ static bool table_fits(const VM *vm) /* ot_live leaves out entry 0 */
     return vm->ot_live + 1 + (may_use_all(vm) ? 0 : RESERVE_OBJECTS) < vm->ot_size;
 }
 
+static bool young_fits(const VM *vm, uint32_t bytes) { return vm->young_size - vm->young_used >= bytes + 4; }
+
+/* Collect as little as is enough. */
+static void make_room(VM *vm, uint32_t bytes, bool small)
+{
+    /* Whatever survives may have to move to the old objects. */
+    bool can = vm->heap_size - vm->heap_used >= vm->young_used + RESERVE_BYTES;
+    if (vm->young_used && can && (small || heap_fits(vm, bytes))) {
+        gc_scavenge(vm);
+        if (table_fits(vm) && ((small && young_fits(vm, bytes)) || heap_fits(vm, bytes))) return;
+    }
+    gc_collect(vm);
+}
+
 oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
 {
     if (size > MAX_OBJ_SIZE) vm_error(vm, "object too large");
     bool oops = fmt == FMT_FIXED || fmt == FMT_POINTERS;
     uint32_t bytes = oops ? size * 4 : (size + 3) & ~3u;
     uint32_t total = (uint32_t)sizeof(ObjHeader) + bytes;
-    if (vm->gc_stress || !heap_fits(vm, total) || !table_fits(vm)) gc_collect(vm);
-    if (!heap_fits(vm, total)) vm_error(vm, "out of memory: heap is full");
+    bool small = total + 4 <= vm->young_size / 4; /* others are not worth moving */
+    if (vm->gc_stress) gc_stressed(vm);
+    if (!table_fits(vm) || !(small ? young_fits(vm, total) : heap_fits(vm, total))) make_room(vm, total, small);
+    bool young = small && young_fits(vm, total);
+    if (!young && !heap_fits(vm, total)) vm_error(vm, "out of memory: heap is full");
     if (!table_fits(vm)) vm_error(vm, "out of memory: object table is full");
 
-    uint8_t *p = vm->heap + vm->heap_used;
-    vm->heap_used += total;
+    uint8_t *p = young ? vm->young + vm->young_used + 4 : vm->heap + vm->heap_used;
+    if (young) vm->young_used += total + 4;
+    else vm->heap_used += total;
     ObjHeader *h = (ObjHeader *)(void *)p;
     h->cls = cls;
     h->info = size << 8 | (uint32_t)fmt;
@@ -68,6 +89,8 @@ oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
     else index = vm->ot_used++;
     vm->ot[index] = p;
     vm->ot_live++;
+    if (young) *(uint32_t *)(void *)(p - 4) = index;
+    else if (cls && om_in_young(vm, vm->ot[cls >> 2])) om_remember(vm, index << 2);
     return index << 2;
 }
 
@@ -75,7 +98,8 @@ void om_unshare(VM *vm, oop o)
 {
     if (om_in_ram(vm, o >> 2)) return;
     uint32_t n = object_bytes(om_header(vm, o));
-    if (vm->gc_stress || !heap_fits(vm, n)) gc_collect(vm);
+    if (vm->gc_stress) gc_stressed(vm);
+    if (!heap_fits(vm, n)) gc_collect(vm);
     if (!heap_fits(vm, n)) vm_error(vm, "out of memory: heap is full");
     uint8_t *p = vm->heap + vm->heap_used;
     memcpy(p, om_header(vm, o), n);
@@ -95,10 +119,59 @@ void om_new_body(VM *vm, oop o, uint32_t size)
     h->info = size << 8 | (old->info & 0xF);
     for (uint32_t i = 0; i < size; i++) ((oop *)(h + 1))[i] = OOP_NIL;
     vm->ot[o >> 2] = p;
+    if (om_in_young(vm, vm->ot[h->cls >> 2])) om_remember(vm, o);
 }
 
-/* The one place references are stored; a write barrier would go here. */
-void om_set_class(VM *vm, oop obj, oop cls) { om_header(vm, obj)->cls = cls; }
+/* ---- Old objects that refer to young ones ------------------------------ */
+
+void om_remember(VM *vm, oop o)
+{
+    ObjHeader *h = om_header(vm, o);
+    if (h->info & REMEMBERED) return;
+    h->info |= REMEMBERED;
+    if (vm->nremembered < MAX_REMEMBERED) vm->remembered[vm->nremembered++] = o >> 2;
+    else vm->remembered_lost = true;
+}
+
+/* Move an object to the old ones now. */
+static void make_old(VM *vm, oop o)
+{
+    uint32_t n = object_bytes(om_header(vm, o));
+    if (!om_in_young(vm, om_header(vm, o))) return;
+    if (!heap_fits(vm, n)) gc_collect(vm);
+    if (!om_in_young(vm, om_header(vm, o))) return;
+    if (!heap_fits(vm, n)) vm_error(vm, "out of memory: heap is full");
+    uint8_t *p = vm->heap + vm->heap_used;
+    memcpy(p, om_header(vm, o), n);
+    vm->heap_used += n;
+    vm->ot[o >> 2] = p; /* the collector sees that the young body is nobody's */
+    om_remember(vm, o); /* perhaps for nothing */
+}
+
+void om_swap(VM *vm, oop a, oop b)
+{
+    /* The collector counts on every object in flash being permanent. */
+    om_unshare(vm, a);
+    om_unshare(vm, b);
+    /* An old object may refer to either, and has not remembered that. */
+    make_old(vm, a);
+    make_old(vm, b);
+    uint8_t *body = vm->ot[a >> 2];
+    vm->ot[a >> 2] = vm->ot[b >> 2];
+    vm->ot[b >> 2] = body;
+    /* The bit has moved with the body, but the list is by index. */
+    om_header(vm, a)->info &= ~REMEMBERED;
+    om_header(vm, b)->info &= ~REMEMBERED;
+    om_remember(vm, a);
+    om_remember(vm, b);
+}
+
+/* This and om_store are the places where references are stored. */
+void om_set_class(VM *vm, oop obj, oop cls)
+{
+    om_header(vm, obj)->cls = cls;
+    if (cls && !om_in_young(vm, om_header(vm, obj)) && om_in_young(vm, vm->ot[cls >> 2])) om_remember(vm, obj);
+}
 
 bool is_class(const VM *vm, oop o)
 {

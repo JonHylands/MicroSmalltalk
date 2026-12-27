@@ -30,11 +30,14 @@ static void capture(void *ctx, const char *s, size_t n)
 extern const uint32_t mst_base_image[];
 extern const size_t mst_base_image_size;
 static bool copied; /* run with classes copied to RAM */
+static bool flat;   /* run without a memory for young objects */
 
 /* A VM with the firmware image, or NULL if it does not fit. */
 static VM *new_vm(uint32_t heap, uint32_t ot)
 {
-    VMConfig cfg = {.heap_bytes = heap, .ot_entries = ot, .gc_stress = stress, .write = capture};
+    /* An eighth is for young objects, or, if that is very little, none. */
+    uint32_t young = flat ? 0 : heap / 8 < 16384 ? heap / 8 : 16384;
+    VMConfig cfg = {.heap_bytes = heap - young, .young_bytes = young, .ot_entries = ot, .gc_stress = stress, .write = capture};
     VM *vm = vm_new(&cfg);
     if (vm && vm_load(vm, mst_base_image, mst_base_image_size) && (!copied || vm_copy_classes(vm))) return vm;
     vm_delete(vm);
@@ -469,13 +472,70 @@ static void test_pinning(void)
             tight += vm->gc_count > 10;
         } else {
             check(strstr(out, "out of memory") != NULL, "the only failure is running out of memory");
-            /* About 9 KB is live at the peak, and 1 KB is held back. */
-            check(heap < 14000, "memory is not reported full while there is room");
+            /* About 9 KB is live at the peak, and 1 KB is held back. An eighth is only for small objects. */
+            check(heap < (flat ? 14000 : 16000), "memory is not reported full while there is room");
         }
         if (getenv("SHOW")) printf("heap %u: %u collections, %s", heap, vm->gc_count, out);
         vm_delete(vm);
     }
     check(tight > (stress ? 0 : 5), "several heaps were tight enough to keep collecting");
+}
+
+/* Old objects that refer to young ones, in every way there is. run() checks
+ * after each line that the collector knows of all of them. */
+static void test_generations(void)
+{
+    VM *vm = new_vm(256 * 1024, 8192);
+    run(vm, "junk := nil. old := Array new: 600. 1 to: 600 do: [:i | old at: i put: (Array new: 1)]. Smalltalk garbageCollect");
+    if (!flat && !stress) check(vm->young_used < 1000 && vm->heap_used > 600 * 12, "a collection of everything makes all objects old");
+    /* More than the list of these can hold */
+    run(vm, "1 to: 600 do: [:i | (old at: i) at: 1 put: i printString]");
+    check(flat || vm->remembered_lost || vm->nremembered == 0 || stress, "many old objects were changed");
+    run(vm, "1 to: 3000 do: [:i | junk := Array new: 10]");
+    expect(vm, "| bad | bad := 0. 1 to: 600 do: [:i | ((old at: i) at: 1) = i printString ifFalse: [bad := bad + 1]]. bad", "0");
+    check(!vm->remembered_lost, "the list is whole again");
+    /* become: with one of them old, both ways round, and into a cycle */
+    run(vm, "a := old at: 1. b := {'yo' , 'ung'}. c := {b}. a become: b. junk := nil");
+    run(vm, "a := b := nil. 1 to: 3000 do: [:i | junk := i printString]");
+    expect(vm, "{old at: 1. c}", "(('young') (('1')))");
+    run(vm, "a := {nil}. a at: 1 put: a. a become: (old at: 2). a := nil. 1 to: 3000 do: [:i | junk := i printString]");
+    expect(vm, "((old at: 2) at: 1) at: 1", "'2'");
+    /* A class made just now, whose first instance is large and so old at once */
+    run(vm, "1 to: 3000 do: [:i | junk := i printString]. ArrayedCollection variableSubclass: #Wide. w := (Smalltalk at: #Wide) new: 3000. w at: 3000 put: 'end' , '!'");
+    if (strstr(out, "Error")) run(vm, "w := Array new: 3000. w at: 3000 put: 'end' , '!'");
+    run(vm, "1 to: 3000 do: [:i | junk := i printString]");
+    expect(vm, "w at: 3000", "'end!'");
+    /* Long chains, young when they are marked */
+    run(vm, "k := nil. 1 to: 400 do: [:i | k := i -> k]. 1 to: 3000 do: [:i | junk := i printString]");
+    expect(vm, "| n p | n := 0. p := k. [p isNil] whileFalse: [n := n + p key. p := p value]. n", "80200");
+    run(vm, "k := nil. 1 to: 400 do: [:i | k := k -> i]. 1 to: 3000 do: [:i | junk := i printString]");
+    expect(vm, "| n p | n := 0. p := k. [p isNil] whileFalse: [n := n + p value. p := p key]. n", "80200");
+    /* Short-lived objects never get old. */
+    run(vm, "k := old := w := junk := nil. Smalltalk garbageCollect");
+    if (!stress && !flat) {
+        uint32_t before = vm->heap_used, count = vm->gc_count;
+        run(vm, "1 to: 100000 do: [:i | i -> i]");
+        check(vm->gc_count > count + 50 && vm->heap_used < before + 2000, "garbage is collected young");
+    }
+    vm_delete(vm);
+
+    /* Random changes in a graph of old and young, compared with a copy in integers */
+    vm = new_vm(60 * 1024, 4096);
+    run(vm, "g := Array new: 50. m := Array new: 50. 1 to: 50 do: [:i | m at: i put: 0]. seed := 7");
+    run(vm, "SmallInteger compile: 'rnd seed := seed * 1103 + 12345 \\\\ 65536. ^seed // 7 \\\\ self + 1'");
+    run(vm, "SmallInteger compile: 'step | i j | i := 50 rnd. j := 50 rnd. "
+            "self \\\\ 4 = 0 ifTrue: [g at: i put: {self. g at: j}. m at: i put: self. ^self]. "
+            "self \\\\ 4 = 1 ifTrue: [(g at: i) isNil ifFalse: [(g at: i) at: 2 put: (g at: j)]. ^self]. "
+            "self \\\\ 4 = 2 ifTrue: [((g at: i) isNil or: [(g at: j) isNil]) ifFalse: [| t | (g at: i) become: (g at: j). t := m at: i. m at: i put: (m at: j). m at: j put: t]. ^self]. "
+            "(g at: i) isNil ifFalse: [(g at: i) at: 1 put: self. m at: i put: self]'");
+    if (strstr(out, "Error")) check(false, "step compiles");
+    for (int i = 0; i < (stress ? 4 : 150); i++) {
+        char line[200];
+        snprintf(line, sizeof line, "%d to: %d do: [:q | q step. q printString]. 0", i * 40 + 1, i * 40 + 40);
+        expect(vm, line, "0");
+        expect(vm, "| bad | bad := 0. 1 to: 50 do: [:i | ((g at: i) isNil or: [((g at: i) at: 1) = (m at: i)]) ifFalse: [bad := bad + 1]]. bad", "0");
+    }
+    vm_delete(vm);
 }
 
 /* Running out of memory at any point must be an error, never a crash. */
@@ -774,7 +834,7 @@ static void test_app(bool copy)
     if (!image) return;
     VM *vm = new_vm(256 * 1024, 8192);
     check(vm_load(vm, image, size), vm->error);
-    check(gc_check(vm) && vm->heap_used == 0, "loading takes no heap");
+    check(gc_check(vm) && vm->heap_used + vm->young_used == 0, "loading takes no heap");
     if (copy) check(vm_copy_classes(vm) && vm->heap_used > 2 * C_COUNT * CLASS_SIZE * sizeof(oop), "classes copied to RAM");
     expect(vm, "Log", "nil"); /* a safe boot runs nothing */
     nout = 0;
@@ -1212,7 +1272,7 @@ static void test_processes(void)
         run(vm, "Processor terminateOthers");
         run(vm, "k := nil");
         if (getenv("SHOW")) printf("heap %u: %s %u of %u, %u processes\n", heap, run(vm, "3 + 4") ? "fine" : "FULL", vm->heap_used, vm->heap_size, vm->nprocesses);
-        if (heap > 3000) expect(vm, "3 + 4", "7");
+        if (heap > (flat ? 3000 : 3430)) expect(vm, "3 + 4", "7");
         vm_delete(vm);
     }
     check(failed > 3 && fine > 3, "memory ran out in some places");
@@ -1910,6 +1970,7 @@ int main(int argc, char **argv)
     const char *section = argc > 1 ? argv[1] : "";
     stress = argc > 2 && strcmp(argv[2], "stress") == 0;
     copied = argc > 2 && strcmp(argv[2], "copied") == 0;
+    flat = argc > 2 && strcmp(argv[2], "flat") == 0;
     if (strcmp(section, "list") == 0) { /* for run_on_board.py */
 #define LIST(a) for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) printf("%s%c%s%c", a[i][0], 0, a[i][1], 0)
         LIST(snippets);
@@ -1934,6 +1995,7 @@ int main(int argc, char **argv)
         if (vm) test_gc(vm); /* makes too much garbage for stress mode */
         vm_delete(vm);
         test_pinning();
+        test_generations();
     } else if (strcmp(section, "changes") == 0) {
         VM *vm = new_vm(256 * 1024, 8192);
         for (size_t i = 0; i < sizeof change_snippets / sizeof change_snippets[0]; i++)
@@ -1963,6 +2025,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: %s snippets|gc|changes|image|exhaustion|fuzz [normal|stress|copied] [rounds] [seed]\n", argv[0]);
         return 2;
     }
-    printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : copied ? " (copied)" : "", checks, failures);
+    printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : copied ? " (copied)" : flat ? " (no young)" : "", checks, failures);
     return failures != 0;
 }

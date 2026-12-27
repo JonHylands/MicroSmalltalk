@@ -94,12 +94,7 @@ PRIM(p_become)
             class_of(vm, o) == vm->cls[C_Symbol] || class_of(vm, o) == vm->cls[C_Process])
             FAIL("the system relies on this object, so it cannot become another");
     }
-    /* The collector counts on every object in flash being permanent. */
-    om_unshare(vm, args[0]);
-    om_unshare(vm, args[1]);
-    uint8_t *body = vm->ot[args[0] >> 2];
-    vm->ot[args[0] >> 2] = vm->ot[args[1] >> 2];
-    vm->ot[args[1] >> 2] = body;
+    om_swap(vm, args[0], args[1]);
     ANSWER(args[0]);
 }
 
@@ -425,9 +420,9 @@ PRIM(p_garbageCollect)
 {
     (void)args;
     gc_collect(vm);
-    ANSWER(int_oop((int32_t)(vm->heap_size - vm->heap_used)));
+    ANSWER(int_oop((int32_t)om_bytes_free(vm)));
 }
-PRIM(p_bytesFree) { (void)args; ANSWER(int_oop((int32_t)(vm->heap_size - vm->heap_used))); }
+PRIM(p_bytesFree) { (void)args; ANSWER(int_oop((int32_t)om_bytes_free(vm))); }
 PRIM(p_objectCount) { (void)args; ANSWER(int_oop((int32_t)vm->ot_live)); }
 
 /* ---- Hardware ----------------------------------------------------------- */

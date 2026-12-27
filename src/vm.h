@@ -57,7 +57,7 @@ typedef enum {
 
 typedef struct {
     oop cls;
-    uint32_t info; /* size << 8 | mark bit | format. Size is oops for FIXED/POINTERS, else bytes. */
+    uint32_t info; /* size << 8 | mark bit | remembered bit | format. Size is oops for FIXED/POINTERS, else bytes. */
 } ObjHeader;
 
 /* Fields of classes and metaclasses. The last one is the name of a class (a
@@ -238,6 +238,8 @@ typedef struct {
 #define RESERVE_BYTES 1024 /* kept back from running code, see om_alloc */
 #define RESERVE_OBJECTS 32
 
+#define REMEMBERED 0x40u /* in ObjHeader.info */
+#define MAX_REMEMBERED 256
 #define MARK_STACK 128
 typedef struct { uint32_t index, next; } MarkEntry;
 
@@ -253,6 +255,16 @@ typedef struct VM {
     uint32_t nlayers;
     uint8_t *heap;
     uint32_t heap_size, heap_used;
+
+    /* New objects start out here, see gc.c. Each has its index in front. */
+    uint8_t *young;
+    uint32_t young_size, young_used;
+    uint32_t young_aged; /* those below this have survived a collection */
+    uint32_t remembered[MAX_REMEMBERED]; /* old objects that refer to young ones */
+    uint32_t nremembered;
+    bool remembered_lost; /* there were more; only the bit in their header tells */
+    uint32_t young_marked;
+    bool minor; /* only the young ones are being marked */
 
     /* Collector */
     MarkEntry mark_stack[MARK_STACK];
@@ -336,17 +348,19 @@ typedef struct VM {
 } VM;
 
 /* objmem.c */
-bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries);
+bool om_init(VM *vm, uint32_t heap_bytes, uint32_t young_bytes, uint32_t ot_entries);
 void om_free(VM *vm);
 oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size);
 void om_new_body(VM *vm, oop o, uint32_t size); /* for oops, all nil; the caller checked for room */
 /* Objects of an image stay in flash until they change. Call this before
  * storing into an object that may not be new. It can collect. */
 void om_unshare(VM *vm, oop o);
-static inline bool om_in_ram(const VM *vm, uint32_t index)
-{
-    return vm->ot[index] >= vm->heap && vm->ot[index] < vm->heap + vm->heap_size;
-}
+static inline bool om_in_young(const VM *vm, const void *p) { return (uintptr_t)p - (uintptr_t)vm->young < vm->young_size; }
+static inline bool om_in_old(const VM *vm, const void *p) { return (uintptr_t)p - (uintptr_t)vm->heap < vm->heap_size; }
+static inline bool om_in_ram(const VM *vm, uint32_t index) { return om_in_young(vm, vm->ot[index]) || om_in_old(vm, vm->ot[index]); }
+void om_remember(VM *vm, oop o); /* it is old, and refers to a young object */
+void om_swap(VM *vm, oop a, oop b); /* bodies. Can collect */
+static inline uint32_t om_bytes_free(const VM *vm) { return vm->heap_size - vm->heap_used + vm->young_size - vm->young_used; }
 static inline bool om_permanent(const VM *vm, uint32_t index) { return (vm->permanent[index / 8] >> index % 8 & 1) != 0; }
 void om_set_class(VM *vm, oop obj, oop cls);
 static inline ObjHeader *om_header(const VM *vm, oop o)
@@ -369,7 +383,9 @@ static inline void om_store(VM *vm, oop obj, uint32_t i, oop value)
 {
     assert(om_format(vm, obj) == FMT_METHOD ? i * 4 + 4 <= om_size(vm, obj) : i < om_size(vm, obj));
     assert(om_in_ram(vm, obj >> 2)); /* else om_unshare was forgotten */
-    ((oop *)(om_header(vm, obj) + 1))[i] = value;
+    ObjHeader *h = om_header(vm, obj);
+    ((oop *)(h + 1))[i] = value;
+    if (is_obj(value) && !om_in_young(vm, h) && om_in_young(vm, vm->ot[value >> 2])) om_remember(vm, obj);
 }
 
 static inline oop class_of(const VM *vm, oop o)
@@ -391,7 +407,9 @@ oop idict_remove(VM *vm, oop dict, oop key); /* the same */
 oop idict_put(VM *vm, oop dict, oop key, oop value); /* returns the dict, which may be new */
 
 /* gc.c */
-void gc_collect(VM *vm);
+void gc_collect(VM *vm);  /* everything */
+void gc_scavenge(VM *vm); /* the young objects. There must be room for them among the old ones */
+void gc_stressed(VM *vm); /* one of the two, and move everything */
 oop om_next(const VM *vm, oop o); /* walks all objects, from and to OOP_NONE */
 uint32_t object_bytes(const ObjHeader *h);
 bool gc_check(const VM *vm);
@@ -514,6 +532,7 @@ bool vm_bootstrap(VM *vm); /* make the kernel classes from nothing */
 /* api.c: what a port uses */
 typedef struct {
     uint32_t heap_bytes, ot_entries;
+    size_t young_bytes; /* for new objects, in fast memory; more, but shorter collections. 0: none */
     bool gc_stress;   /* for testing; very slow */
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;

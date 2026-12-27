@@ -1,5 +1,11 @@
 /* The garbage collector: mark, then slide the survivors together.
  *
+ * There are two generations. Small objects are made in a small memory for the
+ * young, which is collected when it is full. That is quick, because most of
+ * them are garbage by then, and the old objects are not looked at, except
+ * those that om_store has noticed referring to young ones. What survives this
+ * twice becomes old. Only when the old objects need room is everything collected.
+ *
  * Only object table entries hold addresses, so moving an object means
  * updating one word. After a collection the free memory is one piece, and
  * allocation stays a pointer bump.
@@ -44,12 +50,15 @@ static ObjHeader *header_at(const VM *vm, uint32_t index) { return (ObjHeader *)
 /* ---- Marking ----------------------------------------------------------- */
 
 /* Mark o; true if it is an object that was not marked before. */
-static bool mark_one(VM *vm, oop o)
+static inline bool mark_one(VM *vm, oop o)
 {
-    if (!is_obj(o) || !entry_live(vm->ot[o >> 2]) || !om_in_ram(vm, o >> 2)) return false;
-    ObjHeader *h = header_at(vm, o >> 2);
+    if (!is_obj(o)) return false;
+    uint8_t *p = vm->ot[o >> 2];
+    if (!om_in_young(vm, p) && (vm->minor || !entry_live(p) || !om_in_old(vm, p))) return false;
+    ObjHeader *h = (ObjHeader *)(void *)p;
     if (h->info & MARK) return false;
     h->info |= MARK;
+    if (vm->minor) vm->young_marked += object_bytes(h) + 4;
     return true;
 }
 
@@ -97,7 +106,7 @@ static void mark_roots(VM *vm)
     mark(vm, vm->eval_env);
     mark(vm, vm->eval_result);
     mark(vm, vm->eval_target);
-    if (vm->nlayers)
+    if (vm->nlayers && !vm->minor)
         for (uint32_t i = 1; i < vm->layers[vm->nlayers - 1]->ot_used; i++)
             if (om_permanent(vm, i)) mark(vm, i << 2);
     for (uint32_t i = 0; i < vm->sp; i++) mark(vm, vm->stack[i]);
@@ -109,20 +118,129 @@ static void mark_roots(VM *vm)
         for (uint32_t i = 0; i < *vm->compiler_nlits; i++) mark(vm, vm->compiler_lits[i]);
 }
 
-static void mark_all(VM *vm)
+static void mark_references(VM *vm, uint32_t index)
 {
+    const ObjHeader *h = header_at(vm, index);
+    mark(vm, h->cls);
+    for (uint32_t k = 0; k < pointer_count(h); k++) mark(vm, ((const oop *)(h + 1))[k]);
+}
+
+static bool is_remembered(const VM *vm, uint32_t i) { return om_in_old(vm, vm->ot[i]) && (header_at(vm, i)->info & REMEMBERED); }
+
+static void mark_all(VM *vm, bool minor)
+{
+    vm->minor = minor;
     vm->mark_overflow = false;
     mark_roots(vm);
+    for (uint32_t i = 0; minor && !vm->remembered_lost && i < vm->nremembered; i++) mark_references(vm, vm->remembered[i]);
+    for (uint32_t i = 1; minor && vm->remembered_lost && i < vm->ot_used; i++) if (is_remembered(vm, i)) mark_references(vm, i);
     while (vm->mark_overflow) {
         vm->mark_overflow = false;
         for (uint32_t i = 1; i < vm->ot_used; i++) {
-            if (!entry_live(vm->ot[i]) || !om_in_ram(vm, i)) continue;
-            const ObjHeader *h = header_at(vm, i);
-            if (!(h->info & MARK)) continue;
-            mark(vm, h->cls);
-            for (uint32_t k = 0; k < pointer_count(h); k++) mark(vm, ((const oop *)(h + 1))[k]);
+            uint8_t *p = vm->ot[i];
+            if (!om_in_young(vm, p) && (minor || !entry_live(p) || !om_in_old(vm, p))) continue;
+            if (header_at(vm, i)->info & MARK) mark_references(vm, i);
         }
     }
+}
+
+/* ---- The young objects --------------------------------------------------- */
+
+static uint32_t index_at(const uint8_t *p) { return *(const uint32_t *)(const void *)p; }
+static ObjHeader *young_at(uint8_t *p) { return (ObjHeader *)(void *)(p + 4); }
+/* Not if it is a gap, or if the object has another body by now. */
+static bool is_body(const VM *vm, const uint8_t *p) { return index_at(p) && vm->ot[index_at(p)] == p + 4; }
+
+static void free_entry(VM *vm, uint32_t i)
+{
+    vm->ot[i] = (uint8_t *)((uintptr_t)vm->ot_free << 1 | 1);
+    vm->ot_free = i;
+}
+
+/* Does this object refer to a young one that will stay young? Those from
+ * line up do, and a pinned one. */
+static bool stays_young(const VM *vm, oop o, const uint8_t *line)
+{
+    if (!is_obj(o) || !om_in_young(vm, vm->ot[o >> 2])) return false;
+    return vm->ot[o >> 2] >= line || (vm->pinned && o == vm->pinned);
+}
+static bool refers_to_young(const VM *vm, const ObjHeader *h, const uint8_t *line)
+{
+    if (stays_young(vm, h->cls, line)) return true;
+    for (uint32_t k = 0, n = pointer_count(h); k < n; k++) if (stays_young(vm, ((const oop *)(h + 1))[k], line)) return true;
+    return false;
+}
+
+/* Bring the list up to date, for when everything below line will be old. */
+static void remember_again(VM *vm, const uint8_t *line)
+{
+    bool all = vm->remembered_lost;
+    uint32_t n = all ? vm->ot_used : vm->nremembered, kept = 0;
+    vm->remembered_lost = false;
+    for (uint32_t k = all; k < n; k++) {
+        uint32_t i = all ? k : vm->remembered[k];
+        if (all && !is_remembered(vm, i)) continue;
+        ObjHeader *h = header_at(vm, i);
+        if (!refers_to_young(vm, h, line)) h->info &= ~REMEMBERED;
+        else if (kept < MAX_REMEMBERED) vm->remembered[kept++] = i;
+        else vm->remembered_lost = true;
+    }
+    vm->nremembered = kept;
+}
+
+/* Move the marked young objects below line to the old ones, as far as there
+ * is room, and the others together. */
+static void empty_young(VM *vm, const uint8_t *line, bool give_back)
+{
+    uint8_t *end = vm->young + vm->young_used, *to = vm->young;
+    for (uint8_t *from = to, *next; from < end; from = next) {
+        ObjHeader *h = young_at(from);
+        uint32_t n = object_bytes(h), i = index_at(from);
+        next = from + 4 + n;
+        if (!is_body(vm, from)) continue;
+        if (!(h->info & MARK)) {
+            if (give_back) { free_entry(vm, i); vm->ot_live--; }
+            continue;
+        }
+        h->info &= ~MARK;
+        if (vm->pinned && i == vm->pinned >> 2) {
+            if (to < from) { /* the gap has to look like something */
+                *(uint32_t *)(void *)to = 0;
+                *young_at(to) = (ObjHeader){OOP_NONE, (uint32_t)(from - to - 12) << 8 | FMT_BYTES};
+            }
+            to = next;
+        } else if (from < line && vm->heap_size - vm->heap_used >= n + RESERVE_BYTES) {
+            vm->ot[i] = vm->heap + vm->heap_used;
+            memcpy(vm->ot[i], h, n);
+            vm->heap_used += n;
+        } else {
+            if (to != from) memmove(to, from, n + 4);
+            vm->ot[i] = to + 4;
+            to += n + 4;
+        }
+    }
+    vm->young_used = vm->young_aged = (uint32_t)(to - vm->young);
+}
+
+/* The method cache must not name dead objects, whose indices are used again. */
+static bool dies(const VM *vm, oop o) { return is_obj(o) && om_in_young(vm, vm->ot[o >> 2]) && !(header_at(vm, o >> 2)->info & MARK); }
+
+void gc_scavenge(VM *vm)
+{
+    vm->gc_count++;
+    vm->young_marked = 0;
+    mark_all(vm, true);
+    for (int i = 0; i < CACHE_ENTRIES; i++) {
+        CacheEntry *e = &vm->cache[i];
+        if (e->cls && (dies(vm, e->cls) || dies(vm, e->selector) || dies(vm, e->method))) e->cls = OOP_NONE;
+    }
+    /* If much survives, make room at once. */
+    const uint8_t *line = vm->young + (vm->young_marked > vm->young_size / 2 ? vm->young_used : vm->young_aged);
+    remember_again(vm, line);
+    for (uint8_t *p = vm->young; p < line; p += 4 + object_bytes(young_at(p)))
+        if (is_body(vm, p) && (young_at(p)->info & MARK) && index_at(p) != vm->pinned >> 2 && refers_to_young(vm, young_at(p), line))
+            om_remember(vm, index_at(p) << 2);
+    empty_young(vm, line, true);
 }
 
 /* ---- Compacting -------------------------------------------------------- */
@@ -142,11 +260,11 @@ static void sweep_table(VM *vm)
             continue;
         }
         if (entry_free(vm->ot[i]) || !(h->info & MARK)) {
-            vm->ot[i] = (uint8_t *)((uintptr_t)vm->ot_free << 1 | 1);
-            vm->ot_free = i;
+            free_entry(vm, i);
             continue;
         }
         vm->ot_live++;
+        if (om_in_young(vm, vm->ot[i])) continue;
         vm->ot[i] = (uint8_t *)(uintptr_t)h->cls;
         h->cls = i;
     }
@@ -174,7 +292,7 @@ static void compact(VM *vm)
         if (h->info & MARK) {
             uint32_t index = h->cls;
             h->cls = (oop)(uintptr_t)vm->ot[index];
-            h->info &= ~MARK;
+            h->info &= ~(MARK | REMEMBERED);
             if (vm->pinned && index == vm->pinned >> 2 && to < from) {
                 fill(to, (uint32_t)(from - to));
                 to = from;
@@ -188,27 +306,62 @@ static void compact(VM *vm)
     vm->heap_used = (uint32_t)(to - vm->heap);
 }
 
-/* For testing: move the whole heap somewhere else and free the old one, so
- * AddressSanitizer catches any pointer kept across an allocation. */
-static void relocate(VM *vm)
-{
-    uint8_t *heap = vm->alloc(vm->heap_size, false);
-    if (!heap) return;
-    memcpy(heap, vm->heap, vm->heap_used);
-    for (uint32_t i = 1; i < vm->ot_used; i++)
-        if (entry_live(vm->ot[i]) && om_in_ram(vm, i)) vm->ot[i] = heap + (vm->ot[i] - vm->heap);
-    vm->dealloc(vm->heap);
-    vm->heap = heap;
-}
-
 void gc_collect(VM *vm)
 {
     vm->gc_count++;
-    mark_all(vm);
+    mark_all(vm, false);
     sweep_table(vm);
     compact(vm);
+    empty_young(vm, vm->young + vm->young_used, false);
+    vm->nremembered = 0;
+    vm->remembered_lost = false;
+    if (vm->young_used) /* there was not enough room */
+        for (uint32_t i = 1; i < vm->ot_used; i++)
+            if (om_in_old(vm, vm->ot[i]) && entry_live(vm->ot[i]) && refers_to_young(vm, header_at(vm, i), vm->young)) om_remember(vm, i << 2);
     flush_cache(vm); /* it may name dead classes and methods */
-    if (vm->gc_stress && !vm->pinned) relocate(vm);
+}
+
+/* For testing: move everything somewhere else and free the old memory, so
+ * AddressSanitizer catches any pointer kept across an allocation. */
+static void relocate(VM *vm)
+{
+    uint8_t *heap = vm->alloc(vm->heap_size ? vm->heap_size : 4, false), *young = vm->young ? vm->alloc(vm->young_size, true) : NULL;
+    if (!heap || (vm->young && !young)) {
+        if (heap) vm->dealloc(heap);
+        return;
+    }
+    memcpy(heap, vm->heap, vm->heap_used);
+    if (young) memcpy(young, vm->young, vm->young_used);
+    for (uint32_t i = 1; i < vm->ot_used; i++) {
+        uint8_t *p = vm->ot[i];
+        if (om_in_young(vm, p)) vm->ot[i] = young + (p - vm->young);
+        else if (entry_live(p) && om_in_old(vm, p)) vm->ot[i] = heap + (p - vm->heap);
+    }
+    vm->dealloc(vm->heap);
+    if (young) vm->dealloc(vm->young);
+    vm->heap = heap;
+    vm->young = young;
+}
+
+/* Has om_store noticed every reference from an old object to a young one? */
+static bool all_remembered(const VM *vm)
+{
+    for (uint32_t i = 1; i < vm->ot_used; i++) {
+        if (!entry_live(vm->ot[i]) || om_in_young(vm, vm->ot[i])) continue;
+        const ObjHeader *h = header_at(vm, i);
+        bool listed = vm->remembered_lost;
+        for (uint32_t k = 0; k < vm->nremembered && !listed; k++) listed = vm->remembered[k] == i;
+        if (refers_to_young(vm, h, vm->young) && !(h->info & REMEMBERED && listed)) return false;
+    }
+    return true;
+}
+
+void gc_stressed(VM *vm)
+{
+    assert(all_remembered(vm));
+    if (vm->heap_size - vm->heap_used < vm->young_used + RESERVE_BYTES || (vm->gc_count * 2654435769u) >> 30 == 0) gc_collect(vm);
+    else gc_scavenge(vm);
+    if (!vm->pinned) relocate(vm);
 }
 
 oop om_next(const VM *vm, oop o)
@@ -232,11 +385,15 @@ bool gc_check(const VM *vm)
         if (!entry_live(vm->ot[i])) continue;
         live++;
         const ObjHeader *h = header_at(vm, i);
-        if (om_in_ram(vm, i) ? vm->ot[i] >= vm->heap + vm->heap_used : !om_permanent(vm, i)) return false;
+        if (om_in_young(vm, vm->ot[i]) ? vm->ot[i] >= vm->young + vm->young_used || !is_body(vm, vm->ot[i] - 4)
+            : om_in_old(vm, vm->ot[i]) ? vm->ot[i] >= vm->heap + vm->heap_used : !om_permanent(vm, i)) return false;
         if ((h->info & MARK) || !good_ref(vm, h->cls)) return false;
         for (uint32_t k = 0; k < pointer_count(h); k++)
             if (!good_ref(vm, ((const oop *)(h + 1))[k])) return false;
     }
+    for (uint8_t *p = vm->young; p < vm->young + vm->young_used; p += 4 + object_bytes(young_at(p)))
+        if (p + 4 + object_bytes(young_at(p)) > vm->young + vm->young_used) return false;
+    if (!all_remembered(vm)) return false;
     while (walked < vm->heap_used) walked += object_bytes((const ObjHeader *)(const void *)(vm->heap + walked));
     return live == vm->ot_live && walked == vm->heap_used;
 }

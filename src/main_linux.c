@@ -169,7 +169,7 @@ static const void *map_file(const char *path, size_t *size)
 
 int main(int argc, char **argv)
 {
-    VMConfig cfg = {.heap_bytes = 256 * 1024, .ot_entries = 8192, .write = write_stdout, .serve = serve_running};
+    VMConfig cfg = {.heap_bytes = 224 * 1024, .young_bytes = 32 * 1024, .ot_entries = 8192, .write = write_stdout, .serve = serve_running};
     uint32_t port = 0;
     bool safe = false, copy = false;
     int opt;
@@ -213,7 +213,7 @@ int main(int argc, char **argv)
     if (tty)
         printf("MicroSmalltalk v" MST_VERSION " on " __DATE__ "; Linux\n"
                "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
-               vm->heap_used / 1024, vm->heap_size / 1024, vm->ot_live, vm->ot_size);
+               (vm->heap_used + vm->young_used) / 1024, (vm->heap_size + vm->young_size) / 1024, vm->ot_live, vm->ot_size);
     setvbuf(stdin, NULL, _IONBF, 0); /* so that poll knows about all input */
     sem_init(&look, 0, 0);
     start_thread(stdin_thread, vm);

@@ -18,7 +18,7 @@ blink
     led red: 0 green: 0 blue: 20.
     Smalltalk wait: 125.
     led off.
-    Smalltalk wait: 125!
+    Smalltalk wait: 875!
 
 run
     "Until Ctrl-C. Then change blink, and run again."
