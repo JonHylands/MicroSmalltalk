@@ -45,9 +45,14 @@ next
     ^byte!
 
 next: count
-    | bytes |
+    | bytes n some |
     bytes := ByteArray new: count.
-    1 to: count do: [:i | bytes at: i put: self next].
+    n := 0.
+    [n < count] whileTrue: [
+        some := Smalltalk uart: port read: count - n.
+        some size = 0 ifTrue: [arrived wait] ifFalse: [
+            bytes replaceFrom: n + 1 to: n + some size with: some startingAt: 1.
+            n := n + some size]].
     ^bytes!
 
 nextLine

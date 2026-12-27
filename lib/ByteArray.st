@@ -12,6 +12,10 @@ shortAt: index bigEndian: aBoolean
     n := self unsignedShortAt: index bigEndian: aBoolean.
     ^n > 32767 ifTrue: [n - 65536] ifFalse: [n]!
 
+shortAt: index put: anInteger bigEndian: aBoolean
+    "-32768 to 32767"
+    self unsignedShortAt: index put: (anInteger < 0 ifTrue: [anInteger + 65536] ifFalse: [anInteger]) bigEndian: aBoolean!
+
 unsignedShortAt: index put: anInteger bigEndian: aBoolean
     | high low |
     high := anInteger // 256.

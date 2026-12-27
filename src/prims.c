@@ -87,6 +87,39 @@ PRIM(p_atPut)
     ANSWER(v);
 }
 
+/* start, stop, source, where to begin in that */
+PRIM(p_replaceFrom)
+{
+    oop to = args[0], from = args[3];
+    if (!indexable(vm, to) || !indexable(vm, from) || om_format(vm, to) != om_format(vm, from)) FAIL("cannot copy between these");
+    if (class_of(vm, to) == vm->cls[C_Symbol]) FAIL("symbols cannot be modified");
+    if (!is_int(args[1]) || !is_int(args[2]) || !is_int(args[4])) FAIL("index must be an integer");
+    int64_t start = oop_int(args[1]), n = oop_int(args[2]) - start + 1, first = oop_int(args[4]);
+    if (n == 0) ANSWER(to);
+    if (n < 0 || start < 1 || first < 1 || start + n - 1 > indexed_size(vm, to) || first + n - 1 > indexed_size(vm, from)) FAIL("index out of bounds");
+    om_unshare(vm, to);
+    if (om_format(vm, to) == FMT_BYTES) {
+        memmove(om_bytes(vm, to) + start - 1, om_bytes(vm, from) + first - 1, (size_t)n);
+    } else {
+        uint32_t t = (uint32_t)start - 1 + named(vm, to), f = (uint32_t)first - 1 + named(vm, from);
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t k = to == from && f < t ? (uint32_t)n - 1 - i : i; /* they may overlap */
+            om_store(vm, to, t + k, om_get(vm, from, f + k));
+        }
+    }
+    ANSWER(to);
+}
+PRIM(p_sumFrom)
+{
+    if (!is_int(args[1]) || !is_int(args[2])) FAIL("index must be an integer");
+    int64_t start = oop_int(args[1]), stop = oop_int(args[2]), sum = 0;
+    if (start < 1 || stop < start - 1 || stop > om_size(vm, args[0])) FAIL("index out of bounds");
+    const uint8_t *b = om_bytes(vm, args[0]);
+    for (int64_t i = start - 1; i < stop; i++) sum += b[i];
+    if (!int_fits(sum)) FAIL("result too large (no LargeIntegers yet)");
+    ANSWER(int_oop((int32_t)sum));
+}
+
 /* Swap what two references mean, everywhere, by swapping table entries. */
 PRIM(p_become)
 {
@@ -934,6 +967,8 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SmallInteger, "asCharacter", p_asCharacter},
     {C_Character, "value", p_charValue},
     {C_ArrayedCollection, ",", p_concat},
+    {C_ArrayedCollection, "replaceFrom:to:with:startingAt:", p_replaceFrom},
+    {C_ByteArray, "sumFrom:to:", p_sumFrom},
     {C_ByteArray, "=", p_bytesEqual},
     {C_ByteArray, "hash", p_bytesHash},
     {C_String, "=", p_bytesEqual},

@@ -45,10 +45,9 @@ reject: aBlock
 
 !ArrayedCollection methodsFor: 'copying'!
 copyFrom: start to: stop
-    | r |
-    r := self species new: stop - start + 1.
-    start to: stop do: [:i | r at: i - start + 1 put: (self at: i)].
-    ^r!
+    | n |
+    n := stop - start + 1.
+    ^(self species new: n) replaceFrom: 1 to: n with: self startingAt: start!
 
 reversed
     | r n |

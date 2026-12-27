@@ -185,6 +185,11 @@ for more than a quick try. A sensor that does not answer is a `DeviceError`, whi
 magnetic field.
 `examples/bno085` is another, for the BNO085, which sends its angles over a serial port.
 
+`examples/bioloid` puts a board on a Bioloid bus (Dynamixel protocol 1.0) over an ordinary
+serial port. `BioloidDevice` answers pings, reads and writes from a control table, in a process
+of its own; `BioloidMaster` is the side that asks. `tests/bioloid_on_board.py` tests both on a
+board, with two wires.
+
 On the ESP32-S3 any free pin can do any of this, except that analog inputs are pins 1 to 20
 without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F405:
 
