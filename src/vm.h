@@ -262,6 +262,8 @@ typedef struct VM {
     char error[200];
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;
+    void *(*alloc)(size_t bytes, bool fast);
+    void (*dealloc)(void *p);
 } VM;
 
 /* objmem.c */
@@ -362,6 +364,10 @@ typedef struct {
     bool gc_stress;   /* for testing; very slow */
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;
+    /* Optional: where memory comes from. `fast` memory is small and used all
+     * the time; the heap itself is not fast. Must be zeroed. */
+    void *(*alloc)(size_t bytes, bool fast);
+    void (*dealloc)(void *p);
 } VMConfig;
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
 void vm_delete(VM *vm);
@@ -383,5 +389,13 @@ bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo 
  * port should add a line and try again, or give up and pass last. */
 typedef enum { REPL_OK, REPL_ERROR, REPL_MORE } ReplStatus;
 ReplStatus vm_repl(VM *vm, const char *text, size_t n, bool last);
+
+/* A prompt, for ports: collects lines until they make complete code. An
+ * empty line gives up, except inside a string, where it may belong. */
+typedef struct { char *text; size_t len; } Prompt;
+const char *prompt_string(const Prompt *p);
+ReplStatus prompt_line(VM *vm, Prompt *p, const char *line, size_t n); /* line includes the newline */
+ReplStatus prompt_end(VM *vm, Prompt *p); /* no more input */
+void prompt_cancel(Prompt *p); /* after Ctrl-C */
 
 #endif

@@ -3,6 +3,7 @@
  * A primitive gets the receiver and arguments, and either sets *result and
  * returns true, or returns FAIL("why"). It must check every argument.
  */
+#include "hal.h"
 #include "vm.h"
 
 #include <string.h>
@@ -416,6 +417,70 @@ PRIM(p_garbageCollect)
 PRIM(p_bytesFree) { (void)args; ANSWER(int_oop((int32_t)(vm->heap_size - vm->heap_used))); }
 PRIM(p_objectCount) { (void)args; ANSWER(int_oop((int32_t)vm->ot_live)); }
 
+/* ---- Hardware ----------------------------------------------------------- */
+
+static bool pin_arg(VM *vm, oop o, uint32_t *pin)
+{
+    if (!is_int(o) || oop_int(o) < 0) FAIL("pin must be a number");
+    *pin = (uint32_t)oop_int(o);
+    return true;
+}
+#define NO_PIN "there is no such pin, or it is needed by the system"
+
+PRIM(p_pinMode)
+{
+    uint32_t pin;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (!is_int(args[2]) || oop_int(args[2]) < 0 || oop_int(args[2]) >= HAL_MODES) FAIL("no such mode");
+    if (!hal_pin_mode(pin, (HalPinMode)oop_int(args[2]))) FAIL(NO_PIN);
+    ANSWER(args[0]);
+}
+PRIM(p_pinPut)
+{
+    uint32_t pin;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (args[2] != OOP_TRUE && args[2] != OOP_FALSE) FAIL("value must be a Boolean");
+    if (!hal_pin_write(pin, args[2] == OOP_TRUE)) FAIL("this pin is not an output");
+    ANSWER(args[0]);
+}
+PRIM(p_pinAt)
+{
+    uint32_t pin;
+    bool high;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (!hal_pin_read(pin, &high)) FAIL(NO_PIN);
+    ANSWER(bool_oop(high));
+}
+PRIM(p_neoPixels)
+{
+    uint32_t pin;
+    if (!pin_arg(vm, args[1], &pin)) return false;
+    if (!is_obj(args[2]) || !is_byte_array(vm, args[2])) FAIL("colors must be a ByteArray");
+    if (!hal_neopixels(pin, om_bytes(vm, args[2]), om_size(vm, args[2]))) FAIL(NO_PIN);
+    ANSWER(args[0]);
+}
+
+/* Clocks wrap to 0 when they would no longer fit a SmallInteger: after 12
+ * days and 17 minutes. */
+PRIM(p_milliseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() / 1000 & 0x3FFFFFFF))); }
+PRIM(p_microseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() & 0x3FFFFFFF))); }
+
+/* In short naps, so that Ctrl-C works. */
+PRIM(p_wait)
+{
+    if (!is_int(args[1]) || oop_int(args[1]) < 0) FAIL("milliseconds must be a number");
+    uint64_t end = hal_microseconds() + (uint64_t)oop_int(args[1]) * 1000;
+    for (uint64_t now; !vm->interrupt && (now = hal_microseconds()) < end;) {
+        uint64_t left = (end - now + 999) / 1000;
+        hal_sleep(left > 20 ? 20 : (uint32_t)left);
+    }
+    if (vm->interrupt) {
+        vm->interrupt = false;
+        vm_error(vm, "interrupted");
+    }
+    ANSWER(args[0]);
+}
+
 /* ---- Table -------------------------------------------------------------
  * A method's primitive number is its position here plus one. */
 
@@ -481,6 +546,13 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_BlockClosure, "numArgs", p_numArgs},
     {C_TranscriptStream, "show:", p_show},
     {C_SystemDictionary, "garbageCollect", p_garbageCollect},
+    {C_SystemDictionary, "pin:mode:", p_pinMode},
+    {C_SystemDictionary, "pin:put:", p_pinPut},
+    {C_SystemDictionary, "pinAt:", p_pinAt},
+    {C_SystemDictionary, "neoPixels:put:", p_neoPixels},
+    {C_SystemDictionary, "milliseconds", p_milliseconds},
+    {C_SystemDictionary, "microseconds", p_microseconds},
+    {C_SystemDictionary, "wait:", p_wait},
     {C_SystemDictionary, "bytesFree", p_bytesFree},
     {C_SystemDictionary, "objectCount", p_objectCount},
 };

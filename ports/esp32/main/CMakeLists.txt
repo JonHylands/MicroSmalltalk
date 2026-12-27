@@ -1,0 +1,21 @@
+set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../../..)
+set(CORE objmem gc interp prims compiler print classes image api)
+list(TRANSFORM CORE PREPEND ${ROOT}/src/)
+list(TRANSFORM CORE APPEND .c)
+
+idf_component_register(
+    SRCS main.c console.c hal_esp32.c ${CORE} ${ROOT}/build/base_image.c
+    INCLUDE_DIRS . ${ROOT}/src
+    PRIV_REQUIRES esp_driver_gpio esp_driver_rmt esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram esp_hw_support)
+
+# The base classes are compiled on this computer.
+file(GLOB LIB ${ROOT}/lib/*.st)
+file(GLOB VM_FILES ${ROOT}/src/*.[ch] ${ROOT}/tools/*.[ch])
+add_custom_command(OUTPUT ${ROOT}/build/base_image.c
+    COMMAND make -C ${ROOT} build/base_image.c build/base.img
+    DEPENDS ${LIB} ${VM_FILES} VERBATIM)
+
+# uint32_t is unsigned long here, the same size as the unsigned %u expects.
+set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-Wno-format")
+# ESP-IDF turns jump tables off, which makes the bytecode switch crawl.
+set_property(SOURCE ${ROOT}/src/interp.c APPEND PROPERTY COMPILE_OPTIONS "-fjump-tables" "-ftree-switch-conversion")

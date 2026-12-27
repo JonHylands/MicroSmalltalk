@@ -1,5 +1,6 @@
 /* Linux front end: a REPL on stdin and stdout. */
 #define _POSIX_C_SOURCE 200809L
+#include "hal_linux.h"
 #include "vm.h"
 
 #include <errno.h>
@@ -21,6 +22,12 @@ static void write_stdout(void *ctx, const char *s, size_t n)
 /* Made by mstc from lib/ */
 extern const uint32_t mst_base_image[];
 extern const size_t mst_base_image_size;
+
+static void log_hardware(const char *line)
+{
+    fflush(stdout);
+    fprintf(stderr, "[%s]\n", line);
+}
 
 static VM *running;
 static void on_interrupt(int sig) { (void)sig; if (running) running->interrupt = true; }
@@ -54,18 +61,20 @@ int main(int argc, char **argv)
     VMConfig cfg = {.heap_bytes = 256 * 1024, .ot_entries = 8192, .write = write_stdout};
     bool safe = false, copy = false;
     int opt;
-    while ((opt = getopt(argc, argv, "m:o:sr")) != -1) {
+    while ((opt = getopt(argc, argv, "m:o:srv")) != -1) {
         if (opt == 'm') cfg.heap_bytes = number_arg(optarg, 1024 * 1024) * 1024;
         else if (opt == 'o') cfg.ot_entries = number_arg(optarg, 1u << 24);
         else if (opt == 's') safe = true;
         else if (opt == 'r') copy = true;
+        else if (opt == 'v') hal_log = log_hardware;
         else optind = argc + 1;
     }
     if (optind < argc - 1 || optind > argc) {
         fprintf(stderr, "usage: %s [options] [bundle]\n"
                         "  -m KB       heap size\n  -o entries  object table size\n"
                         "  -s          safe boot: load the bundle but run none of it\n"
-                        "  -r          copy classes and method dictionaries to RAM\n", argv[0]);
+                        "  -r          copy classes and method dictionaries to RAM\n"
+                        "  -v          show what the pretend hardware does\n", argv[0]);
         return 2;
     }
     VM *vm = vm_new(&cfg);
@@ -92,37 +101,25 @@ int main(int argc, char **argv)
                vm->heap_used / 1024, vm->heap_size / 1024, vm->ot_live, vm->ot_size);
     if (!safe && !vm_start(vm)) ok = false;
 
-    /* `text` collects lines until they make complete code. An empty line
-     * gives up, except inside a string, where it may belong. Ctrl-C always
-     * does. */
     fflush(stdout);
-    char *line = NULL, *text = NULL;
-    size_t size = 0, len = 0;
+    Prompt prompt = {0};
+    char *line = NULL;
+    size_t size = 0;
     for (;;) {
-        if (tty) fputs(len ? "... " : "st> ", stdout);
+        if (tty) fputs(prompt_string(&prompt), stdout);
         fflush(stdout);
         errno = 0;
         ssize_t n = getline(&line, &size, stdin);
-        if (n < 0 && errno == EINTR) {
+        if (n < 0 && errno == EINTR) { /* Ctrl-C */
             clearerr(stdin);
             puts("");
-            len = 0;
+            prompt_cancel(&prompt);
             continue;
         }
         if (n < 0) break;
-        char *grown = realloc(text, len + (size_t)n);
-        if (!grown) { fputs("line too long\n", stderr); break; }
-        text = grown;
-        memcpy(text + len, line, (size_t)n);
-        len += (size_t)n;
-        bool blank = strspn(line, " \t\r\n") == (size_t)n;
-        ReplStatus status = vm_repl(vm, text, len, blank && !vm->in_string);
-        if (status == REPL_MORE) continue;
-        if (status == REPL_ERROR) ok = false;
-        len = 0;
+        if (prompt_line(vm, &prompt, line, (size_t)n) == REPL_ERROR) ok = false;
     }
-    if (len && vm_repl(vm, text, len, true) == REPL_ERROR) ok = false;
-    free(text);
+    if (prompt_end(vm, &prompt) == REPL_ERROR) ok = false;
     if (tty) puts("");
     free(line);
     running = NULL;

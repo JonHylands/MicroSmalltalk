@@ -5,10 +5,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void *default_alloc(size_t bytes, bool fast)
+{
+    (void)fast;
+    return calloc(1, bytes);
+}
+
 VM *vm_new(const VMConfig *cfg)
 {
-    VM *vm = calloc(1, sizeof *vm);
+    void *(*alloc)(size_t, bool) = cfg->alloc ? cfg->alloc : default_alloc;
+    VM *vm = alloc(sizeof *vm, true);
     if (!vm) return NULL;
+    vm->alloc = alloc;
+    vm->dealloc = cfg->alloc ? cfg->dealloc : free;
     vm->write = cfg->write;
     vm->write_ctx = cfg->write_ctx;
     vm->gc_stress = cfg->gc_stress;
@@ -22,8 +31,9 @@ VM *vm_new(const VMConfig *cfg)
 void vm_delete(VM *vm)
 {
     if (!vm) return;
+    void (*dealloc)(void *) = vm->dealloc;
     om_free(vm);
-    free(vm);
+    dealloc(vm);
 }
 
 bool vm_eval(VM *vm, const char *src, size_t n, oop *result)
@@ -108,6 +118,40 @@ ReplStatus vm_repl(VM *vm, const char *text, size_t n, bool last)
     if (vm->incomplete && !last) return REPL_MORE;
     report(vm);
     return REPL_ERROR;
+}
+
+const char *prompt_string(const Prompt *p) { return p->len ? "... " : "st> "; }
+
+void prompt_cancel(Prompt *p)
+{
+    free(p->text);
+    *p = (Prompt){0};
+}
+
+ReplStatus prompt_line(VM *vm, Prompt *p, const char *line, size_t n)
+{
+    char *text = realloc(p->text, p->len + n + 1);
+    if (!text) {
+        prompt_cancel(p);
+        say(vm, "Error: too much text\n");
+        return REPL_ERROR;
+    }
+    p->text = text;
+    memcpy(text + p->len, line, n);
+    p->len += n;
+    bool blank = true;
+    for (size_t i = 0; i < n; i++) blank = blank && line[i] && strchr(" \t\r\n", line[i]);
+    /* in_string is left over from trying the lines before this one. */
+    ReplStatus status = vm_repl(vm, p->text, p->len, blank && !vm->in_string);
+    if (status != REPL_MORE) prompt_cancel(p);
+    return status;
+}
+
+ReplStatus prompt_end(VM *vm, Prompt *p)
+{
+    ReplStatus status = p->len ? vm_repl(vm, p->text, p->len, true) : REPL_OK;
+    prompt_cancel(p);
+    return status;
 }
 
 /* ---- Starting an application -------------------------------------------- */

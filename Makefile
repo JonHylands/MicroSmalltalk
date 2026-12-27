@@ -2,17 +2,19 @@ CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror
 # The VM itself, as it runs on a chip
 CORE = src/objmem.c src/gc.c src/interp.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c
+# The pretend hardware used on Linux
+HAL = src/hal_linux.c
 # Added on the host, to build images
 HOST = src/bootstrap.c tools/build.c
-HEADERS = src/vm.h tools/build.h
+HEADERS = src/vm.h src/hal.h src/hal_linux.h tools/build.h
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst build/legs.img
+all: build/mst build/legs.img build/blink.img
 
-build/mstc: $(CORE) $(HOST) tools/mstc.c $(HEADERS) Makefile
+build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(WARN) -O2 -g $(CORE) $(HOST) tools/mstc.c -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstc.c -o $@
 
 # The firmware image: the base classes, ready to run from flash
 build/base.img: build/mstc $(LIB)
@@ -20,14 +22,17 @@ build/base.img: build/mstc $(LIB)
 build/base_image.c: build/mstc $(LIB)
 	@./build/mstc -c -o $@ $(LIB) > /dev/null
 
-build/mst: $(CORE) src/main_linux.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) -O2 -g $(CORE) src/main_linux.c build/base_image.c -o $@
+build/mst: $(CORE) $(HAL) src/main_linux.c build/base_image.c $(HEADERS) Makefile
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -o $@
+
+build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
+	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/blink/*.st))
 
 build/legs.img: build/mstc build/base.img $(wildcard examples/legs/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/legs/*.st))
 
-build/test_vm: $(CORE) $(HOST) tests/test_vm.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HOST) tests/test_vm.c build/base_image.c -o $@
+build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADERS) Makefile
+	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@
 
 # Independent sections, run side by side by "make test".
 SECTIONS = snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \

@@ -7,7 +7,6 @@
 #include "vm.h"
 
 #include <assert.h>
-#include <stdlib.h>
 #include <string.h>
 
 bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries)
@@ -16,17 +15,17 @@ bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries)
     vm->heap_size = heap_bytes & ~3u;
     vm->ot_size = ot_entries;
     vm->ot_used = 4; /* unused, nil, true, false */
-    vm->heap = malloc(vm->heap_size ? vm->heap_size : 4);
-    vm->ot = calloc(ot_entries, sizeof *vm->ot);
-    vm->permanent = calloc(ot_entries / 8 + 1, 1);
+    vm->heap = vm->alloc(vm->heap_size ? vm->heap_size : 4, false);
+    vm->ot = vm->alloc(ot_entries * sizeof *vm->ot, true);
+    vm->permanent = vm->alloc(ot_entries / 8 + 1, true);
     return vm->heap && vm->ot && vm->permanent;
 }
 
 void om_free(VM *vm)
 {
-    free(vm->heap);
-    free(vm->ot);
-    free(vm->permanent);
+    vm->dealloc(vm->heap);
+    vm->dealloc(vm->ot);
+    vm->dealloc(vm->permanent);
 }
 
 ObjHeader *om_header(const VM *vm, oop o)

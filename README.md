@@ -43,7 +43,44 @@ superclasses first. Then `Main start` runs, if there is a class `Main`. The
 source of every method is in the bundle, compressed: `(Leg >> #angle) source`.
 `mstc -x` leaves it out. `lib/` holds the base classes in the same format.
 
-## Status: milestone 5
+## ESP32-S3
+
+Needs ESP-IDF 5.5 and a board with 2 MB of flash and 2 MB of PSRAM or more.
+Tried on a TinyS3 so far.
+
+    . ~/esp/esp-idf/export.sh
+    cd ports/esp32
+    idf.py build flash                    # chips with quad PSRAM: 2 MB, and the TinyS3
+    esptool.py write_flash 0x110000 ../../build/blink.img   # an application
+
+Boards with octal PSRAM (usually 8 MB or more) need another build:
+
+    idf.py -B build-octal -D SDKCONFIG=build-octal/sdkconfig \
+        -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.octal" build flash
+
+If the board runs something else that has taken over USB, hold BOOT and press RESET
+first. The prompt is on the chip's own USB port (GPIO 19 and 20): connect with any
+serial terminal. Applications stay in flash across firmware updates, but have to be
+rebuilt for the new firmware. Hold BOOT just after a reset to start without
+the application; that also happens after a crash.
+
+    led := Pin output: 4. led high; toggle.
+    light := NeoPixel pin: 18. light red: 20 green: 0 blue: 0; off.
+    button := Pin inputPullUp: 0. button isLow
+    Smalltalk wait: 500; milliseconds
+
+On Linux, `mst -v` shows what these would do. To change a running application, press
+Ctrl-C, compile the method, and start it again; its objects are still there:
+
+    Blinker compile: 'blink led red: 20 green: 0 blue: 20. Smalltalk wait: 80. led off. Smalltalk wait: 80'
+    Light run
+
+Changes made at the prompt last until the next reset.
+The VM is one FreeRTOS task with core 1 to itself. A second task on core 0 reads
+USB, so that Ctrl-C always gets through. `tests/run_on_board.py` runs the test
+snippets on a board that has no application.
+
+## Status: milestone 6
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -79,11 +116,14 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/classes.c` | Defining and changing classes |
 | `src/image.c` | Loading images, reading source code |
 | `src/api.c` | What a port uses: starting, evaluating, the REPL step |
+| `src/hal.h`, `src/hal_linux.c` | What a port provides for pins and time; a fake for Linux |
 | `src/bootstrap.c` | Making the kernel classes from nothing (host only) |
 | `src/main_linux.c` | Linux front end |
 | `tools/build.c`, `tools/mstc.c` | Turning class files into images (host only) |
 | `lib/` | The base classes, in Smalltalk |
 | `examples/legs/` | A small application |
+| `examples/blink/` | Blinks the LED of a TinyS3 |
+| `ports/esp32/` | The ESP32-S3 port, an ESP-IDF project |
 
 ## Decisions
 

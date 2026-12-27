@@ -1,5 +1,7 @@
 /* Evaluates snippets and compares what the REPL would print.
  * An expected string starting with ! matches part of an error message. */
+#include "../src/hal.h"
+#include "../src/hal_linux.h"
 #include "../tools/build.h"
 
 #include <signal.h>
@@ -128,7 +130,7 @@ static const char *const snippets[][2] = {
     {"String new: 0", "''"}, {"Array new: 2", "(nil nil)"}, {"Array name", "#Array"},
     {"SmallInteger new", "!cannot be instantiated"}, {"Symbol new: 3", "!cannot be instantiated"},
     {"Object new: 3", "!not indexable"}, {"Array new: -1", "!negative"},
-    {"Array new: 1073741823", "!object too large"}, {"Array new: 1000000", "!heap is full"}, {"3 + 4", "7"},
+    {"Array new: 1073741823", "!object too large"}, {"Array new: 4100000", "!heap is full"}, {"3 + 4", "7"},
     {"#(1 2) at: 3", "!out of bounds"}, {"#(1 2) at: 0", "!out of bounds"}, {"3 at: 1", "!not indexable"},
     {"Object new at: 1", "!not indexable"}, {"#abc at: 1 put: $x", "!cannot be modified"},
     {"'abc' at: 2", "$b"}, {"(String new: 1) at: 1 put: 3", "!must be a Character"},
@@ -137,7 +139,7 @@ static const char *const snippets[][2] = {
     {"a := Array new: 2. a at: 1 put: a; at: 2 put: 5; yourself", "(((((...) 5) 5) 5) 5)"},
     {"3 foo: 4 bar: 5", "!SmallInteger doesNotUnderstand: #foo:bar:"}, {"nil foo", "!UndefinedObject doesNotUnderstand: #foo"},
     /* Syntax errors */
-    {"(3", "!column 3: ) expected"}, {"3 +", "!code ends here"}, {"'abc", "!no closing quote"},
+    {"(3", "!) expected"}, {"3 +", "!code ends here"}, {"'abc", "!no closing quote"},
     {"\"abc", "!comment has no closing quote"}, {"#(1", "!no closing )"}, {"3 4", "!end of statement expected"},
     {"3.14", "!Floats"}, {"16r", "!digits expected"}, {"99r1", "!radix"},
     {"#", "!expected a symbol"}, {"$", "!character expected"}, {"^3. 4", "!can never run"}, {"| a a |", "!already declared"},
@@ -917,6 +919,62 @@ static void test_firmware(int nfiles, char **files)
     }
 }
 
+static char hw[2000];
+static void log_hw(const char *line) { strncat(strncat(hw, line, sizeof hw - strlen(hw) - 1), ";", sizeof hw - strlen(hw) - 1); }
+static void expect_hw(VM *vm, const char *src, const char *want, const char *log)
+{
+    hw[0] = 0;
+    expect(vm, src, want);
+    check(strcmp(hw, log) == 0, log);
+    if (strcmp(hw, log) != 0) printf("     hardware: %s\n", hw);
+}
+
+static void test_hardware(void)
+{
+    VM *vm = new_vm(64 * 1024, 4096);
+    hal_log = log_hw;
+    expect_hw(vm, "led := Pin output: 5. led high; toggle; toggle. led isHigh", "true", "pin 5 mode 3;pin 5 = 1;pin 5 = 0;pin 5 = 1;");
+    expect_hw(vm, "b := Pin inputPullUp: 0. b isLow", "false", "pin 0 mode 1;");
+    hal_linux_drive(0, false);
+    expect(vm, "b isLow", "true");
+    expect(vm, "b high", "!not an output");
+    expect(vm, "Pin output: 99", "!no such pin");
+    expect(vm, "Pin output: nil", "!pin must be a number");
+    expect(vm, "Smalltalk pin: 5 mode: 9", "!no such mode");
+    expect_hw(vm, "n := NeoPixel pin: 18. n red: 1 green: 2 blue: 3. n off", "a NeoPixel", "neopixel on 18: grb 020103;neopixel on 18: grb 000000;");
+    expect_hw(vm, "n := NeoPixel pin: 18 count: 2. n at: 2 red: 255 green: 0 blue: 0; show", "a NeoPixel", "neopixel on 18: grb 000000;neopixel on 18: grb 00ff00;");
+    expect(vm, "n at: 3 red: 1 green: 1 blue: 1", "!out of bounds");
+    expect(vm, "Smalltalk neoPixels: 18 put: 'abc'", "!must be a ByteArray");
+    expect(vm, "| t | t := Smalltalk milliseconds. Smalltalk wait: 50. (Smalltalk milliseconds - t) between: 49 and: 500", "true");
+    expect(vm, "Smalltalk wait: -1", "!must be a number");
+    interrupt_soon(vm);
+    expect(vm, "Smalltalk wait: 60000", "!interrupted");
+    hal_log = NULL;
+    vm_delete(vm);
+}
+
+static void test_prompt(void)
+{
+    VM *vm = new_vm(64 * 1024, 4096);
+    Prompt p = {0};
+    static const struct { const char *line, *prompt, *out; } steps[] = {
+        {"3 +\n", "... ", ""}, {"4\n", "st> ", "7\n"}, {"\n", "st> ", ""}, {"x := 'a\n", "... ", ""}, {"\n", "... ", ""}, {"b' size\n", "st> ", "4\n"},
+        {"(3\n", "... ", ""}, {" \r\n", "st> ", "Error: line 3, column 1: ) expected\n"}, {"zork\n", "st> ", "Error: column 1: undeclared variable zork\n"},
+    };
+    for (size_t i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        nout = 0;
+        out[0] = 0;
+        prompt_line(vm, &p, steps[i].line, strlen(steps[i].line));
+        check(strcmp(out, steps[i].out) == 0 && strcmp(prompt_string(&p), steps[i].prompt) == 0, steps[i].line);
+    }
+    prompt_line(vm, &p, "(3\n", 3);
+    prompt_cancel(&p);
+    check(strcmp(prompt_string(&p), "st> ") == 0, "cancel");
+    prompt_line(vm, &p, "(3\n", 3);
+    check(prompt_end(vm, &p) == REPL_ERROR, "the end of input reports unfinished code");
+    vm_delete(vm);
+}
+
 static void test_snippets(void)
 {
     VM *vm = new_vm(256 * 1024, 8192);
@@ -944,6 +1002,14 @@ int main(int argc, char **argv)
     const char *section = argc > 1 ? argv[1] : "";
     stress = argc > 2 && strcmp(argv[2], "stress") == 0;
     copied = argc > 2 && strcmp(argv[2], "copied") == 0;
+    if (strcmp(section, "list") == 0) { /* for run_on_board.py */
+#define LIST(a) for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) printf("%s%c%s%c", a[i][0], 0, a[i][1], 0)
+        LIST(snippets);
+        LIST(block_snippets);
+        printf("RESET%c%c", 0, 0); /* these want a fresh system */
+        LIST(change_snippets);
+        return 0;
+    }
     if (strcmp(section, "snippets") == 0) {
         test_snippets();
     } else if (strcmp(section, "gc") == 0) {
@@ -970,6 +1036,8 @@ int main(int argc, char **argv)
         test_startup_errors();
         if (!stress) test_refusals();
         test_build_errors();
+        test_hardware();
+        test_prompt();
         test_firmware(argc - 3, argv + 3);
     } else if (strcmp(section, "exhaustion") == 0) {
         test_exhaustion();

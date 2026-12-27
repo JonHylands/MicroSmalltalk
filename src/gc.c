@@ -14,7 +14,6 @@
 #include "vm.h"
 
 #include <assert.h>
-#include <stdlib.h>
 #include <string.h>
 
 #define MARK 0x80u /* in ObjHeader.info */
@@ -184,12 +183,12 @@ static void compact(VM *vm)
  * AddressSanitizer catches any pointer kept across an allocation. */
 static void relocate(VM *vm)
 {
-    uint8_t *heap = malloc(vm->heap_size);
+    uint8_t *heap = vm->alloc(vm->heap_size, false);
     if (!heap) return;
     memcpy(heap, vm->heap, vm->heap_used);
     for (uint32_t i = 1; i < vm->ot_used; i++)
         if (entry_live(vm->ot[i]) && om_in_ram(vm, i)) vm->ot[i] = heap + (vm->ot[i] - vm->heap);
-    free(vm->heap);
+    vm->dealloc(vm->heap);
     vm->heap = heap;
 }
 

@@ -1,0 +1,85 @@
+#include "hal.h"
+
+#include "driver/gpio.h"
+#include "driver/rmt_tx.h"
+#include "esp_private/esp_gpio_reserve.h"
+#include "esp_rom_sys.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static uint64_t outputs; /* pins in output mode */
+
+static bool usable(uint32_t pin)
+{
+    if (pin >= GPIO_NUM_MAX || !GPIO_IS_VALID_GPIO(pin)) return false;
+    if (pin == 19 || pin == 20) return false; /* USB, our own console */
+    return !esp_gpio_is_reserved(BIT64(pin)); /* flash and PSRAM */
+}
+
+bool hal_pin_mode(uint32_t pin, HalPinMode mode)
+{
+    if (!usable(pin)) return false;
+    gpio_config_t cfg = {
+        .pin_bit_mask = BIT64(pin),
+        /* Outputs stay readable, so a pin can be toggled. */
+        .mode = mode == HAL_OUTPUT ? GPIO_MODE_INPUT_OUTPUT : GPIO_MODE_INPUT,
+        .pull_up_en = mode == HAL_INPUT_PULLUP,
+        .pull_down_en = mode == HAL_INPUT_PULLDOWN,
+    };
+    if (gpio_config(&cfg) != ESP_OK) return false;
+    if (mode == HAL_OUTPUT) outputs |= BIT64(pin);
+    else outputs &= ~BIT64(pin);
+    return true;
+}
+
+bool hal_pin_write(uint32_t pin, bool high)
+{
+    return pin < 64 && (outputs & BIT64(pin)) && gpio_set_level(pin, high) == ESP_OK;
+}
+
+bool hal_pin_read(uint32_t pin, bool *high)
+{
+    if (!usable(pin)) return false;
+    *high = gpio_get_level(pin);
+    return true;
+}
+
+bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n)
+{
+    static rmt_channel_handle_t channel;
+    static rmt_encoder_handle_t encoder;
+    static uint32_t channel_pin;
+    /* The RMT driver reserves the pin it is using. */
+    if (!(channel && channel_pin == pin) && !usable(pin)) return false;
+    if (channel && channel_pin != pin) {
+        rmt_disable(channel);
+        rmt_del_channel(channel);
+        channel = NULL;
+    }
+    if (!encoder) {
+        /* In tenths of a microsecond */
+        rmt_bytes_encoder_config_t cfg = {
+            .bit0 = {.level0 = 1, .duration0 = 3, .level1 = 0, .duration1 = 9},
+            .bit1 = {.level0 = 1, .duration0 = 9, .level1 = 0, .duration1 = 3},
+            .flags.msb_first = 1,
+        };
+        if (rmt_new_bytes_encoder(&cfg, &encoder) != ESP_OK) return false;
+    }
+    if (!channel) {
+        rmt_tx_channel_config_t cfg = {
+            .gpio_num = pin, .clk_src = RMT_CLK_SRC_DEFAULT, .resolution_hz = 10 * 1000 * 1000,
+            .mem_block_symbols = 64, .trans_queue_depth = 1,
+        };
+        if (rmt_new_tx_channel(&cfg, &channel) != ESP_OK) return false;
+        rmt_enable(channel);
+        channel_pin = pin;
+    }
+    rmt_transmit_config_t cfg = {0};
+    if (n && (rmt_transmit(channel, encoder, bytes, n, &cfg) != ESP_OK || rmt_tx_wait_all_done(channel, 1000) != ESP_OK)) return false;
+    esp_rom_delay_us(300); /* the pause that makes them take the colors */
+    return true;
+}
+
+uint64_t hal_microseconds(void) { return esp_timer_get_time(); }
+void hal_sleep(uint32_t milliseconds) { vTaskDelay(pdMS_TO_TICKS(milliseconds)); }
