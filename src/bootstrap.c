@@ -34,7 +34,7 @@ static const struct { const char *name; int super; uint8_t format; const char *i
     [C_TranscriptStream] = {"TranscriptStream", C_Object, FMT_NONE, ""},
     [C_SystemDictionary] = {"SystemDictionary", C_Object, FMT_NONE, ""},
     [C_Message] = {"Message", C_Object, FMT_FIXED, "selector arguments"},
-    [C_Process] = {"Process", C_Object, FMT_NONE, "name priority state suspended semaphore wakeHigh wakeLow context error"},
+    [C_Process] = {"Process", C_Object, FMT_NONE, "name priority state suspended semaphore wakeHigh wakeLow context error ending"},
     [C_Semaphore] = {"Semaphore", C_Object, FMT_FIXED, "signals"},
     [C_ProcessorScheduler] = {"ProcessorScheduler", C_Object, FMT_NONE, ""},
 };

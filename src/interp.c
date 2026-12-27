@@ -295,7 +295,7 @@ static oop interpret(VM *vm)
 
 /* After every send, with everything saved. This is where processes switch. */
 #define CALLED() do { \
-        if (__builtin_expect(vm->attention, 0) && !reschedule(vm)) return OOP_NONE; \
+        if (__builtin_expect(vm->attention, 0) && !attend(vm)) return vm->answer; \
         LOAD(); \
     } while (0)
 /* Every loop comes here. */
@@ -522,6 +522,14 @@ static oop interpret(VM *vm)
                 vm_error(vm, "cannot return: the method that created this block has already returned");
             }
             oop result = TOP;
+            bool cleanup = false;
+            for (uint32_t i = home + 1; i < vm->nframes; i++) cleanup |= !vm->frames[i].is_block && unwinds(vm, vm->frames[i].method);
+            if (cleanup) {
+                SAVE();
+                unwind(vm, home, (int32_t)f->home_id, result);
+                CALLED();
+                break;
+            }
             vm->sp = vm->frames[home].base;
             vm->nframes = home;
             if (vm->nframes == 0) {
@@ -561,4 +569,4 @@ oop vm_run(VM *vm, oop method, oop receiver)
     return interpret(vm);
 }
 
-oop vm_continue(VM *vm) { return reschedule(vm) ? interpret(vm) : OOP_NONE; }
+oop vm_continue(VM *vm) { return attend(vm) ? interpret(vm) : vm->answer; }

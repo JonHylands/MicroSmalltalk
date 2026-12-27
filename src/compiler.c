@@ -1190,7 +1190,10 @@ static oop finish(Compiler *c, oop selector, uint32_t nargs)
     push(vm, source);
     uint32_t fixed = (METHOD_FIXED + c->nlits) * 4;
     oop m = om_alloc(vm, vm->cls[C_CompiledMethod], FMT_METHOD, fixed + c->ncode);
-    om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)((typed ? METHOD_TYPED : 0) | c->nlits << 12 | nargs << 8 | c->fn.maxslots)));
+    /* unwind() knows the variables of these two. */
+    bool unwinds_ = !c->doit && c->cls == vm->cls[C_BlockClosure] && nargs == 1 && c->fn.maxslots == UNWIND_TEMPS &&
+                    (selector_is(vm, selector, "ensure:") || selector_is(vm, selector, "ifCurtailed:"));
+    om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)((unwinds_ ? METHOD_UNWIND : 0) | (typed ? METHOD_TYPED : 0) | c->nlits << 12 | nargs << 8 | c->fn.maxslots)));
     om_store(vm, m, METHOD_LIMITS, int_oop((int32_t)c->fn.maxdepth));
     om_store(vm, m, METHOD_SELECTOR, selector);
     om_store(vm, m, METHOD_CLASS, c->cls);

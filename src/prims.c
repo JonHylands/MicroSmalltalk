@@ -493,6 +493,17 @@ PRIM(p_newProcess)
 PRIM(p_resume) { return did(vm, args, result, process_resume(vm, args[0])); }
 PRIM(p_suspend) { return did(vm, args, result, process_suspend(vm, args[0])); }
 PRIM(p_terminate) { return did(vm, args, result, process_terminate(vm, args[0])); }
+PRIM(p_unwindTo) /* only for ensure: and ifCurtailed: */
+{
+    if (!is_int(args[1]) || !is_int(args[2]) || oop_int(args[1]) < 0) FAIL("this is for the system");
+    int32_t goal = oop_int(args[2]);
+    bool prompt = vm->active == vm->prompt;
+    if (goal < UNWIND_ABORT || (goal == UNWIND_ABORT && !prompt) || ((goal == UNWIND_FAIL || goal == UNWIND_TERMINATE) && prompt)) FAIL("this is for the system");
+    (void)result;
+    vm->prim_done = true;
+    unwind(vm, (uint32_t)oop_int(args[1]), goal, args[3]);
+    return true;
+}
 PRIM(p_setPriority) { return did(vm, args, result, process_set_priority(vm, args[0], args[1])); }
 PRIM(p_processState) { ANSWER(intern_z(vm, process_state(vm, args[0]))); }
 PRIM(p_activeProcess) { (void)args; ANSWER(vm->active); }
@@ -581,6 +592,7 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "microseconds", p_microseconds},
     {C_SystemDictionary, "wait:", p_wait},
     {C_BlockClosure, "newProcess", p_newProcess},
+    {C_BlockClosure, "unwindTo:id:with:", p_unwindTo},
     {C_Process, "resume", p_resume},
     {C_Process, "suspend", p_suspend},
     {C_Process, "terminate", p_terminate},

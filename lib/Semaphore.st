@@ -7,10 +7,9 @@ forMutualExclusion
 
 !Semaphore methodsFor: 'mutual exclusion'!
 critical: aBlock
-    "Only one process at a time gets in. There is no ensure: yet, so a block that
-    is left by ^ or by an error keeps the others out."
-    | result |
+    "Only one process at a time gets in. The release block is made first, so that
+    nothing can go wrong between wait and ensure:."
+    | release |
+    release := [self signal].
     self wait.
-    result := aBlock value.
-    self signal.
-    ^result! !
+    ^aBlock ensure: release! !

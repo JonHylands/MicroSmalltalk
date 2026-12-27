@@ -50,22 +50,45 @@ static void fresh_start(VM *vm)
     vm->interrupt_at = 0;
 }
 
-bool vm_eval(VM *vm, const char *src, size_t n, oop *result)
+static void say(VM *vm, const char *s);
+static void report(VM *vm);
+typedef enum { TELL_NOTHING, TELL_ERRORS, TELL_UNLESS_UNFINISHED } Tell;
+
+/* first: what went wrong first, since cleaning up may go wrong too. */
+static bool evaluate(VM *vm, const char *src, size_t n, oop *result, Tell tell, char *first)
 {
-    fresh_start(vm);
-    vm->incomplete = vm->in_string = false;
     jmp_buf here;
     vm->trap = &here;
     if (setjmp(here)) { /* this can happen many times */
-        if (vm->active == vm->prompt) return false;
-        process_failed(vm);
+        if (vm->active == vm->prompt) {
+            if (tell == TELL_ERRORS || (tell == TELL_UNLESS_UNFINISHED && !vm->incomplete)) report(vm);
+            if (!first[0]) strcpy(first, vm->error);
+            if (!vm->prompt) return false;
+            prompt_ready(vm);
+            unwind(vm, 0, UNWIND_ABORT, OOP_NIL);
+            if (vm->aborted) return false;
+        } else {
+            process_failed(vm);
+        }
         *result = vm_continue(vm);
-        return true;
+        return !vm->aborted;
     }
     prompt_ready(vm);
     *result = vm_run(vm, compile_doit(vm, src, n), OOP_NIL);
-    return true;
+    return !vm->aborted;
 }
+
+static bool eval(VM *vm, const char *src, size_t n, oop *result, Tell tell)
+{
+    char first[sizeof vm->error] = "";
+    fresh_start(vm);
+    vm->incomplete = vm->in_string = vm->aborted = false;
+    if (evaluate(vm, src, n, result, tell, first)) return true;
+    strcpy(vm->error, first);
+    return false;
+}
+
+bool vm_eval(VM *vm, const char *src, size_t n, oop *result) { return eval(vm, src, n, result, TELL_NOTHING); }
 
 static void make_prompt(VM *vm, void *ctx) { (void)ctx; prompt_ready(vm); }
 
@@ -181,14 +204,12 @@ ReplStatus vm_repl(VM *vm, const char *text, size_t n, bool last)
     while (i < n && text[i] && strchr(" \t\r\n", text[i])) i++;
     if (i == n) return REPL_OK;
     oop result;
-    if (vm_eval(vm, text, n, &result)) {
+    if (eval(vm, text, n, &result, last ? TELL_ERRORS : TELL_UNLESS_UNFINISHED)) {
         print_oop(vm, result, vm->write, vm->write_ctx);
         say(vm, "\n");
         return REPL_OK;
     }
-    if (vm->incomplete && !last) return REPL_MORE;
-    report(vm);
-    return REPL_ERROR;
+    return vm->incomplete && !last ? REPL_MORE : REPL_ERROR;
 }
 
 const char *prompt_string(const Prompt *p) { return p->len ? "... " : "st> "; }
@@ -230,9 +251,7 @@ ReplStatus prompt_end(VM *vm, Prompt *p)
 static bool start_with(VM *vm, const char *text)
 {
     oop ignored;
-    if (vm_eval(vm, text, strlen(text), &ignored)) return true;
-    report(vm);
-    return false;
+    return eval(vm, text, strlen(text), &ignored, TELL_ERRORS);
 }
 
 bool vm_start(VM *vm)

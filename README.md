@@ -78,8 +78,15 @@ in `Processor processes` as `failed`, with its `error`; the last 8 are kept.
 Ctrl-C stops what was typed at the prompt, not the other processes. But if one with a
 higher priority keeps the prompt from running for half a second, it stops that one.
 
-There is no `ensure:` yet, so when `^`, an error or `terminate` leaves a `critical:`
-block, the semaphore stays taken. A collection holds up all processes.
+`[self run] ensure: [motor off]` turns the motor off however `run` ends: normally, by
+`^`, by an error, by Ctrl-C or because the process is terminated. `ifCurtailed:` is for
+all but the first. `critical:` uses it, so its semaphore is always released. The
+cleanup block is ordinary code, and may wait. After an error it runs at once, since
+nothing can resume a failed process. `terminate` returns when the process has cleaned
+up, or has to wait for something in doing so (`state` is `#terminating` then). A second
+`terminate` does not wait. A reset or a crash of the VM cleans up nothing.
+
+A collection holds up all processes.
 
 ## ESP32-S3
 
@@ -174,8 +181,7 @@ of an existing class alone. `doesNotUnderstand:`, `perform:`,
 `Smalltalk objectCount` are there too.
 
 Not yet: class-side instance variables, one-way `becomeForward:`,
-`allInstances`, `thisContext`, floats, LargeIntegers, exceptions,
-`ensure:`.
+`allInstances`, `thisContext`, floats, LargeIntegers, exceptions.
 
 ## Source
 
@@ -233,6 +239,9 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 - Processes switch only after a send or at the end of a loop, when `vm->attention` is
   set: by a primitive that waits, the alarm for the next sleeper, a key, Ctrl-C or
   `mstlink`. That is one test, however many reasons there are.
+- Unwinding for `ensure:` is not done in C. The VM drops the frames above the method
+  `ensure:`, which then goes on as if its receiver had returned, evaluates its argument,
+  and asks the VM to unwind further. So cleaning up can wait, switch or fail like any code.
 - An image is a heap written to a file. Objects refer to each other by table
   index, so it works at any address and is used in place, from flash. Booting
   fills in the object table and needs no heap. The first change to an object in

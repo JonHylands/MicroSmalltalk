@@ -75,7 +75,7 @@ enum { ASSOC_KEY, ASSOC_VALUE, ASSOC_SIZE };
 enum { METHOD_SHAPE, METHOD_LIMITS, METHOD_SELECTOR, METHOD_CLASS, METHOD_SOURCE, METHOD_FIXED };
 /* METHOD_SOURCE: a String, or nil. For methods in an image it is nil, and the
  *                source is in the image's SourceSection.
- * METHOD_SHAPE:  1 << 24 if typed at the prompt | literals << 12 | args << 8 | temps (temps include args)
+ * METHOD_SHAPE:  METHOD_UNWIND | 1 << 24 if typed at the prompt | literals << 12 | args << 8 | temps (temps include args)
  * METHOD_LIMITS: primitive << 8 | maximum evaluation stack depth */
 
 /* BlockClosure fields. The code of a block is inside its method. */
@@ -90,6 +90,7 @@ enum {
 };
 
 #define METHOD_TYPED (1u << 24)
+#define METHOD_UNWIND (1u << 25) /* this is ensure: or ifCurtailed:, see unwind() */
 #define SHAPE_LITS(shape) ((shape) >> 12 & 0xFFF)
 
 typedef struct {
@@ -108,6 +109,7 @@ enum {
     PROCESS_WAKE_HIGH, PROCESS_WAKE_LOW, /* when to stop sleeping: 30 bits each of hal_microseconds */
     PROCESS_CONTEXT,   /* activations while it does not run, see process.c */
     PROCESS_ERROR,     /* what stopped it */
+    PROCESS_ENDING,    /* nil; 1: is to unwind when it runs next; 2: does so */
     PROCESS_SIZE
 };
 typedef enum { P_NEW, P_READY, P_SLEEPING, P_WAITING, P_IDLE, P_FAILED, P_DONE } ProcessState; /* the active one is ready too */
@@ -177,7 +179,7 @@ extern const char *const special_names[SP_COUNT];
  * start of the structure they are in. */
 
 #define IMAGE_MAGIC 0x3154534Du /* MST1 */
-#define IMAGE_VERSION 3
+#define IMAGE_VERSION 4
 #define MAX_LAYERS 2
 
 typedef struct { uint32_t index, offset; } ImageEntry;
@@ -272,6 +274,8 @@ typedef struct VM {
     oop active; /* the one below; it may be waiting, if nobody else can run */
     oop prompt;
     bool idle;        /* the prompt has nothing to do */
+    bool aborted;     /* the prompt has unwound after an error */
+    oop answer;       /* of the prompt's bottom frame, only for a moment */
     bool until_quiet; /* and wants to know when nobody else has either */
     uint32_t process_errors;
     uint64_t alarm_at, interrupt_at;
@@ -378,7 +382,7 @@ _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(prin
 void serve_request(VM *vm);
 MethodInfo method_info(const VM *vm, oop method);
 oop vm_run(VM *vm, oop method, oop receiver);
-oop vm_continue(VM *vm); /* whichever process should run; OOP_NONE when idle ends */
+oop vm_continue(VM *vm); /* whichever process should run, until the prompt has an answer; OOP_NONE when idle ends */
 void push(VM *vm, oop o);
 oop lookup(VM *vm, oop cls, oop selector); /* OOP_NONE if not understood */
 void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
@@ -386,7 +390,14 @@ void flush_cache(VM *vm);
 bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
 
 /* process.c. Those that answer a string answer what is wrong, or NULL. */
-bool reschedule(VM *vm);
+bool attend(VM *vm);
+/* Leave frames, but not without running what ensure: is there for. That
+ * happens in the interpreter, so this only prepares it. */
+typedef enum { UNWIND_TERMINATE = 0, UNWIND_FAIL = -1, UNWIND_ABORT = -2 } UnwindGoal; /* or a home id, for ^ */
+void unwind(VM *vm, uint32_t home, int32_t goal, oop value);
+bool unwinds(const VM *vm, oop method);
+enum { UNWIND_BLOCK, UNWIND_RESULT, UNWIND_DONE, UNWIND_HOME, UNWIND_GOAL, UNWIND_TEMPS }; /* their variables */
+bool selector_is(const VM *vm, oop selector, const char *text);
 void prompt_ready(VM *vm);
 void process_ended(VM *vm);
 void process_failed(VM *vm);

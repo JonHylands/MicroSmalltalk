@@ -52,6 +52,7 @@ const char *process_state(const VM *vm, oop p)
     static const char *const names[] = {"new", "ready", "sleeping", "waiting", "idle", "failed", "terminated"};
     uint32_t s = (uint32_t)state(vm, p);
     if (s == P_NEW || s == P_FAILED || s == P_DONE) return names[s];
+    if (om_get(vm, p, PROCESS_ENDING) != OOP_NIL) return "terminating";
     if (suspended(vm, p)) return "suspended";
     if (p == vm->active && s == P_READY) return "running";
     return s < sizeof names / sizeof *names ? names[s] : "damaged";
@@ -149,6 +150,8 @@ static void save(VM *vm)
     for (uint32_t i = 0; i < vm->sp; i++) om_store(vm, c, at + i, vm->stack[i]);
 }
 
+static uint32_t frame_at(uint32_t i) { return CONTEXT_FRAMES + i * FRAME_SIZE; }
+
 static void load(VM *vm, oop p)
 {
     oop c = om_get(vm, p, PROCESS_CONTEXT);
@@ -236,11 +239,13 @@ static void take_interrupt(VM *vm, uint64_t now)
     }
 }
 
+static void unwind_from_outside(VM *vm);
+
 /* Call this when vm->attention is set and the state of the running process
  * is all on vm->stack and vm->frames. Afterwards the right process is there,
  * even if that took waiting. False: that is the prompt, which has something to
  * read, so return to C. Can collect; and fail, on behalf of the process. */
-bool reschedule(VM *vm)
+static bool reschedule(VM *vm)
 {
     if (!vm->prompt) { /* bare code, without processes */
         vm->attention = false;
@@ -266,6 +271,7 @@ bool reschedule(VM *vm)
         if (best != vm->active) {
             if (vm->nframes) save(vm);
             load(vm, best);
+            if (om_get(vm, best, PROCESS_ENDING) == int_oop(1)) unwind_from_outside(vm);
             if (vm->interrupt && best == vm->prompt && !vm->idle) continue;
         }
         set_alarm(vm, field(vm, best, PROCESS_PRIORITY), now);
@@ -273,19 +279,50 @@ bool reschedule(VM *vm)
     }
 }
 
+/* As reschedule, but the bottom frame may just have returned from a primitive.
+ * False: stop interpreting; the prompt's answer, if any, is in vm->answer. */
+bool attend(VM *vm)
+{
+    vm->answer = OOP_NONE;
+    if (vm->active && !vm->nframes && !(vm->idle && vm->active == vm->prompt)) {
+        if (vm->active == vm->prompt) {
+            if (!vm->aborted) vm->answer = vm->stack[0];
+            vm->sp = 0;
+            return false;
+        }
+        if (state(vm, vm->active) != P_DONE) process_ended(vm);
+    }
+    return reschedule(vm);
+}
+
 /* ---- Endings ---------------------------------------------------------------- */
 
 void process_ended(VM *vm) { end(vm, vm->active); }
 
-static void keep_failed(VM *vm, void *ctx)
+static void failed(VM *vm)
 {
-    save(vm);
+    oop p = vm->active, q, oldest = OOP_NONE;
+    uint32_t n = 0;
+    set_field(vm, p, PROCESS_STATE, P_FAILED);
+    om_store(vm, p, PROCESS_SEMAPHORE, OOP_NIL);
+    om_store(vm, p, PROCESS_CONTEXT, OOP_NIL);
+    clear_active(vm);
+    for (EACH(q)) {
+        if (state(vm, q) != P_FAILED) continue;
+        if (!oldest) oldest = q;
+        n++;
+    }
+    if (n > KEEP_FAILED) end(vm, oldest);
+}
+
+static void keep_error(VM *vm, void *ctx)
+{
     const char *why = ctx;
     om_store(vm, vm->active, PROCESS_ERROR, new_string(vm, C_String, why, (uint32_t)strlen(why)));
 }
 
-/* The active process, not the prompt, called vm_error. It stays as it is, to
- * be looked at. */
+/* The active process, not the prompt, called vm_error. Afterwards it is
+ * failed, or on its way there. */
 void process_failed(VM *vm)
 {
     char why[sizeof vm->error], line[120];
@@ -299,21 +336,110 @@ void process_failed(VM *vm)
     vm->write(vm->write_ctx, why, strlen(why));
     vm->write(vm->write_ctx, "\n", 1);
     traceback(vm);
-    if (vm_inside(vm, keep_failed, why)) {
-        set_field(vm, p, PROCESS_STATE, P_FAILED);
-        om_store(vm, p, PROCESS_SEMAPHORE, OOP_NIL);
-        uint32_t failed = 0;
-        oop q, oldest = OOP_NONE;
-        for (EACH(q)) {
-            if (state(vm, q) != P_FAILED) continue;
-            if (!oldest) oldest = q;
-            failed++;
+    if (om_get(vm, p, PROCESS_ERROR) == OOP_NIL) (void)vm_inside(vm, keep_error, why); /* if there is memory */
+    set_field(vm, p, PROCESS_STATE, P_READY); /* it may have been about to wait */
+    om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+    unwind(vm, 0, UNWIND_FAIL, OOP_NIL);
+}
+
+/* ---- Unwinding -----------------------------------------------------------------
+ * ensure: and ifCurtailed: are ordinary methods, whose variables say how far
+ * they are: `done` is set before they evaluate their argument. To have that
+ * done, unwind() drops the frames above such a method, so that it goes on as
+ * if its receiver had returned, and leaves in it where to go afterwards. When it
+ * is through, it calls unwind() again, by unwindTo:id:with:. */
+
+bool unwinds(const VM *vm, oop method) { return ((uint32_t)oop_int(om_get(vm, method, METHOD_SHAPE)) & METHOD_UNWIND) != 0; }
+
+bool selector_is(const VM *vm, oop selector, const char *text)
+{
+    return is_obj(selector) && om_format(vm, selector) == FMT_BYTES && om_size(vm, selector) == strlen(text) &&
+           memcmp(om_bytes(vm, selector), text, strlen(text)) == 0;
+}
+
+static void set_goal(oop *temps, uint32_t home, int32_t goal)
+{
+    temps[UNWIND_HOME] = int_oop((int32_t)home);
+    temps[UNWIND_GOAL] = int_oop(goal);
+}
+
+void unwind(VM *vm, uint32_t home, int32_t goal, oop value)
+{
+    for (uint32_t i = vm->nframes; i-- > (goal > 0 ? home + 1 : 0);) {
+        const Frame *f = &vm->frames[i];
+        if (f->is_block || !unwinds(vm, f->method)) continue;
+        oop *temps = &vm->stack[f->base + 1], before = temps[UNWIND_GOAL];
+        if (temps[UNWIND_DONE] != OOP_NIL) {
+            /* Leaving a cleanup block. A ^ there does not stop what it is part of. */
+            if (goal > 0 && is_int(before) && oop_int(before) <= 0) goal = oop_int(before);
+            continue;
         }
-        if (failed > KEEP_FAILED) end(vm, oldest);
-    } else {
-        end(vm, p); /* no memory to keep it */
+        set_goal(temps, home, goal);
+        vm->nframes = i + 1;
+        vm->sp = f->base + 1u + UNWIND_TEMPS;
+        vm->stack[vm->sp++] = value;
+        return;
     }
-    clear_active(vm);
+    vm->attention = true;
+    if (goal > 0) {
+        if (home >= vm->nframes || vm->frames[home].is_block || vm->frames[home].home_id != (uint32_t)goal)
+            vm_error(vm, "cannot return: the method that created this block has already returned");
+        vm->sp = vm->frames[home].base;
+        vm->nframes = home;
+        vm->stack[vm->sp++] = value;
+        return;
+    }
+    vm->sp = vm->nframes = 0;
+    if (goal == UNWIND_ABORT) vm->aborted = true;
+    else if (goal == UNWIND_FAIL) failed(vm);
+    else end(vm, vm->active);
+}
+
+/* Another process has asked for this. A cleanup block that is running already is
+ * not cut short; the rest follows after it. */
+static void unwind_from_outside(VM *vm)
+{
+    set_field(vm, vm->active, PROCESS_ENDING, 2);
+    for (uint32_t i = 0; i < vm->nframes; i++) {
+        const Frame *f = &vm->frames[i];
+        oop *temps = &vm->stack[f->base + 1];
+        if (f->is_block || !unwinds(vm, f->method) || temps[UNWIND_DONE] == OOP_NIL) continue;
+        if (!is_int(temps[UNWIND_GOAL]) || oop_int(temps[UNWIND_GOAL]) > 0) set_goal(temps, 0, UNWIND_TERMINATE);
+        return;
+    }
+    unwind(vm, 0, UNWIND_TERMINATE, OOP_NIL);
+}
+
+/* Is there something to unwind in this process, which does not run? */
+static bool must_unwind(VM *vm, oop p, bool *cleaning)
+{
+    oop c = om_get(vm, p, PROCESS_CONTEXT);
+    uint32_t n = c == OOP_NIL ? 0 : (uint32_t)field(vm, c, CONTEXT_NFRAMES);
+    bool any = false;
+    *cleaning = false;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t place = (uint32_t)field(vm, c, frame_at(i) + FRAME_PLACE);
+        if (place >> 15 & 1 || !unwinds(vm, om_get(vm, c, frame_at(i) + FRAME_METHOD))) continue;
+        any = true;
+        *cleaning |= om_get(vm, c, frame_at(n) + (place >> 16) + 1 + UNWIND_DONE) != OOP_NIL;
+    }
+    return any;
+}
+
+/* If the process has got a signal it waited for, but has done nothing since,
+ * the signal is for somebody else. Its last send is `wait` then, and what
+ * that answered, the Semaphore, is still on the stack. */
+static void give_back_signal(VM *vm, oop p)
+{
+    oop c = om_get(vm, p, PROCESS_CONTEXT);
+    uint32_t n = c == OOP_NIL ? 0 : (uint32_t)field(vm, c, CONTEXT_NFRAMES), sp = n ? (uint32_t)field(vm, c, CONTEXT_SP) : 0;
+    if (!sp || state(vm, p) != P_READY) return;
+    oop m = om_get(vm, c, frame_at(n - 1) + FRAME_METHOD), top = om_get(vm, c, frame_at(n) + sp - 1);
+    uint32_t code = (uint32_t)field(vm, c, frame_at(n - 1) + FRAME_CODE), ip = code & 0xFFFF;
+    const uint8_t *last = om_bytes(vm, m) + (code >> 16) * 4 + ip - 3;
+    if (ip < 3 || !is_obj(top) || !inherits_from(vm, class_of(vm, top), vm->cls[C_Semaphore])) return;
+    if (last[0] == OP_SEND && last[2] == 0 && last[1] < method_info(vm, m).nlits && selector_is(vm, om_get(vm, m, METHOD_FIXED + last[1]), "wait"))
+        semaphore_signal(vm, top);
 }
 
 /* ---- Primitives --------------------------------------------------------------
@@ -360,16 +486,38 @@ const char *process_suspend(VM *vm, oop p)
 {
     if (p == vm->prompt) return "the prompt cannot be suspended";
     if (state(vm, p) == P_NEW || state(vm, p) == P_FAILED || state(vm, p) == P_DONE) return "it is not running";
+    if (om_get(vm, p, PROCESS_ENDING) != OOP_NIL) return NULL; /* it had better clean up */
     om_store(vm, p, PROCESS_SUSPENDED, OOP_TRUE);
     vm->attention = true;
     return NULL;
 }
 
+/* What there is to clean up is done at once, unless that has to wait: it gets
+ * our turn. A second terminate does not wait for it. */
 const char *process_terminate(VM *vm, oop p)
 {
     if (p == vm->prompt) return "the prompt cannot be terminated";
-    end(vm, p);
     vm->attention = true;
+    if (p == vm->active) {
+        vm->prim_done = true;
+        set_field(vm, p, PROCESS_ENDING, 2);
+        om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+        unwind(vm, 0, UNWIND_TERMINATE, OOP_NIL);
+        return NULL;
+    }
+    bool cleaning, runs = state(vm, p) == P_READY || state(vm, p) == P_SLEEPING || state(vm, p) == P_WAITING;
+    bool more = runs && must_unwind(vm, p, &cleaning);
+    if (runs && !(more && cleaning)) give_back_signal(vm, p);
+    if (!more || om_get(vm, p, PROCESS_ENDING) != OOP_NIL) {
+        end(vm, p);
+        return NULL;
+    }
+    set_field(vm, p, PROCESS_ENDING, 1);
+    om_store(vm, p, PROCESS_SUSPENDED, OOP_FALSE);
+    if (field(vm, p, PROCESS_PRIORITY) < field(vm, vm->active, PROCESS_PRIORITY))
+        om_store(vm, p, PROCESS_PRIORITY, om_get(vm, vm->active, PROCESS_PRIORITY));
+    if (!cleaning) enter(vm, p, P_READY); /* else it may have to finish waiting */
+    enter(vm, vm->active, P_READY);
     return NULL;
 }
 
