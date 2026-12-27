@@ -183,6 +183,7 @@ for more than a quick try. A sensor that does not answer is a `DeviceError`, whi
 
 `examples/imu` is a class for a real sensor, the ICM20948: acceleration, rotation and
 magnetic field.
+`examples/bno085` is another, for the BNO085, which sends its angles over a serial port.
 
 On the ESP32-S3 any free pin can do any of this, except that analog inputs are pins 1 to 20
 without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F405:
