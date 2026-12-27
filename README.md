@@ -127,6 +127,33 @@ The VM is one FreeRTOS task with core 1 to itself. A second task on core 0 reads
 USB, so that Ctrl-C always gets through. Smalltalk processes are not FreeRTOS tasks. `tests/run_on_board.py` runs the test
 snippets on a board that has no application.
 
+## STM32F405
+
+168 MHz, 1 MB of flash, 192 KB of RAM, of which about 93 KB are for objects. Tried on
+a WeAct Core Board so far. Needs `gcc-arm-none-eabi` with newlib, and `dfu-util`.
+
+    cd ports/stm32
+    make flash                                      # boards with an 8 MHz crystal
+    make flash HSE_MHZ=12                           # Adafruit Feather, pyboard 1.1; not tried
+    make flash-bundle BUNDLE=../../build/led.img    # an application (`make` in the main folder builds it)
+    make erase-bundle
+
+The first time, get the board into its bootloader: hold BOOT0, and press RESET. After that
+`make flash` does it by itself, as long as nothing else uses the serial port: setting that to
+1200 baud calls the bootloader, and a break restarts the board. When you change
+`HSE_MHZ`, run `make clean` first.
+
+Pins have names, `Pin output: #B2`, or numbers, 16 per port, so that is 18. A11 and A12 are
+USB, and A13 and A14 are kept for a debug probe. Hold KEY (C13) during a reset to
+start without the application. That also happens after a crash; press Ctrl-B to read why.
+
+There is no RTOS. Smalltalk is the main program, and everything about USB happens in
+interrupts. The 64 KB of memory that only the processor can reach (CCM) hold the C stack,
+the VM and the young objects. The C stack is at the bottom, where overflowing it causes a
+fault, and 28 KB large; the deepest nesting the compiler accepts, coming from the
+debugger, takes 27. Applications start at 512 KB in flash. A method can have up to 8 KB of
+source when it comes from `mstlink`.
+
 ## Working on a running board: mstlink
 
     ./build/mstlink examples/blink
@@ -253,7 +280,9 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `lib/` | The base classes, in Smalltalk |
 | `examples/legs/` | A small application |
 | `examples/blink/` | Blinks the LED of a TinyS3 |
+| `ports/port.c` | The prompt and starting up, the same for all boards |
 | `ports/esp32/` | The ESP32-S3 port, an ESP-IDF project |
+| `ports/stm32/` | The STM32F405 port. `third_party` has the parts of TinyUSB 0.18 and of ST's and ARM's CMSIS headers that it needs, with their licenses |
 
 ## Decisions
 
@@ -306,8 +335,8 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
   small memory of their own (`young_bytes`; on the ESP32-S3, 32 KB inside the chip).
   When that is full only it is collected, and what survives twice becomes old.
   Everything is collected only when the old objects need room, or by `Smalltalk
-  garbageCollect`; that still takes a long time if there are many objects. Marking uses a small fixed stack; if it overflows, the
-  heap is rescanned.
+  garbageCollect`; that still takes a long time if there are many objects. Marking
+  uses a small fixed stack; if it overflows, the heap is rescanned.
 - Running code cannot use the last 1 KB and 32 objects, so that the prompt can
   still compile `big := nil` after running out of memory.
 - Symbols are never collected.

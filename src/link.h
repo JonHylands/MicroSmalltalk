@@ -41,6 +41,7 @@ enum {
     LINK_EVALUATE = 'E',  /* new number, process or "", frame, code: start this -> process */
     LINK_RESULT = 'V',    /* that number -> running, or done, handle, text; or error, text */
     LINK_FORGET = 'H',    /* all handles */
+    LINK_TOO_LONG = 0,    /* never sent: this was one, but larger than cap */
     LINK_OK = 'k', LINK_ERROR = 'e'
 };
 /* Where a method came from */

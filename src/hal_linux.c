@@ -28,6 +28,19 @@ void hal_linux_drive(uint32_t pin, bool high)
     pins[pin].outside = high;
 }
 
+/* B2 is 18, as on an STM32. */
+bool hal_pin_named(const char *name, size_t n, uint32_t *pin)
+{
+    if (n < 2 || n > 3 || name[0] < 'A' || name[0] > 'C') return false;
+    uint32_t bit = 0;
+    for (size_t i = 1; i < n; i++) {
+        if (name[i] < '0' || name[i] > '9') return false;
+        bit = bit * 10 + (uint32_t)(name[i] - '0');
+    }
+    *pin = (uint32_t)(name[0] - 'A') * 16 + bit;
+    return bit < 16;
+}
+
 bool hal_pin_mode(uint32_t pin, HalPinMode mode)
 {
     if (pin >= PINS) return false;

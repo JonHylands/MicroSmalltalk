@@ -9,6 +9,8 @@
 
 typedef enum { HAL_INPUT, HAL_INPUT_PULLUP, HAL_INPUT_PULLDOWN, HAL_OUTPUT, HAL_MODES } HalPinMode;
 
+/* The number of a pin that has a name, such as B2 on an STM32: a port and a bit. */
+bool hal_pin_named(const char *name, size_t n, uint32_t *pin);
 /* These return false if the pin does not exist or must not be touched. */
 bool hal_pin_mode(uint32_t pin, HalPinMode mode);
 bool hal_pin_write(uint32_t pin, bool high); /* it must be an output */

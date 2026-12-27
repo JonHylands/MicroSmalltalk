@@ -47,7 +47,7 @@ uint32_t link_feed(Link *l, uint8_t c, uint32_t now_ms, uint8_t text[4])
         return 0;
     }
     at -= 6;
-    /* What does not fit or comes too early is skipped, and not answered. */
+    /* What comes too early is skipped, and not answered. */
     if (at < l->size) {
         if (l->size <= l->cap && !link_ready(l)) l->buf[at] = c;
         return 0;
@@ -55,8 +55,9 @@ uint32_t link_feed(Link *l, uint8_t c, uint32_t now_ms, uint8_t text[4])
     l->head[6 + at - l->size] = c;
     if (at - l->size < 3) return 0;
     l->pos = 0;
-    if (l->size > l->cap || link_ready(l)) return 0;
-    if (check_more(check_more(2166136261u, l->head, 6), l->buf, l->size) != get32(l->head + 6)) return 0;
+    if (link_ready(l)) return 0;
+    if (l->size > l->cap) l->head[1] = LINK_TOO_LONG;
+    else if (check_more(check_more(2166136261u, l->head, 6), l->buf, l->size) != get32(l->head + 6)) return 0;
     l->seq = l->head[0];
     l->op = l->head[1];
     __atomic_store_n(&l->ready, true, __ATOMIC_RELEASE);
@@ -207,6 +208,7 @@ static void carry_out(VM *vm, void *ctx)
         break;
     }
     case LINK_TYPED: typed_methods(vm, r); break;
+    case LINK_TOO_LONG: vm_error(vm, "this is too long for the board's memory");
     default: if (!debug_request(vm, r)) vm_error(vm, "unknown request; are the board and mstlink the same version?");
     }
 }
@@ -215,7 +217,7 @@ void link_serve(VM *vm, Link *l, bool running, Sink sink, void *ctx)
 {
     vm->request = false;
     if (!link_ready(l)) return;
-    Request r = {.in = l->buf, .end = l->buf + l->size, .op = l->op};
+    Request r = {.in = l->buf, .end = l->buf + (l->op == LINK_TOO_LONG ? 0 : l->size), .op = l->op};
     if (!running) vm->sp = vm->nframes = 0; /* left over from an error */
     vm->from_link = true;
     bool ok = vm_inside(vm, carry_out, &r);

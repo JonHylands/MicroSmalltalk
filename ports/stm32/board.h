@@ -1,0 +1,24 @@
+/* The STM32F405 port. Who runs when: main() is Smalltalk; PendSV, below all
+ * interrupts, does the work for the USB port; TIM2 is the clock. */
+#ifndef BOARD_H
+#define BOARD_H
+
+#include "port.h"
+#include "stm32f4xx.h"
+
+#define BUNDLE ((const uint32_t *)0x08080000) /* sectors 8 to 11, see the linker script */
+#define BUNDLE_SIZE (512 * 1024)
+
+/* start.c */
+_Noreturn void restart(void);
+_Noreturn void enter_bootloader(void);
+const char *crash_report(void); /* about the last run, or NULL */
+extern uint8_t fast_start[], fast_end[], slow_start[], slow_end[]; /* memory that is left */
+
+/* hal_stm32.c */
+void hal_init(void);
+
+/* console.c */
+void console_init(void);
+
+#endif

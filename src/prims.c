@@ -429,7 +429,11 @@ PRIM(p_objectCount) { (void)args; ANSWER(int_oop((int32_t)vm->ot_live)); }
 
 static bool pin_arg(VM *vm, oop o, uint32_t *pin)
 {
-    if (!is_int(o) || oop_int(o) < 0) FAIL("pin must be a number");
+    if (is_obj(o) && om_format(vm, o) == FMT_BYTES) {
+        if (!hal_pin_named((const char *)om_bytes(vm, o), om_size(vm, o), pin)) FAIL("there is no pin of that name");
+        return true;
+    }
+    if (!is_int(o) || oop_int(o) < 0) FAIL("pin must be a number, or a name such as #B2");
     *pin = (uint32_t)oop_int(o);
     return true;
 }

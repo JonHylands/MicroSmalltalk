@@ -4,8 +4,8 @@ list(TRANSFORM CORE PREPEND ${ROOT}/src/)
 list(TRANSFORM CORE APPEND .c)
 
 idf_component_register(
-    SRCS main.c console.c hal_esp32.c ${CORE} ${ROOT}/build/base_image.c
-    INCLUDE_DIRS . ${ROOT}/src
+    SRCS main.c console.c hal_esp32.c ${ROOT}/ports/port.c ${CORE} ${ROOT}/build/base_image.c
+    INCLUDE_DIRS . ${ROOT}/ports ${ROOT}/src
     PRIV_REQUIRES esp_driver_gpio esp_driver_rmt esp_driver_usb_serial_jtag esp_partition esp_timer esp_psram esp_hw_support)
 
 # The base classes are compiled on this computer.

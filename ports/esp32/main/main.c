@@ -9,15 +9,9 @@
 #include "freertos/task.h"
 
 #include <stdio.h>
-#include <string.h>
 
 #define VM_STACK (32 * 1024) /* the compiler and printer are recursive */
 #define BOOT_BUTTON 0
-
-extern const uint32_t mst_base_image[];
-extern const size_t mst_base_image_size;
-
-static void say(const char *s) { console_write(NULL, s, strlen(s)); }
 
 static void *alloc(size_t bytes, bool fast)
 {
@@ -52,20 +46,6 @@ static const char *safe_boot_reason(void)
     return gpio_get_level(BOOT_BUTTON) == 0 ? "the BOOT button is held down" : NULL;
 }
 
-static Link packets; /* from mstlink */
-static void serve_running(void *ctx, VM *vm) { link_serve(vm, &packets, true, console_write_raw, NULL); }
-
-static void header(const VM *vm)
-{
-    char text[240];
-    snprintf(text, sizeof text,
-             "\nMicroSmalltalk v" MST_VERSION " on " __DATE__ "; ESP32-S3 with %u MB PSRAM\n"
-             "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-B shows this again.\n",
-             (unsigned)(heap_caps_get_total_size(MALLOC_CAP_SPIRAM) + (1 << 19)) >> 20,
-             (unsigned)((vm->heap_used + vm->young_used) / 1024), (unsigned)((vm->heap_size + vm->young_size) / 1024), (unsigned)vm->ot_live, (unsigned)vm->ot_size);
-    say(text);
-}
-
 static void run(void *arg)
 {
     /* Half of the PSRAM; the rest is for display buffers and the like. */
@@ -74,61 +54,21 @@ static void run(void *arg)
         .heap_bytes = psram ? psram / 2 : 96 * 1024,
         .young_bytes = 32 * 1024,
         .ot_entries = psram ? 32768 : 4096,
-        .write = console_write, .alloc = alloc, .dealloc = heap_caps_free,
-        .serve = serve_running,
+        .write = port_write, .alloc = alloc, .dealloc = heap_caps_free,
+        .serve = port_serve,
     };
-    VM *vm = vm_new(&cfg);
-    if (!vm || !vm_load(vm, mst_base_image, mst_base_image_size)) {
-        for (;;) {
-            say("Micro Smalltalk cannot start: ");
-            say(vm ? vm->error : "not enough memory");
-            say("\n");
-            vTaskDelay(pdMS_TO_TICKS(2000));
-        }
-    }
-    console_attach(vm);
-    console_busy(true);
-
-    size_t size;
+    char chip[40];
+    snprintf(chip, sizeof chip, "ESP32-S3 with %u MB PSRAM", (unsigned)(psram + (1 << 19)) >> 20);
+    size_t size = 0;
     const void *bundle = find_bundle(&size);
-    if (bundle && !vm_load(vm, bundle, size)) {
-        say("No application: ");
-        say(vm->error);
-        say("\n");
-    } else if (bundle) {
-        const char *reason = safe_boot_reason();
-        if (reason) {
-            say("Application not started, because ");
-            say(reason);
-            say(".\n");
-        } else {
-            vm_start(vm);
-        }
-    }
-    console_busy(false);
-
-    static char line[1024];
-    Prompt prompt = {0};
-    console_discard_input();
-    header(vm);
-    for (;;) {
-        say(prompt_string(&prompt));
-        int n = console_read_line(line, sizeof line);
-        if (n < 0) prompt_cancel(&prompt);
-        if (n == KEY_CTRL_B) header(vm);
-        if (n > 0) {
-            console_busy(true);
-            prompt_line(vm, &prompt, line, n);
-            console_busy(false);
-        }
-    }
+    port_run(vm_new(&cfg), chip, bundle, size, safe_boot_reason);
 }
 
 void app_main(void)
 {
-    packets.cap = 36 * 1024;
-    packets.buf = alloc(packets.cap, false);
-    if (!packets.buf) packets.cap = 0;
-    console_init(&packets);
-    if (xTaskCreatePinnedToCore(run, "smalltalk", VM_STACK, NULL, 5, NULL, 1) != pdPASS) say("no memory for the Smalltalk task\n");
+    port_packets.cap = 36 * 1024;
+    port_packets.buf = alloc(port_packets.cap, false);
+    if (!port_packets.buf) port_packets.cap = 0;
+    console_init();
+    if (xTaskCreatePinnedToCore(run, "smalltalk", VM_STACK, NULL, 5, NULL, 1) != pdPASS) console_put("no memory for the Smalltalk task\r\n", 34);
 }

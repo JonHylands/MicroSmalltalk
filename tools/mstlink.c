@@ -202,7 +202,12 @@ static bool open_line(void)
 {
     glob_t g = {0};
     const char *path = device;
-    if (!path && glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*", 0, NULL, &g) == 0) path = g.gl_pathv[0];
+    /* An STM32, or else an ESP32-S3 */
+    if (!path) {
+        glob("/dev/serial/by-id/usb-MicroSmalltalk_*", 0, NULL, &g);
+        glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*", GLOB_APPEND, NULL, &g);
+        if (g.gl_pathc) path = g.gl_pathv[0];
+    }
     if (!path) { errno = ENOENT; return false; }
     bool ok;
     if (path[0] != '/' && strchr(path, ':')) {
@@ -1216,7 +1221,7 @@ static int session(void)
     bool told = false, lost = false;
     for (;;) {
         while (!quit && !open_line()) {
-            if (once || !told) note("%s: %s%s", device ? device : "ESP32-S3 board", errno == EBUSY ? "in use by another program" : strerror(errno),
+            if (once || !told) note("%s: %s%s", device ? device : "the board", errno == EBUSY ? "in use by another program" : strerror(errno),
                                     once ? "" : "; waiting for it");
             told = true;
             if (once) return 1;
@@ -1312,7 +1317,7 @@ int main(int argc, char **argv)
                             "  -f         discard such edits when they differ from the files\n"
                             "  -l FILE    where to log every change (default changes.st)\n"
                             "  -d DEVICE  serial device, or host:port of \"mst -l port\"; the default is\n"
-                            "             the first ESP32-S3 on USB\n", argv[0]);
+                            "             the first board on USB\n", argv[0]);
             return 2;
         }
     }

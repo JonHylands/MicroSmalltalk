@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* Evaluates snippets and compares what the REPL would print.
  * An expected string starting with ! matches part of an error message. */
 #include "../src/hal.h"
@@ -1049,6 +1050,10 @@ static void test_hardware(void)
     expect(vm, "b high", "!not an output");
     expect(vm, "Pin output: 99", "!no such pin");
     expect(vm, "Pin output: nil", "!pin must be a number");
+    expect_hw(vm, "(Pin output: #B2) low", "a Pin", "pin 18 mode 3;pin 18 = 0;");
+    expect(vm, "Pin output: 'C15'. Pin output: #D0", "!no pin of that name");
+    expect(vm, "Pin output: #B16", "!no pin of that name");
+    expect(vm, "Pin output: ''", "!no pin of that name");
     expect(vm, "Smalltalk pin: 5 mode: 9", "!no such mode");
     expect_hw(vm, "n := NeoPixel pin: 18. n red: 1 green: 2 blue: 3. n off", "a NeoPixel", "neopixel on 18: grb 020103;neopixel on 18: grb 000000;");
     expect_hw(vm, "n := NeoPixel pin: 18 count: 2. n at: 2 red: 255 green: 0 blue: 0; show", "a NeoPixel", "neopixel on 18: grb 000000;neopixel on 18: grb 00ff00;");
@@ -1516,6 +1521,12 @@ static void test_link_requests(void)
     reply[11] ^= 4;
     for (size_t i = 0; i < nreply; i++) link_feed(&test_link, (uint8_t)reply[i], 0, text);
     check(!link_ready(&test_link), "a damaged packet is ignored");
+    static char large[sizeof link_buf + 1];
+    feed_request(LINK_METHOD, large, sizeof large);
+    link_serve(vm, &test_link, false, catch_reply, NULL);
+    check(nreply > 14 && reply[5] == LINK_ERROR && memmem(reply, nreply, "too long", 8), "a packet that does not fit gets an error");
+    nreply = 0;
+    link_send(catch_reply, NULL, 9, LINK_LIST, "xyz", 4);
     for (size_t i = 0; i < 12; i++) link_feed(&test_link, (uint8_t)reply[i], 0, text);
     check(link_feed(&test_link, 'q', 5000, text) == 1 && text[0] == 'q', "half a packet is given up after a while");
 

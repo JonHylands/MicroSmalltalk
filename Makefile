@@ -10,7 +10,7 @@ HEADERS = src/vm.h src/link.h src/hal.h src/hal_linux.h tools/build.h
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst build/mstlink build/legs.img build/blink.img
+all: build/mst build/mstlink build/legs.img build/blink.img build/led.img
 
 build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
@@ -35,6 +35,9 @@ build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c tools/web.h to
 
 build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/blink/*.st))
+
+build/led.img: build/mstc build/base.img $(wildcard examples/led/*.st)
+	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/led/*.st))
 
 build/legs.img: build/mstc build/base.img $(wildcard examples/legs/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/legs/*.st))

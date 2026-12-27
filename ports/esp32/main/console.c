@@ -6,13 +6,11 @@
 #include "freertos/task.h"
 #include "esp_timer.h"
 
-#define CTRL_B 2
 #define CTRL_C 3
 
 static StreamBufferHandle_t input;
 static VM *volatile attached;
 static volatile bool busy;
-static Link *packets;
 
 /* Runs on the other core, so that Ctrl-C gets through whatever Smalltalk is
  * doing. Text typed or pasted meanwhile waits in the buffer. */
@@ -23,7 +21,7 @@ static void reader(void *arg)
         int n = usb_serial_jtag_read_bytes(buf, sizeof buf, portMAX_DELAY);
         for (int i = 0; i < n; i++) {
             uint8_t text[4];
-            uint32_t k = link_feed(packets, buf[i], esp_timer_get_time() / 1000, text);
+            uint32_t k = link_feed(&port_packets, buf[i], esp_timer_get_time() / 1000, text);
             for (uint32_t t = 0; t < k; t++) {
                 if (text[t] == CTRL_C && attached) vm_interrupt(attached);
                 if (text[t] == CTRL_C && busy) continue;
@@ -33,13 +31,12 @@ static void reader(void *arg)
             }
         }
         /* Not only when it has just arrived: at boot that is before there is a VM. */
-        if (link_ready(packets) && attached) vm_request(attached);
+        if (link_ready(&port_packets) && attached) vm_request(attached);
     }
 }
 
-void console_init(Link *link)
+void console_init(void)
 {
-    packets = link;
     usb_serial_jtag_driver_config_t cfg = {.tx_buffer_size = 1024, .rx_buffer_size = 4096};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&cfg));
     input = xStreamBufferCreate(8192, 1);
@@ -52,7 +49,7 @@ void console_discard_input(void) { xStreamBufferReset(input); }
 void console_attach(VM *vm) { attached = vm; }
 void console_busy(bool b) { busy = b; }
 
-static void put(const char *s, size_t n)
+void console_put(const char *s, size_t n)
 {
     /* With nobody listening, output is dropped instead of waited for. */
     while (n && usb_serial_jtag_is_connected()) {
@@ -63,66 +60,5 @@ static void put(const char *s, size_t n)
     }
 }
 
-void console_write_raw(void *ctx, const char *s, size_t n) { put(s, n); }
-
-void console_write(void *ctx, const char *s, size_t n)
-{
-    size_t from = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (s[i] != '\n') continue;
-        put(s + from, i - from);
-        put("\r\n", 2);
-        from = i + 1;
-    }
-    put(s + from, n - from);
-}
-
-static int next_char(void)
-{
-    uint8_t c;
-    while (xStreamBufferReceive(input, &c, 1, 0) != 1) vm_idle(attached, false);
-    return c;
-}
-
-int console_read_line(char *buf, size_t size)
-{
-    static bool after_cr; /* the LF of a CR LF is not another line */
-    size_t n = 0;
-    for (;;) {
-        int c = next_char();
-        bool skip = c == '\n' && after_cr;
-        after_cr = c == '\r';
-        if (skip) continue;
-        if (c == CTRL_C) {
-            put("^C\r\n", 4);
-            return KEY_CTRL_C;
-        }
-        if (c == CTRL_B) {
-            put("\r\n", 2);
-            return KEY_CTRL_B;
-        }
-        if (c == '\r' || c == '\n') {
-            put("\r\n", 2);
-            buf[n++] = '\n';
-            return n;
-        }
-        if (c == 8 || c == 127) {
-            /* A UTF-8 character is several bytes but one place on screen. */
-            while (n && (buf[n - 1] & 0xC0) == 0x80) n--;
-            if (n) {
-                n--;
-                put("\b \b", 3);
-            }
-            continue;
-        }
-        if (c == 27) { /* swallow arrow keys and the like: ESC [ ... letter */
-            if (next_char() == '[') do c = next_char(); while (c < 0x40);
-            continue;
-        }
-        if (c == '\t') c = ' ';
-        if (c < 32 || n >= size - 1) continue;
-        buf[n++] = c;
-        char echo = c;
-        put(&echo, 1);
-    }
-}
+bool console_get(uint8_t *c) { return xStreamBufferReceive(input, c, 1, 0) == 1; }
+void port_delay(uint32_t ms) { vTaskDelay(pdMS_TO_TICKS(ms)); }

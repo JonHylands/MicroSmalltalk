@@ -18,6 +18,8 @@ static bool usable(uint32_t pin)
     return !esp_gpio_is_reserved(BIT64(pin)); /* flash and PSRAM */
 }
 
+bool hal_pin_named(const char *name, size_t n, uint32_t *pin) { return false; } /* they have numbers */
+
 bool hal_pin_mode(uint32_t pin, HalPinMode mode)
 {
     if (!usable(pin)) return false;

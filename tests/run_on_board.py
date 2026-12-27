@@ -7,6 +7,7 @@ a board without an application, since the tests define classes of their own.
 import glob
 import subprocess
 import sys
+import termios
 import time
 
 import serial
@@ -14,12 +15,32 @@ import serial
 
 class Board:
     def __init__(self, port=None):
-        port = port or glob.glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*")[0]
-        self.port = serial.Serial(port, 115200, timeout=0.05, write_timeout=2)
+        port = port or (glob.glob("/dev/serial/by-id/usb-MicroSmalltalk_*") + glob.glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*"))[0]
+        self.path, self.stm32 = port, "STM32" in port
+        self.open()
         self.port.write(b"\x03")
         self.read(3)
 
+    def open(self):
+        self.port = serial.Serial(self.path, 115200, timeout=0.05, write_timeout=2)
+
     def reset(self):
+        if self.stm32:  # a break restarts it, and the port goes away for a moment
+            try:
+                self.port.send_break(0.1)
+            except termios.error:  # it is gone already
+                pass
+            self.port.close()
+            time.sleep(0.5)
+            for _ in range(50):
+                try:
+                    self.open()
+                    break
+                except (OSError, serial.SerialException):
+                    time.sleep(0.1)
+            self.port.write(b"\x03")
+            self.read()
+            return
         self.port.dtr = False
         self.port.rts = True
         time.sleep(0.1)
