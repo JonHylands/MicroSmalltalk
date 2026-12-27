@@ -26,7 +26,7 @@
 /* ---- Tokenizer --------------------------------------------------------- */
 
 typedef enum {
-    T_END, T_IDENT, T_KEYWORD, T_BINARY, T_INT, T_STRING, T_CHAR,
+    T_END, T_IDENT, T_KEYWORD, T_BINARY, T_INT, T_FLOAT, T_STRING, T_CHAR,
     T_SYMBOL,        /* #foo #foo:bar: #+ */
     T_QUOTED_SYMBOL, /* #'foo' */
     T_LIT_ARRAY,     /* #( */
@@ -41,6 +41,7 @@ typedef struct {
     const char *start, *text; /* text skips # and opening quotes */
     uint32_t len;
     int32_t value;
+    oop number;      /* a Float */
     bool operand;    /* the previous token could end an operand */
     bool unclosed;   /* ran into the end inside a string or comment */
     bool in_literal; /* inside #( ), where -3 and at:put: read differently */
@@ -172,12 +173,19 @@ static int64_t lex_digits(Compiler *c, int radix)
     return v;
 }
 
-static void lex_number(Compiler *c)
+static TokenType lex_number(Compiler *c)
 {
     Lexer *lx = &c->lx;
     bool negative = *lx->p == '-';
     if (negative) lx->p++;
+    const char *start = lx->p;
     int64_t v = lex_digits(c, 10);
+    bool e_minus = peek(lx, 0) == 'e' && peek(lx, 1) == '-' && is_digit(peek(lx, 2));
+    if (e_minus || (peek(lx, 0) == '.' && is_digit(peek(lx, 1)))) {
+        lx->p = start + float_read(start, (size_t)(lx->end - start), negative, &lx->number);
+        if (lx->number == OOP_NONE) ERROR(c, "number too large for a Float");
+        return T_FLOAT;
+    }
     if (peek(lx, 0) == 'r') {
         if (v < 2 || v > 36) ERROR(c, "radix must be 2 to 36");
         lx->p++;
@@ -187,10 +195,10 @@ static void lex_number(Compiler *c)
         int64_t e = lex_digits(c, 10);
         for (; e > 0 && v != 0 && v < BIG; e--) v *= 10;
     }
-    if (peek(lx, 0) == '.' && is_digit(peek(lx, 1))) ERROR(c, "Floats are not supported yet");
     if (negative) v = -v;
     if (!int_fits(v)) ERROR(c, "integer too large (no LargeIntegers yet)");
     lx->value = (int32_t)v;
+    return T_INT;
 }
 
 /* Leaves text/len covering the contents, with quotes still doubled. */
@@ -228,8 +236,7 @@ static TokenType lex_token(Compiler *c)
     char ch = *lx->p;
     if (is_letter(ch)) return lex_word(lx, lx->in_literal);
     if (is_digit(ch) || (ch == '-' && is_digit(peek(lx, 1)) && (lx->in_literal || !lx->operand))) {
-        lex_number(c);
-        return T_INT;
+        return lex_number(c);
     }
     if (is_binary(ch) || ch == '|') { lex_binary(lx); return T_BINARY; }
     switch (ch) {
@@ -275,7 +282,7 @@ static void advance(Compiler *c)
     lx->type = lex_token(c);
     if (lx->text == lx->start) lx->len = (uint32_t)(lx->p - lx->start);
     switch (lx->type) {
-    case T_IDENT: case T_INT: case T_STRING: case T_CHAR: case T_SYMBOL:
+    case T_IDENT: case T_INT: case T_FLOAT: case T_STRING: case T_CHAR: case T_SYMBOL:
     case T_QUOTED_SYMBOL: case T_RPAREN: case T_RBRACKET: case T_RBRACE:
         lx->operand = true; break;
     default: lx->operand = false;
@@ -463,6 +470,7 @@ static oop literal_array(Compiler *c)
         case T_RPAREN: goto done;
         case T_END: ERROR(c, "literal array has no closing )");
         case T_INT: o = int_oop(c->lx.value); break;
+        case T_FLOAT: o = c->lx.number; break;
         case T_CHAR: o = char_oop((uint32_t)c->lx.value); break;
         case T_STRING: o = string_literal(c); break;
         case T_LIT_ARRAY: case T_LPAREN: o = literal_array(c); break;
@@ -871,6 +879,7 @@ static void primary(Compiler *c)
     switch (c->lx.type) {
     case T_IDENT: variable(c); break;
     case T_INT: emit_push(c, int_oop(c->lx.value)); break;
+    case T_FLOAT: emit_push(c, c->lx.number); break;
     case T_CHAR: emit_push(c, char_oop((uint32_t)c->lx.value)); break;
     case T_STRING: emit_push(c, string_literal(c)); break;
     case T_SYMBOL: case T_QUOTED_SYMBOL: emit_push(c, symbol_literal(c)); break;

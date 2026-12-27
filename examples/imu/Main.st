@@ -1,4 +1,4 @@
-"An ICM20948 on SCL 9 and SDA 8 of a TinyS3. At the prompt: Imu acceleration, Imu show."!
+"An ICM20948 on SCL 9 and SDA 8 of a TinyS3. At the prompt: Imu attitude, Imu show."!
 
 Object subclass: #Main
     instanceVariableNames: ''!

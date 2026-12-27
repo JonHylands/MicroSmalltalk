@@ -7,6 +7,7 @@
 #include "i2c.h"
 #include "vm.h"
 
+#include <math.h>
 #include <string.h>
 
 #define PRIM(name) static bool name(VM *vm, const oop *args, oop *result)
@@ -170,16 +171,21 @@ PRIM(p_canUnderstand)
     ANSWER(bool_oop(lookup(vm, args[0], args[1]) != OOP_NONE));
 }
 
-/* ---- SmallInteger ------------------------------------------------------ */
+/* ---- Numbers ------------------------------------------------------------ */
 
+static bool is_zero(oop o) { return o == int_oop(0) || (is_float(o) && float_value(o) == 0); }
 static bool arith(VM *vm, SpecialSelector op, const oop *args, oop *result)
 {
-    if (!is_int(args[1])) FAIL("argument must be an integer");
-    if ((op == SP_FLOORDIV || op == SP_FLOORMOD) && oop_int(args[1]) == 0) RAISE(C_ZeroDivide, "division by zero");
-    if (!int_op(op, oop_int(args[0]), oop_int(args[1]), result))
+    if (!is_number(args[1])) FAIL("argument must be a number");
+    if ((op == SP_FLOORDIV || op == SP_FLOORMOD) && is_zero(args[1])) RAISE(C_ZeroDivide, "division by zero");
+    if (!is_int(args[0]) || !is_int(args[1])) {
+        if (!float_op(op, args[0], args[1], result)) FAIL("result too large");
+    } else if (!int_op(op, oop_int(args[0]), oop_int(args[1]), result)) {
         FAIL("result too large (no LargeIntegers yet)");
+    }
     return true;
 }
+PRIM(p_numberEqual) { (void)vm; ANSWER(is_int(args[0]) && is_int(args[1]) ? bool_oop(args[0] == args[1]) : is_number(args[1]) ? (float_op(SP_EQ, args[0], args[1], result), *result) : OOP_FALSE); }
 PRIM(p_add) { return arith(vm, SP_ADD, args, result); }
 PRIM(p_sub) { return arith(vm, SP_SUB, args, result); }
 PRIM(p_mul) { return arith(vm, SP_MUL, args, result); }
@@ -190,12 +196,87 @@ PRIM(p_ge) { return arith(vm, SP_GE, args, result); }
 PRIM(p_floorDiv) { return arith(vm, SP_FLOORDIV, args, result); }
 PRIM(p_floorMod) { return arith(vm, SP_FLOORMOD, args, result); }
 
+static float as_float(oop o) { return is_int(o) ? (float)oop_int(o) : float_value(o); }
 PRIM(p_divide)
 {
-    if (is_int(args[1]) && oop_int(args[1]) != 0 && oop_int(args[0]) % oop_int(args[1]) != 0)
-        FAIL("result is not an integer (no Fractions yet)");
-    return arith(vm, SP_FLOORDIV, args, result);
+    if (!is_number(args[1])) FAIL("argument must be a number");
+    if (is_zero(args[1])) RAISE(C_ZeroDivide, "division by zero");
+    if (is_int(args[0]) && is_int(args[1]) && oop_int(args[0]) % oop_int(args[1]) == 0) return arith(vm, SP_FLOORDIV, args, result);
+    if (!float_oop(as_float(args[0]) / as_float(args[1]), result)) FAIL("result too large");
+    return true;
 }
+
+/* A number that equals an integer has the same hash. */
+PRIM(p_floatHash)
+{
+    float v = float_value(args[0]);
+    oop o = args[0];
+    if (v == floorf(v)) float_to_int(v, &o);
+    return p_identityHash(vm, &o, result);
+}
+PRIM(p_asFloat) { (void)vm; return float_oop((float)oop_int(args[0]), result); }
+#define ROUNDING(name, expression) PRIM(name) { \
+        float v = float_value(args[0]); \
+        if (!float_to_int(expression, result)) FAIL("too large for an integer"); \
+        return true; }
+ROUNDING(p_truncated, truncf(v))
+ROUNDING(p_floor, floorf(v))
+ROUNDING(p_ceiling, ceilf(v))
+ROUNDING(p_rounded, roundf(v))
+static bool real(VM *vm, float v, oop *result)
+{
+    if (v != v) FAIL("there is no such real number");
+    if (!float_oop(v, result)) FAIL("result too large");
+    return true;
+}
+#define MATH(name, expression) PRIM(name) { float v = float_value(args[0]); return real(vm, expression, result); }
+MATH(p_sqrt, sqrtf(v))
+MATH(p_sin, sinf(v))
+MATH(p_cos, cosf(v))
+MATH(p_tan, tanf(v))
+MATH(p_arcSin, asinf(v))
+MATH(p_arcCos, acosf(v))
+MATH(p_arcTan, atanf(v))
+MATH(p_exp, expf(v))
+MATH(p_ln, v > 0 ? logf(v) : NAN)
+PRIM(p_arcTan2)
+{
+    if (!is_number(args[1])) FAIL("argument must be a number");
+    return real(vm, atan2f(float_value(args[0]), as_float(args[1])), result);
+}
+PRIM(p_raisedTo)
+{
+    if (!is_number(args[1])) FAIL("argument must be a number");
+    float x = float_value(args[0]), y = as_float(args[1]);
+    if (x == 0 && y < 0) RAISE(C_ZeroDivide, "division by zero");
+    return real(vm, powf(x, y), result);
+}
+PRIM(p_printPlaces)
+{
+    char text[FLOAT_TEXT];
+    if (!is_int(args[1]) || oop_int(args[1]) < 0 || oop_int(args[1]) > 9) FAIL("decimal places must be 0 to 9");
+    if (!float_print_places(is_int(args[0]) ? oop_int(args[0]) : (double)float_value(args[0]), (uint32_t)oop_int(args[1]), text)) FAIL("too large for so many decimal places");
+    ANSWER(new_string(vm, C_String, text, (uint32_t)strlen(text)));
+}
+PRIM(p_asNumber) /* nil if it is none */
+{
+    const char *s = (const char *)om_bytes(vm, args[0]);
+    size_t n = om_size(vm, args[0]);
+    while (n && *s == ' ') { s++; n--; }
+    while (n && s[n - 1] == ' ') n--;
+    bool negative = n && *s == '-', whole = true;
+    if (n && (*s == '-' || *s == '+')) { s++; n--; }
+    int64_t v = 0;
+    for (size_t i = 0; i < n; i++) {
+        whole = whole && s[i] >= '0' && s[i] <= '9';
+        if (whole && v < (int64_t)1 << 40) v = v * 10 + s[i] - '0';
+    }
+    if (n && whole && int_fits(negative ? -v : v)) ANSWER(int_oop((int32_t)(negative ? -v : v)));
+    if (!n || float_read(s, n, negative, result) != n || *result == OOP_NONE) *result = OOP_NIL;
+    return true;
+}
+
+/* ---- SmallInteger ------------------------------------------------------ */
 
 PRIM(p_quo)
 {
@@ -714,7 +795,7 @@ PRIM(p_semaphoreWait) { semaphore_wait(vm, args[0]); ANSWER(args[0]); }
 PRIM(p_semaphoreSignal) { semaphore_signal(vm, args[0]); ANSWER(args[0]); }
 PRIM(p_wait)
 {
-    if (!is_int(args[1]) || oop_int(args[1]) < 0) FAIL("milliseconds must be a number");
+    if (!is_int(args[1]) || oop_int(args[1]) < 0) FAIL("milliseconds must be a positive integer");
     process_sleep(vm, (uint32_t)oop_int(args[1]));
     ANSWER(args[0]);
 }
@@ -748,6 +829,38 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SmallInteger, "//", p_floorDiv},
     {C_SmallInteger, "\\\\", p_floorMod},
     {C_SmallInteger, "quo:", p_quo},
+    {C_SmallInteger, "=", p_numberEqual},
+    {C_SmallInteger, "asFloat", p_asFloat},
+    {C_SmallInteger, "printShowingDecimalPlaces:", p_printPlaces},
+    {C_Float, "+", p_add},
+    {C_Float, "-", p_sub},
+    {C_Float, "*", p_mul},
+    {C_Float, "/", p_divide},
+    {C_Float, "//", p_floorDiv},
+    {C_Float, "\\\\", p_floorMod},
+    {C_Float, "<", p_lt},
+    {C_Float, ">", p_gt},
+    {C_Float, "<=", p_le},
+    {C_Float, ">=", p_ge},
+    {C_Float, "=", p_numberEqual},
+    {C_Float, "hash", p_floatHash},
+    {C_Float, "truncated", p_truncated},
+    {C_Float, "floor", p_floor},
+    {C_Float, "ceiling", p_ceiling},
+    {C_Float, "rounded", p_rounded},
+    {C_Float, "sqrt", p_sqrt},
+    {C_Float, "sin", p_sin},
+    {C_Float, "cos", p_cos},
+    {C_Float, "tan", p_tan},
+    {C_Float, "arcSin", p_arcSin},
+    {C_Float, "arcCos", p_arcCos},
+    {C_Float, "arcTan", p_arcTan},
+    {C_Float, "arcTan:", p_arcTan2},
+    {C_Float, "exp", p_exp},
+    {C_Float, "ln", p_ln},
+    {C_Float, "raisedTo:", p_raisedTo},
+    {C_Float, "printShowingDecimalPlaces:", p_printPlaces},
+    {C_String, "asNumber", p_asNumber},
     {C_SmallInteger, "rem:", p_rem},
     {C_SmallInteger, "<", p_lt},
     {C_SmallInteger, ">", p_gt},

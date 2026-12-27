@@ -441,6 +441,15 @@ static inline __attribute__((always_inline)) oop interpret_(VM *vm, const bool s
                 }
             } else if (op == SP_IDENT) {
                 yes = a == b;
+            } else if ((is_float(a) || is_float(b)) && is_number(a) && is_number(b)) {
+                oop o;
+                if (!float_op(op, a, b, &o)) goto ordinary; /* that says why */
+                yes = o == OOP_TRUE;
+                if (!yes && o != OOP_FALSE) {
+                    sp--;
+                    TOP = o;
+                    continue;
+                }
             } else {
             ordinary:
                 SAVE();

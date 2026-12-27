@@ -344,7 +344,16 @@ of an existing class alone. `doesNotUnderstand:`, `perform:`,
 `Smalltalk objectCount` are there too.
 
 Not yet: class-side instance variables, one-way `becomeForward:`,
-`allInstances`, `thisContext`, floats, LargeIntegers.
+`allInstances`, `thisContext`, LargeIntegers, Fractions.
+
+### Numbers
+
+`1.5`, `2.5e-3`. A Float has about 6 digits. It is kept in the reference itself,
+like a SmallInteger, so arithmetic makes no garbage. `7 / 2` is 3.5, but `6 / 2` is
+the integer 3; `//` always rounds down. There are no infinities or NaNs: what
+would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
+`raisedTo:`, `rounded`, `roundTo:`, `printShowingDecimalPlaces:` and
+`'3.25' asNumber` are there. Angles are in radians; see `degreesToRadians`.
 
 ## Source
 

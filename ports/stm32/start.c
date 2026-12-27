@@ -122,7 +122,8 @@ __attribute__((naked, noreturn)) void Reset_Handler(void)
         "ldr r0, =0x40023844\n ldr r1, [r0]\n orr r1, #0x4000\n str r1, [r0]\n ldr r1, [r0]\n" /* RCC->APB2ENR: SYSCFG */
         "ldr r0, =0x40013800\n movs r1, #1\n str r1, [r0]\n dsb\n isb\n"                      /* its MEMRMP: the ROM at 0 */
         "ldr r0, =0x1FFF0000\n ldr r1, [r0]\n mov sp, r1\n ldr r1, [r0, #4]\n bx r1\n"
-        "1: ldr r0, =stack_top\n mov sp, r0\n b start\n"
+        "1: ldr r0, =stack_top\n mov sp, r0\n"
+        "ldr r0, =0xE000ED88\n ldr r1, [r0]\n orr r1, #0xF00000\n str r1, [r0]\n dsb\n isb\n b start\n" /* SCB->CPACR: floating point */
         ".ltorg\n" :: "i"(&note.note), "i"(NOTE_BOOTLOADER));
 }
 

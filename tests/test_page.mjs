@@ -39,7 +39,7 @@ safely: aBlock
 !Motor methodsFor: 'broken'!
 start: n
     | half |
-    half := n / 2.
+    half := n / (1 - (n bitAnd: 1)).
     half zork.
     ^self ramp: half! !
 `);
@@ -159,8 +159,8 @@ try {
   await type('workspace-text', "p := [M safely: [M start: 9]] newProcess. p name: 'job'; resume");
   await click('do-it');
   await until(`!document.getElementById('debugger').hidden`, 'the debugger opens');
-  await until(has('why', 'not an integer'));
-  await until(marked('half := n / 2'), 'the statement is marked');
+  await until(has('why', 'division by zero'));
+  await until(marked('half := n / (1 - (n bitAnd: 1))'), 'the statement is marked');
   await until(has('variables', 'nil'));
   await type('frame-eval', 'n + 1');
   await click('frame-eval-go');

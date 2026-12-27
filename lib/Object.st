@@ -13,6 +13,15 @@ isNil
 notNil
     ^true!
 
+isNumber
+    ^false!
+
+isInteger
+    ^false!
+
+isFloat
+    ^false!
+
 isKindOf: aClass
     ^self class == aClass or: [self class inheritsFrom: aClass]!
 

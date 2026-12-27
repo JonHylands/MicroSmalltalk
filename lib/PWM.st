@@ -17,19 +17,19 @@ servo: aPin
 setPin: aPin frequency: hertz
     hertz < 1 ifTrue: [^self error: 'the frequency must be 1 or more'].
     pin := aPin.
-    frequency := hertz.
+    frequency := hertz rounded.
     self pulse: 0! !
 
 !PWM methodsFor: 'output'!
 duty: perThousand
     "0 is low, 1000 is high."
-    Smalltalk pwm: pin frequency: frequency nanoseconds: 1000000000 // frequency // 1000 * perThousand + perThousand!
+    Smalltalk pwm: pin frequency: frequency nanoseconds: (1000000000 // frequency // 1000 * perThousand + perThousand) rounded!
 
 pulse: microseconds
     self pulseNanoseconds: microseconds * 1000!
 
 pulseNanoseconds: nanoseconds
-    Smalltalk pwm: pin frequency: frequency nanoseconds: nanoseconds!
+    Smalltalk pwm: pin frequency: frequency nanoseconds: nanoseconds rounded!
 
 stop
     "The pin stays low."

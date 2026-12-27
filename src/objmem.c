@@ -217,18 +217,33 @@ static void symbols_grow(VM *vm)
     vm->symbols = table;
 }
 
-oop intern(VM *vm, const char *s, uint32_t n)
+/* The symbol, or OOP_NONE and where it belongs. */
+static oop find_symbol(const VM *vm, const char *s, uint32_t n, uint32_t *at)
 {
-    if (!vm->symbols || (vm->nsymbols + 1) * 4 > om_size(vm, vm->symbols) * 3) symbols_grow(vm);
     uint32_t mask = om_size(vm, vm->symbols) - 1;
     uint32_t i = hash_bytes((const uint8_t *)s, n) & mask;
     for (;; i = (i + 1) & mask) {
         oop sym = om_get(vm, vm->symbols, i);
-        if (sym == OOP_NIL) break;
-        if (om_size(vm, sym) == n && (n == 0 || memcmp(om_bytes(vm, sym), s, n) == 0)) return sym;
+        if (sym != OOP_NIL && (om_size(vm, sym) != n || (n && memcmp(om_bytes(vm, sym), s, n) != 0))) continue;
+        *at = i;
+        return sym == OOP_NIL ? OOP_NONE : sym;
+    }
+}
+
+oop intern(VM *vm, const char *s, uint32_t n)
+{
+    uint32_t i;
+    if (!vm->symbols) symbols_grow(vm);
+    oop sym = find_symbol(vm, s, n, &i);
+    if (sym) return sym; /* this needs no memory */
+    /* The table is in flash until the first new symbol. Fuller is slower, but only
+     * for the compiler, and twice the size is a lot of memory. */
+    if ((vm->nsymbols + 1) * 8 > om_size(vm, vm->symbols) * 7) {
+        symbols_grow(vm);
+        find_symbol(vm, s, n, &i);
     }
     om_unshare(vm, vm->symbols);
-    oop sym = new_string(vm, C_Symbol, s, n);
+    sym = new_string(vm, C_Symbol, s, n);
     om_store(vm, vm->symbols, i, sym);
     vm->nsymbols++;
     return sym;

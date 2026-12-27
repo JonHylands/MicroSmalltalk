@@ -22,4 +22,58 @@ squared
 
 !Number methodsFor: 'testing'!
 isZero
-    ^self = 0! !
+    ^self = 0!
+
+isNumber
+    ^true! !
+
+!Number methodsFor: 'converting'!
+asInteger
+    ^self truncated!
+
+roundTo: aNumber
+    "3.14159 roundTo: 0.01. Dividing by 100 is more exact than multiplying by 0.01."
+    | parts |
+    (aNumber isFloat and: [aNumber > 0 and: [aNumber < 1]]) ifTrue: [
+        parts := (1 / aNumber) rounded.
+        (parts * aNumber - 1) abs < 0.00001 ifTrue: [^(self * parts) rounded / parts]].
+    ^(self / aNumber) rounded * aNumber!
+
+degreesToRadians
+    ^self * 0.01745329!
+
+radiansToDegrees
+    ^self * 57.29578! !
+
+!Number methodsFor: 'mathematical functions'!
+sqrt
+    ^self asFloat sqrt!
+
+sin
+    "Angles are in radians."
+    ^self asFloat sin!
+
+cos
+    ^self asFloat cos!
+
+tan
+    ^self asFloat tan!
+
+arcSin
+    ^self asFloat arcSin!
+
+arcCos
+    ^self asFloat arcCos!
+
+arcTan
+    ^self asFloat arcTan!
+
+arcTan: x
+    "The angle to the point x @ self, in all four quadrants."
+    ^self asFloat arcTan: x!
+
+exp
+    ^self asFloat exp!
+
+ln
+    ^self asFloat ln! !

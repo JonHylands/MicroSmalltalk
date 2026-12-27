@@ -2,15 +2,15 @@ Object subclass: #Delay
     instanceVariableNames: 'milliseconds'!
 
 !Delay class methodsFor: 'instance creation'!
-forMilliseconds: anInteger
-    ^self new setMilliseconds: anInteger!
+forMilliseconds: aNumber
+    ^self new setMilliseconds: aNumber!
 
-forSeconds: anInteger
-    ^self forMilliseconds: anInteger * 1000! !
+forSeconds: aNumber
+    ^self forMilliseconds: aNumber * 1000! !
 
 !Delay methodsFor: 'initialization'!
-setMilliseconds: anInteger
-    milliseconds := anInteger! !
+setMilliseconds: aNumber
+    milliseconds := aNumber rounded! !
 
 !Delay methodsFor: 'waiting'!
 wait

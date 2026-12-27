@@ -112,15 +112,61 @@ static const char *const snippets[][2] = {
     {"3 + 4; * 10", "30"}, {"5 negated; + 1; - 1", "4"}, {"1 + 2; + (3 + 4; * 5)", "16"},
     {"2 squared squared; + 1", "5"}, {"3; foo", "!cascade"}, {"(3 + 4); + 1", "!cascade"},
     {"Transcript show: 'x'; cr. 2", "x\n2"},
+    /* Floats */
+    {"3.14", "3.14"},
+    {"{0.1. 1.0e10. 1.5e-7. 123456.7. 0.0001. 0.00001. -2.5. 1e-3. 100.0. 3.4e38. 1.0e9. -0.0}", "(0.1 1.0e10 1.5e-7 123456.7 0.0001 1.0e-5 -2.5 0.001 100.0 3.4e38 1000000000.0 0.0)"},
+    {"#(1.5 -2.0 3)", "(1.5 -2.0 3)"},
+    {"#[1.5]", "!0 to 255"},
+    {"1.0e99", "!too large for a Float"},
+    {"3-1.5", "1.5"},
+    {"3. 4.5", "4.5"},
+    {"0.1 + 0.2", "0.3"},
+    {"{1.5 + 1. 1 + 1.5. 1.5 - 1. 2 * 1.5. 1 / 4. 6 / 3. 1.5 / 0.5}", "(2.5 2.5 0.5 3.0 0.25 2 3.0)"},
+    {"{7.5 // 2. 7.5 \\\\ 2. -7.5 // 2. -7.5 \\\\ 2. 7 // 0.5. 7.5 \\\\ -2}", "(3 1.5 -4 0.5 14 -0.5)"},
+    {"{1 = 1.0. 1.0 = 1. 1.0 == 1.0. 1 ~= 1.0. 1.0 = nil. 1 = nil. 1.5 ~= 'a'}", "(true true true false false false true)"},
+    {"{1 < 1.5. 1.5 < 1. 1.5 <= 1.5. 1 > 1.5. 1.5 > 1. 1073741823 = 1073741824.0}", "(true false true false true false)"},
+    {"1 < 1.5 ifTrue: ['less'] ifFalse: ['more']", "'less'"},
+    {"1.5 < nil", "!argument must be a number"},
+    {"1 perform: #+ with: 1.5", "2.5"},
+    {"1.0 hash = 1 hash", "true"},
+    {"{$a class. 1.5 class. 1.5 isNumber. 1 isInteger. nil isNumber. 1.5 isFloat. 1 isFloat}", "(Character Float true true false true false)"},
+    {"{2 raisedTo: 10. 2.0 raisedTo: 0.5. 2 raisedTo: -1. 2 sqrt. 1 exp ln}", "(1024 1.4142137 0.5 1.4142137 1.0)"},
+    {"{0.5 arcSin. -1 arcTan: -1. 1 sin} collect: [:x | x printShowingDecimalPlaces: 5]", "('0.52360' '-2.35619' '0.84147')"},
+    {"(Delay forSeconds: 0.001) wait. 3", "3"},
+    {"-1 sqrt", "!no such real number"},
+    {"0 ln", "!no such real number"},
+    {"2 arcSin", "!no such real number"},
+    {"1.0e30 * 1.0e30", "!too large"},
+    {"1.0e30 rounded", "!too large for an integer"},
+    {"1.0e30 // 1", "!too large"},
+    {"1.5 / 0", "!division by zero"},
+    {"1 / 0.0", "!division by zero"},
+    {"1.5 // 0", "!division by zero"},
+    {"1 \\\\ 0.0", "!division by zero"},
+    {"0 raisedTo: -1", "!division by zero"},
+    {"1.5 + nil", "!argument must be a number"},
+    {"1.5 foo", "!doesNotUnderstand: #foo"},
+    {"Float new", "!"},
+    {"['x'. 1 / 0.0] on: ZeroDivide do: [:e | 'caught']", "'caught'"},
+    {"{2.5 rounded. -2.5 rounded. 2.7 truncated. -2.7 truncated. -2.1 floor. 2.1 ceiling. 2.75 fractionPart. 3 rounded}", "(3 -3 2 -2 -3 3 0.75 3)"},
+    {"{3.14159 roundTo: 0.01. 17 roundTo: 5. 5 roundTo: 2.5}", "(3.14 15 5.0)"},
+    {"{3.14159 printShowingDecimalPlaces: 2. -0.001 printShowingDecimalPlaces: 2. 5 printShowingDecimalPlaces: 1. -1.5 printShowingDecimalPlaces: 0}", "('3.14' '0.00' '5.0' '-2')"},
+    {"1.5 printShowingDecimalPlaces: 10", "!0 to 9"},
+    {"{'3.25' asNumber. ' -12 ' asNumber. 'x' asNumber. '1.' asNumber. '-0.5e2' asNumber. '' asNumber. '-' asNumber. '99999999999' asNumber. '1e99' asNumber}", "(3.25 -12 nil nil -50.0 nil nil 1.0e11 nil)"},
+    {"| n | n := 0. 1 to: 2 by: 0.25 do: [:i | n := n + i]. n", "7.5"},
+    {"| n | n := 0. 1.5 to: 4 do: [:i | n := n + i]. n", "7.5"},
+    {"| f | f := 1.5. [f := f + 0.5. f < 3] whileTrue. f", "3.0"},
+    {"2.0 squared + 1.5 negated abs", "5.5"},
+    {"180 degreesToRadians cos", "-1.0"},
     /* Arithmetic */
     {"7 // 2", "3"}, {"-7 // 2", "-4"}, {"7 // -2", "-4"}, {"-7 \\\\ 2", "1"}, {"7 \\\\ -2", "-1"},
-    {"-7 quo: 2", "-3"}, {"-7 rem: 2", "-1"}, {"6 / 3", "2"}, {"7 / 2", "!no Fractions"},
+    {"-7 quo: 2", "-3"}, {"-7 rem: 2", "-1"}, {"6 / 3", "2"}, {"7 / 2", "3.5"},
     {"1 / 0", "!division by zero"}, {"1 // 0", "!division by zero"}, {"1 \\\\ 0", "!division by zero"},
     {"1073741823", "1073741823"}, {"-1073741824", "-1073741824"},
     {"1073741824", "!too large"}, {"99999999999999999999999", "!too large"}, {"9e99", "!too large"},
     {"1073741823 + 1", "!too large"}, {"-1073741824 - 1", "!too large"}, {"-1073741824 // -1", "!too large"},
     {"-1073741824 quo: -1", "!too large"}, {"-1073741824 / -1", "!too large"},
-    {"100000 * 100000", "!too large"}, {"3 + 'a'", "!argument must be an integer"},
+    {"100000 * 100000", "!too large"}, {"3 + 'a'", "!argument must be a number"},
     {"1 bitShift: 29", "536870912"}, {"1 bitShift: 30", "!too large"}, {"-1 bitShift: 30", "-1073741824"},
     {"-8 bitShift: -1", "-4"}, {"1 bitShift: -1073741824", "0"}, {"1 bitShift: 1073741823", "!too large"},
     {"12 bitAnd: 10", "8"}, {"12 bitOr: 3", "15"}, {"-1 bitXor: 0", "-1"},
@@ -147,7 +193,7 @@ static const char *const snippets[][2] = {
     /* Syntax errors */
     {"(3", "!) expected"}, {"3 +", "!code ends here"}, {"'abc", "!no closing quote"},
     {"\"abc", "!comment has no closing quote"}, {"#(1", "!no closing )"}, {"3 4", "!end of statement expected"},
-    {"3.14", "!Floats"}, {"16r", "!digits expected"}, {"99r1", "!radix"},
+    {"16r", "!digits expected"}, {"99r1", "!radix"},
     {"#", "!expected a symbol"}, {"$", "!character expected"}, {"^3. 4", "!can never run"}, {"| a a |", "!already declared"},
     {"| self |", "!reserved"}, {"#[256]", "!0 to 255"}, {"| a", "!variable name expected"}, {"}", "!expression expected"},
     {"super foo", "!only makes sense in a method"}, {"`", "!unexpected character"},
@@ -614,7 +660,7 @@ static void test_random_exceptions(int rounds, uint32_t seed)
             fuzz_vm = NULL;
             vm_delete(vm);
             /* Sometimes there is hardly any memory. */
-            vm = i % 600 == 0 ? new_vm(64 * 1024, 4096) : i % 600 == 200 ? new_vm(3000 + random_below(&seed, 4000), 4096) : new_vm(32 * 1024, 1000 + random_below(&seed, 150));
+            vm = i % 600 == 0 ? new_vm(64 * 1024, 4096) : i % 600 == 200 ? new_vm(3000 + random_below(&seed, 4000), 4096) : new_vm(32 * 1024, 1115 + random_below(&seed, 150));
             run(vm, "n := x := y := 0. m := Semaphore forMutualExclusion");
             run(vm, "SmallInteger compile: 'deep ^self deep'");
             run(vm, "SmallInteger compile: 'try: aBlock [aBlock value. ^1] on: Error do: [:e | ^e signal]. ^3'");
@@ -787,7 +833,7 @@ static void test_changes(int steps, uint32_t seed)
 /* Too little memory to convert the instances: refused, nothing changed. */
 static void test_change_without_room(void)
 {
-    VM *vm = new_vm(46 * 1024, 8192);
+    VM *vm = new_vm((copied ? 49 : 46) * 1024, 8192);
     run(vm, "Object subclass: #Big instanceVariableNames: 'a b c d e f'");
     run(vm, "Big compile: 'a: x a := x'. Big compile: 'a ^a'");
     run(vm, "all := Array new: 900. 1 to: 900 do: [:i | all at: i put: (Big new a: i; yourself)]");
@@ -1117,7 +1163,7 @@ static void test_hardware(void)
     expect(vm, "n at: 3 red: 1 green: 1 blue: 1", "!out of bounds");
     expect(vm, "Smalltalk neoPixels: 18 put: 'abc'", "!must be a ByteArray");
     expect(vm, "| t | t := Smalltalk milliseconds. Smalltalk wait: 50. (Smalltalk milliseconds - t) between: 49 and: 500", "true");
-    expect(vm, "Smalltalk wait: -1", "!must be a number");
+    expect(vm, "Smalltalk wait: -1", "!must be a positive integer");
     interrupt_soon(vm);
     expect(vm, "Smalltalk wait: 60000", "!interrupted");
 
@@ -1242,7 +1288,7 @@ static const char *const process_snippets[][2] = {
     /* Time */
     {"n := Smalltalk milliseconds. (Delay forMilliseconds: 30) wait. (Smalltalk milliseconds - n between: 30 and: 45)", "true"},
     {"log := ''. #(20 5 12) do: [:ms | [Smalltalk wait: ms. log := log , ms printString , ' '] fork]. Smalltalk wait: 30. log", "'5 12 20 '"},
-    {"Smalltalk wait: 0. Smalltalk wait: -1", "!must be a number"},
+    {"Smalltalk wait: 0. Smalltalk wait: -1", "!must be a positive integer"},
     {"n := 0. p := [[n := n + 1. Smalltalk wait: 2] repeat] forkAt: 60. 1 to: 10 do: [:i | 15 fib. Smalltalk wait: 2]. p terminate. n >= 10", "true"},
     /* Errors stop only one process */
     {"n := 0. p := [n := 1. nil zork. n := 2] newProcess name: 'bad'; resume. q := [Smalltalk wait: 1. n := n + 10] fork. Smalltalk wait: 100. n", "?11"},
@@ -1783,7 +1829,7 @@ static void test_link_requests(void)
     vm_delete(vm);
 
     /* Not much memory: requests may fail, but nothing breaks. */
-    vm = new_vm(9000, 1040);
+    vm = new_vm(9000, 1140);
     vm->serve = serve_test;
     int refused = 0;
     ask(vm, LINK_CLASS, "Big\0Object\0\0", 13);
@@ -1793,7 +1839,9 @@ static void test_link_requests(void)
         refused += ask(vm, LINK_METHOD, data, (size_t)size)[0] == '!';
     }
     check(refused > 5 && refused < 55 && strstr(vm->error, "out of memory"), "the heap filled up");
+    vm->nsymbols += om_size(vm, vm->symbols); /* what is known needs no larger table */
     expect(vm, "3 + 4", "7");
+    vm->nsymbols -= om_size(vm, vm->symbols);
     vm_delete(vm);
 
     /* Nonsense */
@@ -2190,6 +2238,56 @@ static void test_debugger(void)
     vm_delete(vm);
 }
 
+/* Against the processor's own arithmetic, in twice the precision. */
+static uint32_t random_bits(void)
+{
+    static uint64_t state = 88172645463325252u;
+    state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+    return (uint32_t)(state >> 16);
+}
+static bool near_enough(double got, double want) /* half of the last of 22 bits, and the rounding to 24 before */
+{
+    double d = got > want ? got - want : want - got, size = want < 0 ? -want : want;
+    return d <= size * 0x1.42p-22 || d < 3e-38;
+}
+static void test_floats(void)
+{
+    uint32_t bad_text = 0, bad_kind = 0, bad_result = 0, bad_order = 0, tried = 0;
+    for (uint32_t i = 0; i < 1000000; i++) {
+        uint32_t bits = random_bits(), other = random_bits();
+        if (i & 1) { bits = (bits & 0x83FFFFFF) | 0x3C000000; other = (other & 0x83FFFFFF) | 0x3C000000; } /* ordinary sizes */
+        float x, y;
+        memcpy(&x, &bits, 4);
+        memcpy(&y, &other, 4);
+        oop a, b, r, back;
+        if (!float_oop(x, &a) || !float_oop(y, &b)) continue;
+        tried++;
+        if (!is_float(a) || is_char(a) || is_int(a) || is_obj(a) || !float_oop(float_value(a), &back) || back != a || !near_enough(float_value(a), x)) bad_kind++;
+        if (i % 4 < 2) {
+            char text[FLOAT_TEXT];
+            float_print(a, text);
+            bool minus = text[0] == '-';
+            size_t n = strlen(text) - minus;
+            if (float_read(text + minus, n, minus, &back) != n || back != a) bad_text++;
+        }
+        double u = float_value(a), v = float_value(b);
+        if (float_op(SP_ADD, a, b, &r) && !near_enough(float_value(r), u + v)) bad_result++;
+        if (float_op(SP_SUB, a, b, &r) && !near_enough(float_value(r), u - v)) bad_result++;
+        if (float_op(SP_MUL, a, b, &r) && !near_enough(float_value(r), u * v)) bad_result++;
+        oop k = int_oop((int32_t)other >> 1);
+        if (!float_op(SP_LT, k, a, &r) || (r == OOP_TRUE) != (oop_int(k) < u)) bad_order++;
+        if (u > -1e9 && u < 1e9) { /* an integer close to it */
+            int32_t c = (int32_t)u + (int32_t)(other % 3) - 1;
+            if (!float_op(SP_LT, int_oop(c), a, &r) || (r == OOP_TRUE) != (c < u)) bad_order++;
+            if (!float_op(SP_EQ, a, int_oop(c), &r) || (r == OOP_TRUE) != (c == u)) bad_order++;
+        }
+        if (!float_op(SP_LE, a, b, &r) || (r == OOP_TRUE) != (u <= v)) bad_order++;
+    }
+    check(tried > 900000, "enough floats tried");
+    snprintf(out, sizeof out, "%u kind, %u text, %u results, %u order", bad_kind, bad_text, bad_result, bad_order);
+    check(!bad_kind && !bad_text && !bad_result && !bad_order, "random floats");
+}
+
 int main(int argc, char **argv)
 {
     const char *section = argc > 1 ? argv[1] : "";
@@ -2210,6 +2308,7 @@ int main(int argc, char **argv)
     }
     if (strcmp(section, "snippets") == 0) {
         test_snippets();
+        if (!stress && !copied && !flat) test_floats();
     } else if (strcmp(section, "link") == 0) {
         test_link_requests();
     } else if (strcmp(section, "debugger") == 0) {

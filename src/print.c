@@ -74,6 +74,11 @@ static void print_at(Printer *p, oop o, int depth)
         puts_to(p, buf);
         return;
     }
+    if (is_float(o)) {
+        float_print(o, buf);
+        puts_to(p, buf);
+        return;
+    }
     if (is_char(o)) {
         uint32_t c = oop_char(o);
         if (c > 32 && c < 127) snprintf(buf, sizeof buf, "$%c", (char)c);

@@ -11,13 +11,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 /* ---- Object references -------------------------------------------------
  *
  * An oop is 32 bits on every platform, including 64-bit Linux:
  *
  *   ...xxx1   SmallInteger, 31-bit signed
- *   ...xx10   Character, code point in the upper 30 bits
+ *   ...xx10   Character, code point in the bits above, if the upper 9 bits are 0;
+ *             else a Float, see float_oop
  *   ...xx00   object, upper 30 bits index the object table
  *
  * Index 0 is never used, so oop 0 (OOP_NONE) means "no object" inside the
@@ -34,13 +36,37 @@ typedef uint32_t oop;
 #define INT_MIN_ST (-INT_MAX_ST - 1)
 
 static inline bool is_int(oop o) { return (o & 1u) != 0; }
-static inline bool is_char(oop o) { return (o & 3u) == 2; }
+static inline bool is_char(oop o) { return (o & 3u) == 2 && o >> 23 == 0; }
+static inline bool is_float(oop o) { return (o & 3u) == 2 && o >> 23 != 0; }
+static inline bool is_number(oop o) { return is_int(o) || is_float(o); }
 static inline bool is_obj(oop o) { return (o & 3u) == 0; }
 static inline bool int_fits(int64_t v) { return v >= INT_MIN_ST && v <= INT_MAX_ST; }
 static inline oop int_oop(int32_t v) { return ((uint32_t)v << 1) | 1u; }
 static inline int32_t oop_int(oop o) { return (int32_t)o >> 1; }
 static inline oop char_oop(uint32_t c) { return (c << 2) | 2u; }
 static inline uint32_t oop_char(oop o) { return o >> 2; }
+/* Floats lose their last two bits to the tag. Adding 1 to the exponent leaves the
+ * lowest numbers to the Characters: 0.0 has exponent 1 then, and what would wrap
+ * around to there are infinities and NaNs, which do not exist here. */
+#define FLOAT_BIAS (1u << 23)
+static inline float float_value(oop o)
+{
+    uint32_t bits = (o & ~3u) - FLOAT_BIAS;
+    float v;
+    memcpy(&v, &bits, 4);
+    return v;
+}
+static inline bool float_oop(float v, oop *result) /* false: it is infinite, or not a number */
+{
+    uint32_t bits;
+    memcpy(&bits, &v, 4);
+    if ((bits >> 23 & 0xFF) == 0xFF) return false;
+    bits = (bits + 1 + (bits >> 2 & 1)) & ~3u; /* round, to even if in the middle */
+    if ((bits >> 23 & 0xFF) == 0xFF) return false;
+    if ((bits >> 23 & 0xFF) == 0) bits = 0; /* too small, or a negative zero */
+    *result = (bits + FLOAT_BIAS) | 2u;
+    return true;
+}
 static inline oop bool_oop(bool b) { return b ? OOP_TRUE : OOP_FALSE; }
 
 /* ---- Objects ----------------------------------------------------------- */
@@ -139,6 +165,7 @@ typedef enum {
     C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
     C_SystemDictionary, C_Message, C_Process, C_Semaphore, C_ProcessorScheduler,
     C_Exception, C_Error, C_ZeroDivide, C_MessageNotUnderstood, C_DeviceError, C_ExceptionSet,
+    C_Float,
     C_COUNT
 } ClassIndex;
 
@@ -405,7 +432,7 @@ static inline void om_store(VM *vm, oop obj, uint32_t i, oop value)
 static inline oop class_of(const VM *vm, oop o)
 {
     if (is_int(o)) return vm->cls[C_SmallInteger];
-    if (is_char(o)) return vm->cls[C_Character];
+    if ((o & 3u) == 2) return vm->cls[is_char(o) ? C_Character : C_Float];
     return om_header(vm, o)->cls;
 }
 bool is_class(const VM *vm, oop o); /* a class or a metaclass */
@@ -446,6 +473,14 @@ uint32_t frame_id(VM *vm, Frame *f); /* gives it one if it has none */
 void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
 void flush_cache(VM *vm);
 bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
+
+/* floats.c */
+bool float_op(SpecialSelector op, oop a, oop b, oop *result); /* for two numbers, one at least a Float */
+bool float_to_int(float v, oop *result);
+#define FLOAT_TEXT 40
+void float_print(oop o, char *to);
+bool float_print_places(double v, uint32_t places, char *to);
+size_t float_read(const char *s, size_t n, bool negative, oop *result);
 
 /* process.c. Those that answer a string answer what is wrong, or NULL. */
 bool attend(VM *vm);

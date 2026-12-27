@@ -9,13 +9,13 @@ ROOT = ../..
 BUILD ?= $(ROOT)/build/stm32
 CROSS = arm-none-eabi-
 USB = third_party/tinyusb/src
-CORE = objmem gc interp process exceptions prims compiler print classes image api link debug i2c
+CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c
 SRC = $(CORE:%=$(ROOT)/src/%.c) $(ROOT)/ports/port.c $(ROOT)/build/base_image.c start.c hal_stm32.c bus_stm32.c console.c main.c \
       $(USB)/tusb.c $(USB)/common/tusb_fifo.c $(USB)/device/usbd.c $(USB)/device/usbd_control.c \
       $(USB)/class/cdc/cdc_device.c $(USB)/portable/synopsys/dwc2/dcd_dwc2.c $(USB)/portable/synopsys/dwc2/dwc2_common.c
 OBJ = $(addprefix $(BUILD)/,$(notdir $(SRC:.c=.o)))
 VPATH = $(sort $(dir $(SRC)))
-CPU = -mcpu=cortex-m4 -mthumb -mfloat-abi=soft
+CPU = -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16
 # The asserts are for the tests on Linux.
 # uint32_t is unsigned long here, the same size as the unsigned %u expects.
 CFLAGS = $(CPU) -std=gnu11 -O2 -g -Wall -Wextra -Wno-format -Wno-unused -Wno-override-init -DNDEBUG -ffunction-sections -fdata-sections -fno-common \
@@ -27,7 +27,7 @@ $(BUILD)/firmware.bin: $(BUILD)/firmware.elf
 	$(CROSS)objcopy -O binary $< $@
 	@$(CROSS)size $<
 $(BUILD)/firmware.elf: $(OBJ) stm32f405.ld
-	$(CROSS)gcc $(LDFLAGS) $(OBJ) -o $@
+	$(CROSS)gcc $(LDFLAGS) $(OBJ) -lm -o $@
 $(BUILD)/%.o: %.c Makefile | $(BUILD)
 	$(CROSS)gcc $(CFLAGS) -MMD -MP -c $< -o $@
 $(BUILD):

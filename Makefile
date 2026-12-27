@@ -1,7 +1,7 @@
 CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror -pthread
 # The VM itself, as it runs on a chip
-CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/exceptions.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c
+CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/exceptions.c src/prims.c src/compiler.c src/print.c src/classes.c src/floats.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c
 # The pretend hardware used on Linux
 HAL = src/hal_linux.c
 # Added on the host, to build images
@@ -14,7 +14,7 @@ all: build/mst build/mstlink build/legs.img build/blink.img build/led.img build/
 
 build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstc.c -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstc.c -o $@ -lm
 
 # The firmware image: the base classes, ready to run from flash
 build/base.img: build/mstc $(LIB)
@@ -23,7 +23,7 @@ build/base_image.c: build/mstc $(LIB)
 	@./build/mstc -c -o $@ $(LIB) > /dev/null
 
 build/mst: $(CORE) $(HAL) src/main_linux.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -o $@ -lm
 
 # The web page shows the base classes' categories, which are not in the image.
 build/lib.st: $(LIB) Makefile
@@ -31,7 +31,7 @@ build/lib.st: $(LIB) Makefile
 	@cat $(LIB) > $@
 
 build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c tools/web.h tools/page.html build/lib.st build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c build/base_image.c -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c build/base_image.c -o $@ -lm
 
 build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/blink/*.st))
@@ -46,7 +46,7 @@ build/legs.img: build/mstc build/base.img $(wildcard examples/legs/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/legs/*.st))
 
 build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@
+	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@ -lm
 
 # Independent sections, run side by side by "make test".
 SECTIONS = gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
