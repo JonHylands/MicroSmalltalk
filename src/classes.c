@@ -4,6 +4,17 @@
 #include <ctype.h>
 #include <string.h>
 
+/* "Foo" or "Foo class" */
+oop find_class(VM *vm, const char *name)
+{
+    size_t n = strlen(name);
+    bool meta = n > 6 && strcmp(name + n - 6, " class") == 0;
+    oop assoc = idict_get(vm, vm->globals, intern(vm, name, (uint32_t)(meta ? n - 6 : n)));
+    oop c = assoc == OOP_NONE ? OOP_NIL : om_get(vm, assoc, ASSOC_VALUE);
+    if (!is_class(vm, c)) vm_error(vm, "%s is not a class", name);
+    return meta ? class_of(vm, c) : c;
+}
+
 void define_global(VM *vm, oop name, oop value)
 {
     push(vm, value);
@@ -126,6 +137,12 @@ static oop change_class(VM *vm, oop cls, oop super, Format fmt, oop vars)
     /* Unreachable instances would only cost memory. */
     push(vm, vars);
     gc_collect(vm);
+    /* What will be stored into must be in RAM. (Instances get new bodies.) */
+    om_unshare(vm, class_of(vm, cls));
+    for (oop o = om_next(vm, OOP_NONE); o != OOP_NONE; o = om_next(vm, o)) {
+        oop c = om_format(vm, o) == FMT_METHOD ? om_get(vm, o, METHOD_CLASS) : is_class(vm, o) ? o : OOP_NIL;
+        if (c != OOP_NIL && inherits_from(vm, c, cls)) om_unshare(vm, o);
+    }
     vm->sp--;
 
     map.old_total = field_names(vm, om_get(vm, cls, CLASS_SUPER), om_get(vm, cls, CLASS_INSTVARS), old_names);
@@ -252,8 +269,14 @@ oop new_class(VM *vm, oop name, oop super, const char *instvars, uint32_t n)
     vm->sp -= 2;
     init_class(vm, cls, meta, name, super, fmt, vars);
     oop assoc = idict_get(vm, vm->globals, name);
-    if (assoc != OOP_NONE) om_store(vm, assoc, ASSOC_VALUE, cls);
-    else define_global(vm, name, cls);
+    if (assoc != OOP_NONE) {
+        push(vm, cls);
+        om_unshare(vm, assoc);
+        vm->sp--;
+        om_store(vm, assoc, ASSOC_VALUE, cls);
+    } else {
+        define_global(vm, name, cls);
+    }
     return cls;
 }
 

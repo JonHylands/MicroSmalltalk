@@ -5,11 +5,45 @@ developed and tested on Linux first.
 
 Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
 
-    make            # build/mst, the REPL
-    make test       # test suite under AddressSanitizer and UBSan, sections in parallel
-    ./build/mst     # -m heap size in KB (default 256), -o object table entries (default 8192)
+    make                        # everything, into build/
+    make test                   # tests under AddressSanitizer and UBSan, in parallel
+    ./build/mst                 # the prompt, on Linux
+    ./build/mst build/legs.img  # the same, with an application
 
-## Status: milestone 4
+`mst` takes `-m` heap size in KB (default 256), `-o` object table entries (default
+8192), `-s` for a safe boot that loads the application but runs none of it, and
+`-r` to copy classes and method dictionaries to RAM.
+
+## Applications
+
+An application is a set of class files, one class each:
+
+    class: Leg
+    superclass: Object
+    variables: name angle
+
+    "A comment at the left margin stays in the file."
+
+    class >> named: aString
+        ^self new setName: aString; yourself
+
+    angle
+        ^angle
+
+A method starts at the left margin and lasts until the next line that does; its
+other lines must be indented. `class >>` marks class methods. `globals: A B` in
+the header declares global variables, and `extend: Object` instead of `class:`
+adds methods to a class that exists. Build and run it with
+
+    ./build/mstc -b build/base.img -o app.img Leg.st Main.st
+    ./build/mst app.img
+
+At every boot, each class that has a class method `initialize` gets sent it,
+superclasses first. Then `Main start` runs, if there is a class `Main`. The
+source of every method is in the bundle, compressed: `(Leg >> #angle) source`.
+`mstc -x` leaves it out. `lib/` holds the base classes in the same format.
+
+## Status: milestone 5
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -40,12 +74,16 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/gc.c` | Garbage collector |
 | `src/interp.c` | Bytecode interpreter, sends, errors |
 | `src/prims.c` | Methods written in C |
-| `src/compiler.c` | Tokenizer and one-pass compiler |
+| `src/compiler.c` | Tokenizer and compiler |
 | `src/print.c` | `printString` |
-| `src/prelude.c` | The class library written in Smalltalk |
 | `src/classes.c` | Defining and changing classes |
-| `src/bootstrap.c` | Building the first classes, the API for ports, the REPL step |
+| `src/image.c` | Loading images, reading source code |
+| `src/api.c` | What a port uses: starting, evaluating, the REPL step |
+| `src/bootstrap.c` | Making the kernel classes from nothing (host only) |
 | `src/main_linux.c` | Linux front end |
+| `tools/build.c`, `tools/mstc.c` | Turning class files into images (host only) |
+| `lib/` | The base classes, in Smalltalk |
+| `examples/legs/` | A small application |
 
 ## Decisions
 
@@ -65,7 +103,13 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
   already returned, it is an error.
 - `ifTrue:`, `and:`, `ifNil:`, `whileTrue:`, `repeat`, `to:do:`, `timesRepeat:`
   and relatives compile to jumps when their blocks are literal. Otherwise they
-  are ordinary messages, defined in the prelude.
+  are ordinary messages, defined in `lib/`.
+- An image is a heap written to a file. Objects refer to each other by table
+  index, so it works at any address and is used in place, from flash. Booting
+  fills in the object table and needs no heap. The first change to an object in
+  flash copies that object to RAM (`om_unshare`).
+- A bundle is linked on the host against one exact firmware image, and is refused
+  by any other. After changing the firmware, build the bundle again.
 - Changing a class keeps the class object. Instances get new bodies through the
   object table, and field numbers inside compiled methods are translated in
   place, so no source is needed. A method that used a removed variable reports
@@ -90,6 +134,8 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 - If a C variable holds the only reference to an object, `push` it on the stack
   across any call that can allocate, including `intern`. Beware of two such
   calls as arguments of one function: C does not define their order.
+- Before storing into an object that may not be new, call `om_unshare`; it may be
+  in flash. It can collect, like an allocation. `om_store` checks.
 - `compile:` reads its source in place, so it pins that String (`vm->pinned`).
 - Stress mode (`gc_stress`) collects at every allocation and moves the whole heap
   to new memory, so AddressSanitizer catches mistakes with these rules. New

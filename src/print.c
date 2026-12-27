@@ -111,6 +111,12 @@ static void print_at(Printer *p, oop o, int depth)
     } else if (is_class(vm, o)) {
         class_name(vm, o, buf, sizeof buf);
         puts_to(p, buf);
+    } else if (cls == vm->cls[C_CompiledMethod] && om_get(vm, o, METHOD_CLASS) != OOP_NIL) {
+        oop sel = om_get(vm, o, METHOD_SELECTOR);
+        class_name(vm, om_get(vm, o, METHOD_CLASS), buf, sizeof buf);
+        puts_to(p, buf);
+        puts_to(p, ">>#");
+        put(p, (const char *)om_bytes(vm, sel), om_size(vm, sel));
     } else {
         class_name(vm, cls, buf, sizeof buf);
         puts_to(p, strchr("AEIOU", buf[0]) ? "an " : "a ");

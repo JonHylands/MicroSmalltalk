@@ -4,6 +4,10 @@
  * updating one word. After a collection the free memory is one piece, and
  * allocation stays a pointer bump.
  *
+ * Objects of an image are permanent and are not traced: those still in flash
+ * refer only to other permanent objects, and those that were changed, and so
+ * copied to RAM, count as roots.
+ *
  * Roots are listed in mark_roots. C code that holds the only reference to
  * an object across an allocation must push it on vm->stack meanwhile.
  */
@@ -20,7 +24,7 @@
 static bool entry_free(const uint8_t *e) { return ((uintptr_t)e & 1) != 0; }
 static bool entry_live(const uint8_t *e) { return e && !entry_free(e); }
 
-static uint32_t object_bytes(const ObjHeader *h)
+uint32_t object_bytes(const ObjHeader *h)
 {
     uint32_t size = h->info >> 8, fmt = h->info & 0xF;
     return (uint32_t)sizeof *h + (fmt == FMT_FIXED || fmt == FMT_POINTERS ? size * 4 : (size + 3) & ~3u);
@@ -43,7 +47,7 @@ static ObjHeader *header_at(const VM *vm, uint32_t index) { return (ObjHeader *)
 /* Mark o; true if it is an object that was not marked before. */
 static bool mark_one(VM *vm, oop o)
 {
-    if (!is_obj(o) || !entry_live(vm->ot[o >> 2])) return false;
+    if (!is_obj(o) || !entry_live(vm->ot[o >> 2]) || !om_in_ram(vm, o >> 2)) return false;
     ObjHeader *h = header_at(vm, o >> 2);
     if (h->info & MARK) return false;
     h->info |= MARK;
@@ -84,6 +88,10 @@ static void mark_roots(VM *vm)
     mark(vm, vm->symbols);
     mark(vm, vm->globals);
     mark(vm, vm->pinned);
+    mark(vm, vm->boot_list);
+    if (vm->nlayers)
+        for (uint32_t i = 1; i < vm->layers[vm->nlayers - 1]->ot_used; i++)
+            if (om_permanent(vm, i)) mark(vm, i << 2);
     for (uint32_t i = 0; i < vm->sp; i++) mark(vm, vm->stack[i]);
     for (uint32_t i = 0; i < vm->nframes; i++) {
         mark(vm, vm->frames[i].method);
@@ -100,7 +108,7 @@ static void mark_all(VM *vm)
     while (vm->mark_overflow) {
         vm->mark_overflow = false;
         for (uint32_t i = 1; i < vm->ot_used; i++) {
-            if (!entry_live(vm->ot[i])) continue;
+            if (!entry_live(vm->ot[i]) || !om_in_ram(vm, i)) continue;
             const ObjHeader *h = header_at(vm, i);
             if (!(h->info & MARK)) continue;
             mark(vm, h->cls);
@@ -121,6 +129,10 @@ static void sweep_table(VM *vm)
     for (uint32_t i = vm->ot_used - 1; i > 0; i--) {
         ObjHeader *h = header_at(vm, i);
         if (!vm->ot[i]) continue; /* not handed out yet, during bootstrap */
+        if (entry_live(vm->ot[i]) && !om_in_ram(vm, i)) {
+            vm->ot_live++;
+            continue;
+        }
         if (entry_free(vm->ot[i]) || !(h->info & MARK)) {
             vm->ot[i] = (uint8_t *)((uintptr_t)vm->ot_free << 1 | 1);
             vm->ot_free = i;
@@ -176,7 +188,7 @@ static void relocate(VM *vm)
     if (!heap) return;
     memcpy(heap, vm->heap, vm->heap_used);
     for (uint32_t i = 1; i < vm->ot_used; i++)
-        if (entry_live(vm->ot[i])) vm->ot[i] = heap + (vm->ot[i] - vm->heap);
+        if (entry_live(vm->ot[i]) && om_in_ram(vm, i)) vm->ot[i] = heap + (vm->ot[i] - vm->heap);
     free(vm->heap);
     vm->heap = heap;
 }
@@ -212,7 +224,7 @@ bool gc_check(const VM *vm)
         if (!entry_live(vm->ot[i])) continue;
         live++;
         const ObjHeader *h = header_at(vm, i);
-        if (vm->ot[i] < vm->heap || vm->ot[i] >= vm->heap + vm->heap_used) return false;
+        if (om_in_ram(vm, i) ? vm->ot[i] >= vm->heap + vm->heap_used : !om_permanent(vm, i)) return false;
         if ((h->info & MARK) || !good_ref(vm, h->cls)) return false;
         for (uint32_t k = 0; k < pointer_count(h); k++)
             if (!good_ref(vm, ((const oop *)(h + 1))[k])) return false;

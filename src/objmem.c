@@ -18,13 +18,15 @@ bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries)
     vm->ot_used = 4; /* unused, nil, true, false */
     vm->heap = malloc(vm->heap_size ? vm->heap_size : 4);
     vm->ot = calloc(ot_entries, sizeof *vm->ot);
-    return vm->heap && vm->ot;
+    vm->permanent = calloc(ot_entries / 8 + 1, 1);
+    return vm->heap && vm->ot && vm->permanent;
 }
 
 void om_free(VM *vm)
 {
     free(vm->heap);
     free(vm->ot);
+    free(vm->permanent);
 }
 
 ObjHeader *om_header(const VM *vm, oop o)
@@ -77,6 +79,18 @@ oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
     return index << 2;
 }
 
+void om_unshare(VM *vm, oop o)
+{
+    if (om_in_ram(vm, o >> 2)) return;
+    uint32_t n = object_bytes(om_header(vm, o));
+    if (vm->gc_stress || !heap_fits(vm, n)) gc_collect(vm);
+    if (!heap_fits(vm, n)) vm_error(vm, "out of memory: heap is full");
+    uint8_t *p = vm->heap + vm->heap_used;
+    memcpy(p, om_header(vm, o), n);
+    vm->heap_used += n;
+    vm->ot[o >> 2] = p;
+}
+
 /* Give an object a new body, leaving the old one to the collector. */
 void om_new_body(VM *vm, oop o, uint32_t size)
 {
@@ -95,6 +109,7 @@ void om_new_body(VM *vm, oop o, uint32_t size)
 void om_store(VM *vm, oop obj, uint32_t i, oop value)
 {
     assert(om_format(vm, obj) == FMT_METHOD ? i * 4 + 4 <= om_size(vm, obj) : i < om_size(vm, obj));
+    assert(om_in_ram(vm, obj >> 2)); /* else om_unshare was forgotten */
     ((oop *)(om_header(vm, obj) + 1))[i] = value;
 }
 
@@ -161,6 +176,7 @@ oop intern(VM *vm, const char *s, uint32_t n)
         if (sym == OOP_NIL) break;
         if (om_size(vm, sym) == n && (n == 0 || memcmp(om_bytes(vm, sym), s, n) == 0)) return sym;
     }
+    om_unshare(vm, vm->symbols);
     oop sym = new_string(vm, C_Symbol, s, n);
     om_store(vm, vm->symbols, i, sym);
     vm->nsymbols++;
@@ -200,6 +216,11 @@ oop idict_get(const VM *vm, oop dict, oop key)
 
 oop idict_put(VM *vm, oop dict, oop key, oop value)
 {
+    push(vm, dict);
+    push(vm, key);
+    push(vm, value);
+    om_unshare(vm, dict);
+    vm->sp -= 3;
     uint32_t s = idict_slot(vm, dict, key);
     if (om_get(vm, dict, s) != key) {
         uint32_t tally = (uint32_t)oop_int(om_get(vm, dict, 0));

@@ -1,11 +1,12 @@
 /* Evaluates snippets and compares what the REPL would print.
  * An expected string starting with ! matches part of an error message. */
-#include "../src/vm.h"
+#include "../tools/build.h"
 
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/time.h>
 
 static char out[1 << 16];
@@ -22,10 +23,18 @@ static void capture(void *ctx, const char *s, size_t n)
     out[nout] = 0;
 }
 
+extern const uint32_t mst_base_image[];
+extern const size_t mst_base_image_size;
+static bool copied; /* run with classes copied to RAM */
+
+/* A VM with the firmware image, or NULL if it does not fit. */
 static VM *new_vm(uint32_t heap, uint32_t ot)
 {
     VMConfig cfg = {.heap_bytes = heap, .ot_entries = ot, .gc_stress = stress, .write = capture};
-    return vm_new(&cfg);
+    VM *vm = vm_new(&cfg);
+    if (vm && vm_load(vm, mst_base_image, mst_base_image_size) && (!copied || vm_copy_classes(vm))) return vm;
+    vm_delete(vm);
+    return NULL;
 }
 
 static void check(bool ok, const char *what)
@@ -425,7 +434,7 @@ static void test_pinning(void)
         "SmallInteger compile: 'pinned ^#(1 2 (3 ''four'' five) $6) size + ' , i printString , ' + ''some text'' size'. "
         "bad := bad + (0 pinned - i - 13)]. bad";
     int tight = 0;
-    for (uint32_t heap = 24000; heap < 40000; heap += stress ? 3996 : 396) {
+    for (uint32_t heap = 7000; heap < 23000; heap += stress ? 3996 : 396) {
         VM *vm = new_vm(heap, 8192);
         if (!vm) continue;
         run(vm, "junk := Array new: 8. bad := 0");
@@ -434,8 +443,8 @@ static void test_pinning(void)
             tight += vm->gc_count > 10;
         } else {
             check(strstr(out, "out of memory") != NULL, "the only failure is running out of memory");
-            /* About 26 KB is live at the peak, and 1 KB is held back. */
-            check(heap < 32000, "memory is not reported full while there is room");
+            /* About 9 KB is live at the peak, and 1 KB is held back. */
+            check(heap < 14000, "memory is not reported full while there is room");
         }
         if (getenv("SHOW")) printf("heap %u: %u collections, %s", heap, vm->gc_count, out);
         vm_delete(vm);
@@ -446,11 +455,10 @@ static void test_pinning(void)
 /* Running out of memory at any point must be an error, never a crash. */
 static void test_exhaustion(void)
 {
-    int refused = 0, started = 0;
-    for (uint32_t heap = 0; heap < 60000; heap += stress ? 4212 : 212) {
+    int refused = 0;
+    for (uint32_t heap = 0; heap < 40000; heap += stress ? 4212 : 212) {
         VM *vm = new_vm(heap, 8192);
-        if (!vm) { refused++; continue; }
-        started++;
+        check(vm != NULL, "starting needs no heap");
         for (int i = 0; i < 400; i++) {
             char line[64];
             snprintf(line, sizeof line, "v%d := 'abc' , 'def'", i);
@@ -459,10 +467,9 @@ static void test_exhaustion(void)
         check(!run(vm, "Array new: 9000") && strstr(out, "heap is full"), "full heap reports an error");
         vm_delete(vm);
     }
-    check(refused && started, "both too small and big enough heaps were tried");
     for (uint32_t ot = 1; ot < 1500; ot += stress ? 211 : 7) {
         VM *vm = new_vm(256 * 1024, ot);
-        if (!vm) continue;
+        if (!vm) { refused++; continue; }
         for (int i = 0; i < 1500; i++) {
             char line[64];
             snprintf(line, sizeof line, "'key%d' asSymbol", i); /* symbols are kept */
@@ -471,6 +478,7 @@ static void test_exhaustion(void)
         check(strstr(out, "object table is full") != NULL, "full object table reports an error");
         vm_delete(vm);
     }
+    check(refused > 1, "too small object tables were tried");
 }
 
 /* Random code can loop forever, so a timer keeps interrupting it. */
@@ -639,7 +647,7 @@ static void test_changes(int steps, uint32_t seed)
 /* Too little memory to convert the instances: refused, nothing changed. */
 static void test_change_without_room(void)
 {
-    VM *vm = new_vm(64 * 1024, 8192);
+    VM *vm = new_vm(46 * 1024, 8192);
     run(vm, "Object subclass: #Big instanceVariableNames: 'a b c d e f'");
     run(vm, "Big compile: 'a: x a := x'. Big compile: 'a ^a'");
     run(vm, "all := Array new: 900. 1 to: 900 do: [:i | all at: i put: (Big new a: i; yourself)]");
@@ -672,6 +680,243 @@ static void test_unfinished(VM *vm)
     expect(vm, "3\n+\n4", "7");
 }
 
+/* ---- Images ------------------------------------------------------------- */
+
+typedef struct { const char *name, *text; } Source;
+
+/* Build a bundle for the firmware; NULL and a message in `out` if refused.
+ * The result is in read-only memory, like flash. */
+static const uint8_t *build(const Source *files, size_t n, bool with_source, size_t *size)
+{
+    Builder b = {.vm = new_vm(1 << 20, 65536)};
+    uint8_t *image = NULL, *flash = NULL;
+    bool ok = true;
+    for (size_t i = 0; ok && i < n; i++) ok = build_add(&b, files[i].name, files[i].text, strlen(files[i].text));
+    if (ok && build_compile(&b) && build_image(&b, with_source, &image, size)) {
+        flash = mmap(NULL, *size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        memcpy(flash, image, *size);
+        mprotect(flash, *size, PROT_READ);
+    } else {
+        snprintf(out, sizeof out, "%s", b.error);
+    }
+    free(image);
+    vm_delete(b.vm);
+    build_free(&b);
+    return flash;
+}
+
+static const Source app[] = {
+    {"Knee.st", "class: Knee\nsuperclass: Leg\nvariables: lock\n\nclass >> initialize\n    Log := Log , 'knee '\n\n"
+                "lock: x\n    lock := x\n\nlock\n    ^lock\n"},
+    {"Main.st", "class: Main\nsuperclass: Object\nglobals: Log Shared\n\n\"A comment\n\nat the margin\"\n\n"
+                "class >> start\n    Log := Log , 'start'.\n    Shared at: 1 put: 'changed'\n\nclass >> words\n    ^#('one' 'two')"},
+    {"SmallInteger.st", "extend: SmallInteger\r\n\r\ntripled ^self * 3\r\n"},
+    {"Leg.st", "class: Leg\nsuperclass: Object\nvariables: angle\n\nclass >> initialize\n    Log := 'leg '.\n    Shared := #(1 2 3) , #()\n\n"
+               "angle\n    ^angle\n\nangle: a\n    \"it's \xc3\xa9t\xc3\xa9, \\\\ | ~\"\n    angle := a\n\n+ other\n    ^angle + other angle\n"},
+};
+
+static void test_app(bool copy)
+{
+    static const char *const checks_[][2] = {
+        {"Log", "'leg knee start'"}, {"Shared", "('changed' 2 3)"}, {"3 tripled", "9"},
+        {"k := Knee new. k angle: 4; lock: 5. {k angle. k lock}", "(4 5)"}, {"(k + k)", "8"},
+        /* Source */
+        {"(Leg >> #angle) source", "'angle\n    ^angle'"}, {"(Leg >> #+) source", "'+ other\n    ^angle + other angle'"},
+        {"(Leg >> #angle:) source size", "48"}, {"(Leg >> #angle:) source copyFrom: 10 to: 22", "'    \"it''s \xc3\xa9t'"},
+        {"(Main class >> #start) source size > 50", "true"}, {"(SmallInteger >> #tripled) source", "'tripled ^self * 3'"},
+        {"(Object >> #isNil) source", "'isNil\n    ^false'"}, {"(SmallInteger >> #+) source", "nil"}, {"Knee >> #angle", "!does not define this method"},
+        {"Leg >> #angle", "Leg>>#angle"}, {"Knee selectors size", "2"},
+        /* Changing things that are in flash */
+        {"Leg compile: 'angle ^angle * 10'. k angle", "40"}, {"(Leg >> #angle) source", "nil"}, {"3 tripled", "9"},
+        {"SmallInteger compile: 'tripled ^0'. 3 tripled", "0"}, {"Object compile: 'isNil ^7'. 3 isNil", "7"},
+        {"Object compile: 'isNil ^false'. 3 isNil", "false"},
+        {"Main words at: 1 put: 'uno'. Main words", "('uno' 'two')"}, {"(Main words at: 2) at: 1 put: $T. Main words", "('uno' 'Two')"},
+        {"Smalltalk garbageCollect. Main words", "('uno' 'Two')"},
+        {"w := Main words. o := Object new. w become: o. {Main words class. o}", "(Object ('uno' 'Two'))"},
+        {"w := o := nil. Smalltalk garbageCollect. Main words", "an Object"},
+        /* Changing a class in flash that has instances */
+        {"Object subclass: #Leg instanceVariableNames: 'speed angle'. {k angle. k lock}", "(40 5)"}, {"k + k", "44"},
+        {"Object subclass: #Leg instanceVariableNames: ''. k lock", "5"}, {"k angle", "!instance variable that was removed"},
+        {"Object subclass: #Array", "!part of the system"}, {"#brandNew size + 'x' size", "9"},
+        {"1 to: 3000 do: [:i | i printString asSymbol]", "1"},
+    };
+    size_t size;
+    const uint8_t *image = build(app, sizeof app / sizeof app[0], true, &size);
+    check(image != NULL, "the application builds");
+    if (!image) return;
+    VM *vm = new_vm(256 * 1024, 8192);
+    check(vm_load(vm, image, size), vm->error);
+    check(gc_check(vm) && vm->heap_used == 0, "loading takes no heap");
+    if (copy) check(vm_copy_classes(vm) && vm->heap_used > 2 * C_COUNT * CLASS_SIZE * sizeof(oop), "classes copied to RAM");
+    expect(vm, "Log", "nil"); /* a safe boot runs nothing */
+    nout = 0;
+    check(vm_start(vm) && nout == 0, "the application starts");
+    for (size_t i = 0; i < sizeof checks_ / sizeof checks_[0]; i++) expect(vm, checks_[i][0], checks_[i][1]);
+    vm_delete(vm);
+
+    /* The next boot knows nothing of all that. */
+    vm = new_vm(20 * 1024, 2048);
+    check(vm_load(vm, image, size) && vm_start(vm), "start again");
+    expect(vm, "Main words", "('one' 'two')");
+    expect(vm, "Knee new angle: 3; angle", "3");
+    expect(vm, "k", "!undeclared");
+    vm_delete(vm);
+    munmap((void *)(uintptr_t)image, size);
+
+    image = build(app, sizeof app / sizeof app[0], false, &size);
+    vm = new_vm(256 * 1024, 8192);
+    check(image && vm_load(vm, image, size) && vm_start(vm), "without source");
+    expect(vm, "(Leg >> #angle) source", "nil");
+    vm_delete(vm);
+    munmap((void *)(uintptr_t)image, size);
+}
+
+static void test_startup_errors(void)
+{
+    static const Source broken_init[] = {{"A.st", "class: A\nsuperclass: Object\n\nclass >> initialize\n    self zork\n"},
+                                         {"Main.st", "class: Main\nsuperclass: Object\n\nclass >> start\n    Transcript show: 'never'\n"}};
+    static const Source endless[] = {{"Main.st", "class: Main\nsuperclass: Object\n\nclass >> start\n    [Transcript show: 'x'] repeat\n"}};
+    size_t size;
+    const uint8_t *image = build(broken_init, 2, true, &size);
+    VM *vm = new_vm(64 * 1024, 4096);
+    nout = 0;
+    check(image && vm_load(vm, image, size) && !vm_start(vm), "an error in initialize stops the start");
+    check(strstr(out, "A class doesNotUnderstand: #zork\n  in A class>>#initialize") && !strstr(out, "never"), "and is reported");
+    expect(vm, "3 + 4", "7");
+    vm_delete(vm);
+    munmap((void *)(uintptr_t)image, size);
+    image = build(endless, 1, true, &size);
+    vm = new_vm(64 * 1024, 4096);
+    interrupt_after_output = vm;
+    vm->write = capture_and_interrupt;
+    nout = 0;
+    check(image && vm_load(vm, image, size) && !vm_start(vm) && strstr(out, "interrupted"), "start can be interrupted");
+    vm_delete(vm);
+    munmap((void *)(uintptr_t)image, size);
+}
+
+static void expect_refused(const void *image, size_t size, const char *why)
+{
+    VM *vm = new_vm(64 * 1024, 4096);
+    bool ok = vm_load(vm, image, size);
+    snprintf(out, sizeof out, "%s", ok ? "accepted" : vm->error);
+    check(!ok && strstr(vm->error, why), why);
+    expect(vm, "3 + 4", "7"); /* and the firmware still works */
+    vm_delete(vm);
+}
+
+static void test_refusals(void)
+{
+    static const Source a[] = {{"A.st", "class: A\nsuperclass: Object\n\nx ^1\n"}};
+    size_t size, base_size = mst_base_image_size;
+    const uint8_t *image = build(a, 1, true, &size);
+    uint32_t *copy = malloc(size), *base = malloc(base_size);
+    ImageHeader *h = (ImageHeader *)copy, *bh = (ImageHeader *)base;
+#define RESET() memcpy(copy, image, size)
+    RESET(); h->magic++; expect_refused(copy, size, "not a Micro Smalltalk image");
+    RESET(); h->abi++; expect_refused(copy, size, "another version of the VM");
+    RESET(); h->parent++; h->checksum = image_checksum(h); expect_refused(copy, size, "built for other firmware");
+    RESET(); expect_refused(copy, size - 4, "cut short");
+    expect_refused(copy, 10, "not a Micro Smalltalk image");
+    expect_refused(mst_base_image, base_size, "a firmware image, not");
+    uint32_t seed = 7;
+    for (int i = 0; i < 300; i++) { /* any flipped bit */
+        RESET();
+        uint32_t bit = next_random(&seed) % (uint32_t)(size * 8);
+        ((uint8_t *)copy)[bit / 8] ^= (uint8_t)(1u << bit % 8);
+        expect_refused(copy, size, "");
+    }
+    VMConfig cfg = {.heap_bytes = 65536, .ot_entries = 8192, .write = capture};
+    VM *vm = vm_new(&cfg);
+    check(!vm_load(vm, image, size) && strstr(vm->error, "needs the firmware"), "a bundle alone is refused");
+    vm_delete(vm);
+    /* Firmware built from slightly different source is other firmware. */
+    memcpy(base, mst_base_image, base_size);
+    base[base_size / 4 - 1] ^= 1;
+    bh->checksum = image_checksum(bh);
+    vm = vm_new(&cfg);
+    check(vm_load(vm, base, base_size) && !vm_load(vm, image, size) && strstr(vm->error, "other firmware"), "other firmware");
+    vm_delete(vm);
+    free(copy);
+    free(base);
+    munmap((void *)(uintptr_t)image, size);
+}
+
+static void test_build_errors(void)
+{
+    static const char *const cases[][2] = {
+        {"", "needs \"class:\""}, {"class: A\n", "needs \"superclass:\""}, {"class: A\nsuperclass: Zork\n", "Zork is not a class"},
+        {"hello\n", "line 1: expected"}, {"class: A\ncolour: red\n", "line 2: unknown key \"colour\""}, {"class: A\nclass: B\n", "line 2: a second"},
+        {"extend: Object\nvariables: x\n", "cannot change"}, {"extend: Zork\n\nx ^1\n", "Zork is not a class"},
+        {"class: A\nsuperclass: A\n", "inherits from itself"}, {"class: a\nsuperclass: Object\n", "capitalized"},
+        {"class: A\nsuperclass: Object\nvariables: x x\n", "already defined"}, {"class: Array\nsuperclass: Object\n", "part of the system"},
+        {"extend: Object\n\n  x ^1\n", "line 3: a method must start at the left margin"}, {"extend: Object\n\nx ^1\n\nx ^2\n", "line 5: this method is defined twice"},
+        {"extend: Object\n\nx\n    ^1\n\ny\n    ^self\n        foo: zork\n", "T.st: line 8, column 14: undeclared variable zork"},
+        {"extend: Object\n\n\"never closed\n", "line 3: comment has no closing quote"}, {"extend: Object\n\n\"a\" x\n", "needs its own line"},
+        {"extend: Object\n\nx\n    ^(\n", "T.st: line 4, column 7: expression expected"}, {"extend: Object\n\nx\n    ^'one\ntwo'\n", "no closing quote"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        size_t size;
+        const uint8_t *image = build(&(Source){"T.st", cases[i][0]}, 1, true, &size);
+        check(!image && strncmp(out, "T.st: ", 6) == 0 && strstr(out, cases[i][1]), cases[i][1]);
+    }
+    static const Source loop[] = {{"A.st", "class: A\nsuperclass: B\n"}, {"B.st", "class: B\nsuperclass: A\n"}};
+    static const Source twice[] = {{"A.st", "class: A\nsuperclass: Object\n"}, {"B.st", "class: A\nsuperclass: Object\n"}};
+    size_t size;
+    check(!build(loop, 2, true, &size) && strstr(out, "inherits from itself"), "a loop of classes");
+    check(!build(twice, 2, true, &size) && strstr(out, "already defined in A.st"), "a class in two files");
+}
+
+static char *read_all(const char *path, size_t *n)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    char *s = malloc(1 << 20);
+    *n = fread(s, 1, 1 << 20, f);
+    fclose(f);
+    return s;
+}
+
+/* Build the firmware from lib/ in this process, so the sanitizers see it. */
+static void test_firmware(int nfiles, char **files)
+{
+    VMConfig cfg = {.heap_bytes = 1 << 20, .ot_entries = 65536, .gc_stress = stress, .write = capture};
+    Builder b = {.vm = vm_new(&cfg)};
+    check(vm_bootstrap(b.vm), "bootstrap");
+    for (int i = 0; i < nfiles; i++) {
+        size_t n;
+        char *text = read_all(files[i], &n);
+        check(text && build_add(&b, files[i], text, n), files[i]);
+        free(text);
+    }
+    uint8_t *image = NULL;
+    size_t size = 0;
+    check(build_compile(&b), b.error);
+    check(gc_check(b.vm) && build_image(&b, true, &image, &size), "firmware image");
+    if (!stress) check(size == mst_base_image_size && memcmp(image, mst_base_image, size) == 0, "building is repeatable");
+    VM *vm = vm_new(&cfg);
+    check(vm_load(vm, image, size), vm->error);
+    expect(vm, "(#(3 1 2) collect: [:x | x squared]) , {'ok' reversed}", "(9 1 4 'ko')");
+    test_hierarchy(vm);
+    for (size_t i = 0; i < b.nmethods; i++) {
+        oop s = method_source(vm, b.methods[i].method);
+        check(s != OOP_NIL && om_size(vm, s) == b.methods[i].length && memcmp(om_bytes(vm, s), b.methods[i].source, b.methods[i].length) == 0,
+              "source survives packing");
+    }
+    check(b.nmethods > 90, "the library has methods");
+    vm_delete(vm);
+    vm_delete(b.vm);
+    build_free(&b);
+    free(image);
+    for (uint32_t heap = 0; heap < 30000; heap += stress ? 7001 : 503) { /* too small, at every stage */
+        cfg.heap_bytes = heap;
+        vm = vm_new(&cfg);
+        bool ok = vm_bootstrap(vm);
+        check(ok || strstr(vm->error, "out of memory"), "bootstrap runs out of memory cleanly");
+        vm_delete(vm);
+    }
+}
+
 static void test_snippets(void)
 {
     VM *vm = new_vm(256 * 1024, 8192);
@@ -691,12 +936,14 @@ static void test_snippets(void)
     vm_delete(vm);
 }
 
-/* test_vm section [normal|stress] [fuzz rounds] [fuzz seed]. Sections are
+/* test_vm section [normal|stress|copied] [fuzz rounds] [fuzz seed]
+ * test_vm image [normal|stress] lib/...st Sections are
  * independent, so the Makefile runs them side by side. */
 int main(int argc, char **argv)
 {
     const char *section = argc > 1 ? argv[1] : "";
     stress = argc > 2 && strcmp(argv[2], "stress") == 0;
+    copied = argc > 2 && strcmp(argv[2], "copied") == 0;
     if (strcmp(section, "snippets") == 0) {
         test_snippets();
     } else if (strcmp(section, "gc") == 0) {
@@ -717,14 +964,21 @@ int main(int argc, char **argv)
         vm_delete(vm);
         for (uint32_t seed = 1; seed <= (stress ? 1 : 8); seed++) test_changes(stress ? 40 : 200, seed);
         if (!stress) test_change_without_room();
+    } else if (strcmp(section, "image") == 0) {
+        test_app(false);
+        test_app(true);
+        test_startup_errors();
+        if (!stress) test_refusals();
+        test_build_errors();
+        test_firmware(argc - 3, argv + 3);
     } else if (strcmp(section, "exhaustion") == 0) {
         test_exhaustion();
     } else if (strcmp(section, "fuzz") == 0) {
         test_fuzz(argc > 3 ? atoi(argv[3]) : 100000, argc > 4 ? (uint32_t)atoi(argv[4]) : 12345);
     } else {
-        fprintf(stderr, "usage: %s snippets|gc|changes|exhaustion|fuzz [normal|stress] [rounds] [seed]\n", argv[0]);
+        fprintf(stderr, "usage: %s snippets|gc|changes|image|exhaustion|fuzz [normal|stress|copied] [rounds] [seed]\n", argv[0]);
         return 2;
     }
-    printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : "", checks, failures);
+    printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : copied ? " (copied)" : "", checks, failures);
     return failures != 0;
 }

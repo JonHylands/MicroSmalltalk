@@ -242,12 +242,10 @@ static void check_field(VM *vm, oop o, uint32_t i)
         vm_error(vm, "this method uses an instance variable that was removed");
 }
 
-oop vm_run(VM *vm, oop method, oop receiver)
+/* Run until the bottom frame returns. */
+static oop interpret(VM *vm)
 {
-    MethodInfo mi = method_info(vm, method);
-    push(vm, receiver);
-    activate(vm, method, &mi);
-
+    MethodInfo mi;
     /* Cached from the top frame. Reloaded after anything that can switch
      * frames or allocate, because allocation can move method bodies. */
     Frame *f;
@@ -280,7 +278,16 @@ oop vm_run(VM *vm, oop method, oop receiver)
         case OP_PUSH_TEMP: PUSH(temps[*ip++]); break;
         case OP_STORE_TEMP: temps[*ip++] = TOP; break;
         case OP_PUSH_GLOBAL: PUSH(om_get(vm, lits[*ip++], ASSOC_VALUE)); break;
-        case OP_STORE_GLOBAL: om_store(vm, lits[*ip++], ASSOC_VALUE, TOP); break;
+        case OP_STORE_GLOBAL: {
+            oop assoc = lits[*ip++];
+            if (!om_in_ram(vm, assoc >> 2)) {
+                SAVE();
+                om_unshare(vm, assoc);
+                LOAD();
+            }
+            om_store(vm, assoc, ASSOC_VALUE, TOP);
+            break;
+        }
         case OP_DUP: { oop t = TOP; PUSH(t); break; }
         case OP_POP: vm->sp--; break;
         case OP_SEND: {
@@ -321,9 +328,17 @@ oop vm_run(VM *vm, oop method, oop receiver)
         case OP_PUSH_FIELD: case OP_STORE_FIELD: {
             oop self = vm->stack[f->base];
             check_field(vm, self, *ip);
-            if (ip[-1] == OP_PUSH_FIELD) PUSH(om_get(vm, self, *ip));
-            else om_store(vm, self, *ip, TOP);
-            ip++;
+            uint32_t field = *ip++;
+            if (ip[-2] == OP_PUSH_FIELD) {
+                PUSH(om_get(vm, self, field));
+                break;
+            }
+            if (!om_in_ram(vm, self >> 2)) {
+                SAVE();
+                om_unshare(vm, self);
+                LOAD();
+            }
+            om_store(vm, self, field, TOP);
             break;
         }
         case OP_MAKE_ARRAY: {
@@ -408,4 +423,19 @@ oop vm_run(VM *vm, oop method, oop receiver)
         default: vm_error(vm, "bad bytecode %u", ip[-1]);
         }
     }
+}
+
+oop vm_run(VM *vm, oop method, oop receiver)
+{
+    MethodInfo mi = method_info(vm, method);
+    push(vm, receiver);
+    activate(vm, method, &mi);
+    return interpret(vm);
+}
+
+oop vm_perform(VM *vm, oop receiver, oop selector)
+{
+    push(vm, receiver);
+    send(vm, class_of(vm, receiver), selector, 0);
+    return vm->nframes ? interpret(vm) : vm->stack[vm->sp - 1]; /* it may have been a primitive */
 }

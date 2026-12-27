@@ -1,19 +1,36 @@
 CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror
-CORE = src/objmem.c src/gc.c src/interp.c src/prims.c src/compiler.c src/print.c src/prelude.c src/classes.c src/bootstrap.c
+# The VM itself, as it runs on a chip
+CORE = src/objmem.c src/gc.c src/interp.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c
+# Added on the host, to build images
+HOST = src/bootstrap.c tools/build.c
+HEADERS = src/vm.h tools/build.h
+LIB = $(sort $(wildcard lib/*.st))
+SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst
+all: build/mst build/legs.img
 
-build/mst: $(CORE) src/main_linux.c src/vm.h Makefile
+build/mstc: $(CORE) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
-	$(CC) $(WARN) -O2 -g $(CORE) src/main_linux.c -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HOST) tools/mstc.c -o $@
 
-build/test_vm: $(CORE) tests/test_vm.c src/vm.h Makefile
-	@mkdir -p build
-	$(CC) $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all $(CORE) tests/test_vm.c -o $@
+# The firmware image: the base classes, ready to run from flash
+build/base.img: build/mstc $(LIB)
+	./build/mstc -o $@ $(LIB)
+build/base_image.c: build/mstc $(LIB)
+	@./build/mstc -c -o $@ $(LIB) > /dev/null
+
+build/mst: $(CORE) src/main_linux.c build/base_image.c $(HEADERS) Makefile
+	$(CC) $(WARN) -O2 -g $(CORE) src/main_linux.c build/base_image.c -o $@
+
+build/legs.img: build/mstc build/base.img $(wildcard examples/legs/*.st)
+	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/legs/*.st))
+
+build/test_vm: $(CORE) $(HOST) tests/test_vm.c build/base_image.c $(HEADERS) Makefile
+	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HOST) tests/test_vm.c build/base_image.c -o $@
 
 # Independent sections, run side by side by "make test".
-SECTIONS = snippets gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -25,6 +42,12 @@ run-snippets run-gc run-changes run-exhaustion: run-%: build/test_vm
 	@./build/test_vm $*
 run-snippets-stress run-gc-stress run-changes-stress run-exhaustion-stress: run-%-stress: build/test_vm
 	@./build/test_vm $* stress
+run-snippets-copied run-changes-copied: run-%-copied: build/test_vm
+	@./build/test_vm $* copied
+run-image: build/test_vm
+	@./build/test_vm image normal $(LIB)
+run-image-stress: build/test_vm
+	@./build/test_vm image stress $(LIB)
 run-fuzz-stress: build/test_vm
 	@./build/test_vm fuzz stress 5000 99
 run-fuzz-1 run-fuzz-2 run-fuzz-3 run-fuzz-4: run-fuzz-%: build/test_vm

@@ -1,4 +1,4 @@
-/* The compiler: a tokenizer and a one-pass recursive-descent parser that
+/* The compiler: a tokenizer and a recursive-descent parser that
  * emits bytecodes as it goes. There is no syntax tree.
  *
  * It reads the source twice. The first pass only finds out which variables
@@ -101,7 +101,7 @@ static _Noreturn void error_at(Compiler *c, const char *where, const char *fmt, 
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
-    int line = 1, column = 1;
+    int line = 1 + c->vm->line_offset, column = 1;
     for (const char *p = c->lx.src; p < where; p++) {
         column++;
         if (*p == '\n') { line++; column = 1; }

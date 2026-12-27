@@ -1,0 +1,4 @@
+extend: Class
+
+name
+    ^name

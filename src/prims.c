@@ -66,6 +66,7 @@ PRIM(p_atPut)
     if (!check_index(vm, args, &i)) return false;
     oop cls = class_of(vm, args[0]), v = args[2];
     if (cls == vm->cls[C_Symbol]) FAIL("symbols cannot be modified");
+    om_unshare(vm, args[0]);
     if (om_format(vm, args[0]) == FMT_POINTERS) {
         om_store(vm, args[0], i, v);
     } else if (is_byte_array(vm, args[0])) {
@@ -88,6 +89,9 @@ PRIM(p_become)
             class_of(vm, o) == vm->cls[C_Symbol])
             FAIL("the system relies on this object, so it cannot become another");
     }
+    /* The collector counts on every object in flash being permanent. */
+    om_unshare(vm, args[0]);
+    om_unshare(vm, args[1]);
     uint8_t *body = vm->ot[args[0] >> 2];
     vm->ot[args[0] >> 2] = vm->ot[args[1] >> 2];
     vm->ot[args[1] >> 2] = body;
@@ -344,6 +348,28 @@ PRIM(p_compile)
     ANSWER(om_get(vm, m, METHOD_SELECTOR));
 }
 
+PRIM(p_methodAt)
+{
+    if (class_of(vm, args[1]) != vm->cls[C_Symbol]) FAIL("argument must be a Symbol");
+    oop dict = om_get(vm, args[0], CLASS_METHODS);
+    oop m = dict == OOP_NIL ? OOP_NONE : idict_get(vm, dict, args[1]);
+    if (m == OOP_NONE) FAIL("the class does not define this method itself");
+    ANSWER(m);
+}
+
+/* The selectors a class defines itself. */
+PRIM(p_selectors)
+{
+    oop dict = om_get(vm, args[0], CLASS_METHODS);
+    uint32_t n = dict == OOP_NIL ? 0 : (uint32_t)oop_int(om_get(vm, dict, 0)), k = 0;
+    oop a = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, n);
+    for (uint32_t i = 1; k < n; i += 2)
+        if (om_get(vm, dict, i) != OOP_NIL) om_store(vm, a, k++, om_get(vm, dict, i));
+    ANSWER(a);
+}
+
+PRIM(p_source) { ANSWER(method_source(vm, args[0])); }
+
 /* ---- Blocks ------------------------------------------------------------ */
 
 #define VALUE(name, argc) PRIM(name) { (void)args; (void)result; activate_block(vm, argc); return true; }
@@ -443,6 +469,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Behavior, "compile:", p_compile},
     {C_Class, "subclass:", p_subclassKeeping},
     {C_Class, "subclass:instanceVariableNames:", p_subclass},
+    {C_Behavior, ">>", p_methodAt},
+    {C_Behavior, "selectors", p_selectors},
+    {C_CompiledMethod, "source", p_source},
     {C_BlockClosure, "value", p_value0},
     {C_BlockClosure, "value:", p_value1},
     {C_BlockClosure, "value:value:", p_value2},
@@ -459,9 +488,19 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
 
 PrimFn prim_lookup(uint32_t n) { return table[n - 1].fn; }
 
+uint32_t prim_table_hash(uint32_t h)
+{
+    for (uint32_t i = 0; i < NPRIMS; i++) {
+        h = (h ^ table[i].cls) * 16777619u;
+        for (const char *s = table[i].selector; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    return h;
+}
+
 void install_method(VM *vm, oop cls, oop selector, oop method)
 {
     push(vm, method);
+    om_unshare(vm, cls);
     oop dict = om_get(vm, cls, CLASS_METHODS);
     if (dict == OOP_NIL) dict = idict_new(vm);
     vm->sp--;

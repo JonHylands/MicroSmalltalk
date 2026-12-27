@@ -1,0 +1,4 @@
+extend: String
+
+asString
+    ^self

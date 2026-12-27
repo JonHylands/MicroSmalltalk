@@ -148,6 +148,41 @@ typedef enum {
 extern const uint8_t operand_bytes[OP_COUNT];
 extern const char *const special_names[SP_COUNT];
 
+/* ---- Images -------------------------------------------------------------
+ * See image.c. All integers are little-endian; offsets count bytes from the
+ * start of the structure they are in. */
+
+#define IMAGE_MAGIC 0x3154534Du /* MST1 */
+#define IMAGE_VERSION 1
+#define MAX_LAYERS 2
+
+typedef struct { uint32_t index, offset; } ImageEntry;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t abi;      /* image_abi() of the VM it was built with */
+    uint32_t checksum; /* of everything after this field */
+    uint32_t parent;   /* checksum of the firmware image, or 0 */
+    uint32_t size;
+    uint32_t nobjects, ot_used;
+    uint32_t sources;  /* offset of the SourceSection, or 0 */
+    oop cls[C_COUNT], special[SP_COUNT], dnu_selector;
+    oop symbols, globals, boot_list;
+    uint32_t nsymbols;
+} ImageHeader; /* followed by nobjects ImageEntry, then the objects */
+
+typedef struct {
+    uint32_t index;          /* of the method */
+    uint32_t hash;           /* of its source */
+    uint32_t offset, length; /* packed; unpacked */
+} SourceEntry;
+
+typedef struct {
+    uint8_t pairs[128][2]; /* what bytes from 128 up stand for */
+    uint32_t count;
+    SourceEntry entries[]; /* by index */
+} SourceSection;
+
 /* ---- The VM ------------------------------------------------------------ */
 
 #define STACK_OOPS 2048
@@ -179,6 +214,9 @@ typedef struct VM {
     uint32_t ot_used; /* entries from here up have never been used */
     uint32_t ot_free; /* list of entries that are free again; 0 ends it */
     uint32_t ot_live;
+    uint8_t *permanent; /* a bit per entry: is it part of an image? */
+    const ImageHeader *layers[MAX_LAYERS];
+    uint32_t nlayers;
     uint8_t *heap;
     uint32_t heap_size, heap_used;
 
@@ -195,6 +233,7 @@ typedef struct VM {
     oop cls[C_COUNT];
     oop symbols; /* Array used as an open-addressed set */
     uint32_t nsymbols;
+    oop boot_list; /* classes to send initialize, or nil */
     oop globals; /* identity dictionary: Symbol -> Association */
     oop special[SP_COUNT];
     oop dnu_selector; /* #doesNotUnderstand: */
@@ -210,6 +249,7 @@ typedef struct VM {
     oop resend;       /* selector the primitive wants sent instead, */
     uint32_t resend_argc; /* its receiver and arguments being on the stack */
     bool incomplete;  /* the compile error is that the source just stops, */
+    int line_offset;  /* added to line numbers in compile errors */
     bool in_string;   /* and that was inside a string or comment */
     volatile bool interrupt; /* set from outside to stop the running code */
 
@@ -229,6 +269,14 @@ bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries);
 void om_free(VM *vm);
 oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size);
 void om_new_body(VM *vm, oop o, uint32_t size); /* for oops, all nil; the caller checked for room */
+/* Objects of an image stay in flash until they change. Call this before
+ * storing into an object that may not be new. It can collect. */
+void om_unshare(VM *vm, oop o);
+static inline bool om_in_ram(const VM *vm, uint32_t index)
+{
+    return vm->ot[index] >= vm->heap && vm->ot[index] < vm->heap + vm->heap_size;
+}
+static inline bool om_permanent(const VM *vm, uint32_t index) { return (vm->permanent[index / 8] >> index % 8 & 1) != 0; }
 void om_store(VM *vm, oop obj, uint32_t i, oop value);
 void om_set_class(VM *vm, oop obj, oop cls);
 ObjHeader *om_header(const VM *vm, oop o);
@@ -255,17 +303,25 @@ oop idict_put(VM *vm, oop dict, oop key, oop value); /* returns the dict, which 
 /* gc.c */
 void gc_collect(VM *vm);
 oop om_next(const VM *vm, oop o); /* walks all objects, from and to OOP_NONE */
+uint32_t object_bytes(const ObjHeader *h);
 bool gc_check(const VM *vm);
 
 /* interp.c */
 _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 MethodInfo method_info(const VM *vm, oop method);
 oop vm_run(VM *vm, oop method, oop receiver);
+oop vm_perform(VM *vm, oop receiver, oop selector);
 void push(VM *vm, oop o);
 oop lookup(VM *vm, oop cls, oop selector); /* OOP_NONE if not understood */
 void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
 void flush_cache(VM *vm);
 bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
+
+/* image.c */
+uint32_t image_abi(void);
+uint32_t image_checksum(const ImageHeader *h);
+bool image_load(VM *vm, const void *data, size_t size); /* false: see vm->error */
+oop method_source(VM *vm, oop method);
 
 /* prims.c
  * A primitive may push a frame instead of setting its result (set
@@ -273,6 +329,7 @@ bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
 uint32_t selector_args(const uint8_t *s, uint32_t n);
 typedef bool (*PrimFn)(VM *vm, const oop *args, oop *result); /* args[0] is the receiver */
 PrimFn prim_lookup(uint32_t n);
+uint32_t prim_table_hash(uint32_t h);
 void install_primitives(VM *vm);
 void install_method(VM *vm, oop cls, oop selector, oop method);
 
@@ -286,11 +343,8 @@ void print_oop(const VM *vm, oop o, Sink sink, void *ctx);
 oop print_string(VM *vm, oop o);
 void class_name(const VM *vm, oop cls, char *buf, size_t size);
 
-/* prelude.c */
-typedef struct { const char *cls, *source; } PreludeMethod;
-extern const PreludeMethod prelude[]; /* ends with a NULL class */
-
 /* classes.c */
+oop find_class(VM *vm, const char *name); /* "Foo" or "Foo class" */
 void define_global(VM *vm, oop name, oop value);
 oop parse_instvars(VM *vm, oop super, const char *s, uint32_t n);
 void init_class(VM *vm, oop cls, oop meta, oop name, oop super, Format fmt, oop instvars);
@@ -299,18 +353,30 @@ void init_class(VM *vm, oop cls, oop meta, oop name, oop super, Format fmt, oop 
 #define MAX_NAMES 512 /* length of a list of instance variable names */
 oop new_class(VM *vm, oop name, oop super, const char *instvars, uint32_t n);
 
-/* bootstrap.c: the API a port uses */
+/* bootstrap.c, only needed on the host */
+bool vm_bootstrap(VM *vm); /* make the kernel classes from nothing */
+
+/* api.c: what a port uses */
 typedef struct {
     uint32_t heap_bytes, ot_entries;
-    bool gc_stress; /* for testing; very slow */
+    bool gc_stress;   /* for testing; very slow */
     void (*write)(void *ctx, const char *s, size_t n);
     void *write_ctx;
 } VMConfig;
 VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
 void vm_delete(VM *vm);
+/* Load the firmware image, then perhaps an application bundle. They must
+ * stay in memory. False if refused, with the reason in vm->error. */
+bool vm_load(VM *vm, const void *image, size_t size);
+/* Optional: copy all classes and method dictionaries to RAM, for speed. */
+bool vm_copy_classes(VM *vm);
+/* Send initialize to the bundle's classes, then start to Main. Errors are
+ * written out. Leave this out for a safe boot. */
+bool vm_start(VM *vm);
 /* These return false on error, with a message in vm->error. A result is
  * only safe until the next allocation. */
 bool vm_eval(VM *vm, const char *src, size_t n, oop *result);
+bool vm_try(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx); /* catch vm_error */
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
 /* One REPL step: evaluate the text, write the result or the error. If the
  * text is unfinished, does nothing and answers REPL_MORE, unless `last`: the
