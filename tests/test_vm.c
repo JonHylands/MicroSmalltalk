@@ -44,7 +44,7 @@ static bool run(VM *vm, const char *src)
     size_t n = strlen(src);
     char *copy = malloc(n ? n : 1);
     memcpy(copy, src, n);
-    bool ok = vm_repl_line(vm, copy, n);
+    bool ok = vm_repl(vm, copy, n, true) == REPL_OK;
     free(copy);
     if (!gc_check(vm)) { printf("heap is damaged after: %s\n", src); exit(1); }
     return ok;
@@ -203,7 +203,7 @@ static const char *const block_snippets[][2] = {
     /* Syntax errors */
     {"[3", "!] expected"}, {"[:x x]", "!| expected after the block arguments"}, {"[: | 3]", "!variable name expected"},
     {"[:x :x | 3]", "!already declared"}, {"3]", "!end of statement expected"}, {"[3)", "!end of statement expected"},
-    {"1 to: 3 do: [:i i]", "!followed by |"}, {"[^3. 4]", "!can never run"}, {"{3}", "!not supported yet"},
+    {"1 to: 3 do: [:i i]", "!followed by |"}, {"[^3. 4]", "!can never run"}, {"{3", "!} expected"},
     /* Classes */
     {"3 class class class", "Metaclass"}, {"Metaclass class class == Metaclass", "true"},
     {"ProtoObject class superclass", "Class"}, {"Object class superclass", "ProtoObject class"},
@@ -224,7 +224,7 @@ static const char *const block_snippets[][2] = {
     {"Knee compile: 'inBlock ^[super angle] value'. (Knee angle: 5) inBlock", "5"},
     {"Knee compile: 'bad ^('", "!expression expected"}, {"Knee compile: 3", "!must be a String"},
     {"Object subclass: #Leg instanceVariableNames: 'angle speed'", "Leg"}, {"(Leg angle: 45) angle", "45"},
-    {"Object subclass: #Leg", "!already exists"}, {"Leg subclass: #Foot instanceVariableNames: 'angle'", "!already defined"},
+    {"Leg subclass: #Foot instanceVariableNames: 'angle'", "!already defined"},
     {"Object subclass: #foot", "!capitalized"}, {"Object subclass: #Foot instanceVariableNames: '3x'", "!bad instance variable"},
     {"String subclass: #Foot instanceVariableNames: 'x'", "!cannot have instance variables"}, {"Leg := 3", "!cannot assign to class"},
     {"(Array subclass: #Tagged instanceVariableNames: 'tag') new: 2", "a Tagged"},
@@ -477,6 +477,14 @@ static void test_exhaustion(void)
 static VM *fuzz_vm;
 static void on_timer(int sig) { (void)sig; if (fuzz_vm) fuzz_vm->interrupt = true; }
 
+static void interrupt_soon(VM *vm)
+{
+    fuzz_vm = vm;
+    signal(SIGALRM, on_timer);
+    struct itimerval once = {{0, 0}, {0, 100000}};
+    setitimer(ITIMER_REAL, &once, NULL);
+}
+
 /* Random token soup: the sanitizers and asserts are the test. */
 static void test_fuzz(int rounds, uint32_t seed)
 {
@@ -485,7 +493,7 @@ static void test_fuzz(int rounds, uint32_t seed)
         "|", "| t |", "+", "-", "*", "//", "\\\\", "=", "==", ",", "->", "at:", "put:", "new:", "Array", "String", "Object", "new",
         "class", "size", "printString", "nil", "true", "self", "hash", "superclass", "name", "asSymbol", "value", "bitShift:",
         "\"c\"", "'", "\"", "16r", "[", "[", "]", "[:i |", "[:i |", "]", "ifTrue:", "ifFalse:", "whileTrue:", "whileTrue", "repeat", "to:", "do:", "timesRepeat:",
-        "ifNil:", "ifNotNil:", "and:", "collect:", "i", "t", "value:", "subclass:", "super", "yourself", "asCharacter", "Transcript", "show:", "Symbol", "key", "asString", "\xc3\xa9",
+        "ifNil:", "ifNotNil:", "and:", "collect:", "i", "t", "value:", "subclass:", "super", "{", "}", "perform:", "with:", "#size", "#at:", "become:", "doesNotUnderstand:", "withArguments:", "yourself", "asCharacter", "Transcript", "show:", "Symbol", "key", "asString", "\xc3\xa9",
     };
     signal(SIGALRM, on_timer);
     struct itimerval tick = {{0, 5000}, {0, 5000}};
@@ -512,8 +520,156 @@ static void test_fuzz(int rounds, uint32_t seed)
     }
     fuzz_vm = NULL;
     vm_delete(vm);
-    check(good > rounds / 100, "some of the fuzz input is valid");
+    check(good > rounds / 200, "some of the fuzz input is valid");
     printf("fuzz: %d of %d lines evaluated without error\n", good, rounds);
+}
+
+static const char *const change_snippets[][2] = {
+    /* { } arrays */
+    {"{}", "()"}, {"{1+1. #a. 'x'}", "(2 #a 'x')"}, {"{1. 2. }", "(1 2)"}, {"{{1}. {}}", "((1) ())"}, {"{[:x | x] value: 3} size", "1"},
+    {"{1. 2} , {3}", "(1 2 3)"}, {"3 > 2 ifTrue: [{1}] ifFalse: [{2}]", "(1)"}, {"{1 2}", "!} expected"}, {"{1. 2) ", "!} expected"},
+    {"| b | b := [:x | {x. x * 2}]. (b value: 3) , (b value: 4)", "(3 6 4 8)"},
+    /* perform: */
+    {"3 perform: #squared", "9"}, {"3 perform: #+ with: 4", "7"}, {"3 perform: #between:and: with: 1 with: 5", "true"},
+    {"3 perform: #between:and: withArguments: #(1 5)", "true"}, {"3 perform: #foo", "!SmallInteger doesNotUnderstand: #foo"},
+    {"3 perform: #+", "!#+ takes 1 argument, not 0"}, {"3 perform: #squared with: 1", "!#squared takes 0 arguments, not 1"},
+    {"3 perform: 'squared'", "!must be a Symbol"}, {"3 perform: #perform:with: with: #+ with: 4", "7"}, {"3 perform: #'' ", "!doesNotUnderstand"},
+    {"[:x | x + 1] perform: #value: with: 4", "5"}, {"(3 perform: #max: with: 9) + 1", "10"},
+    {"3 respondsTo: #squared", "true"}, {"3 respondsTo: #zork", "false"}, {"Array respondsTo: #new:", "true"},
+    /* doesNotUnderstand: */
+    {"Object subclass: #Proxy instanceVariableNames: 'target log'", "Proxy"},
+    {"Proxy compile: 'target: t target := t. log := 0'. Proxy compile: 'log ^log'. "
+     "Proxy compile: 'doesNotUnderstand: m log := log + 1. ^m sendTo: target'", "#doesNotUnderstand:"},
+    {"p := Proxy new target: 10; yourself. p + 5", "15"}, {"p between: 1 and: 20", "true"}, {"p squared", "100"}, {"p log", "3"},
+    {"p zork: 1", "!SmallInteger doesNotUnderstand: #zork:"},
+    {"Proxy compile: 'doesNotUnderstand: m ^{m selector. m arguments. m class}'. p foo: 1 bar: #x", "(#foo:bar: (1 #x) Message)"},
+    {"p foo", "(#foo () Message)"}, {"Proxy compile: 'doesNotUnderstand: m ^super doesNotUnderstand: m'. p foo", "!Proxy doesNotUnderstand: #foo"},
+    {"Proxy compile: 'up ^super nothingLikeThis'. p up", "!Proxy doesNotUnderstand: #nothingLikeThis"},
+    {"3 doesNotUnderstand: 4", "!must be a Message"}, {"3 doesNotUnderstand: Message new", "!no selector"},
+    /* become: */
+    {"a := 'one'. b := Array new: 2. c := {a. b}. a become: b. {a. b. c}", "((nil nil) 'one' ((nil nil) 'one'))"},
+    {"a become: a. a", "(nil nil)"}, {"3 become: 'x'", "!cannot become"}, {"'x' become: nil", "!cannot become"}, {"'x' become: #x", "!cannot become"},
+    {"Array become: String", "!cannot become"}, {"a := Object new. h := a identityHash. b := 'x' , 'y'. a become: b. a identityHash = h", "true"},
+    {"Proxy compile: 'vanish self become: Object new. ^target'. (Proxy new target: 3; yourself) vanish", "!instance variable that was removed"},
+    {"Proxy compile: 'vanish self become: ''abcdefghijkl'' copy. ^log'. Proxy new vanish", "!doesNotUnderstand: #copy"},
+    {"Proxy compile: 'vanish self become: (String new: 40). log := 3'. Proxy new vanish", "!instance variable that was removed"},
+    /* Changing a class */
+    {"Object subclass: #Leg instanceVariableNames: 'angle'", "Leg"},
+    {"Leg compile: 'angle ^angle'. Leg compile: 'angle: a angle := a'. l := Leg new. l angle: 30. l angle", "30"},
+    {"Leg subclass: #Knee instanceVariableNames: 'lock'", "Knee"},
+    {"Knee compile: 'lock ^lock'. Knee compile: 'lock: x lock := x'. k := Knee new. k angle: 5; lock: 7. {k angle. k lock}", "(5 7)"},
+    {"g := [k lock + k angle]. was := Leg. Object subclass: #Leg instanceVariableNames: 'speed angle'", "Leg"},
+    {"was == Leg", "true"}, {"{l angle. k angle. k lock. g value}", "(30 5 7 12)"},
+    {"Leg compile: 'speed ^speed'. Leg compile: 'speed: s speed := s'. l speed", "nil"}, {"l speed: 9. k speed: 8. {l speed. l angle. k speed. k lock}", "(9 30 8 7)"},
+    {"Object subclass: #Leg instanceVariableNames: 'speed'. {l speed. k speed. k lock}", "(9 8 7)"}, {"l angle", "!instance variable that was removed"},
+    {"l angle: 3", "!instance variable that was removed"}, {"Object subclass: #Leg instanceVariableNames: 'speed angle'. l speed", "9"},
+    {"l angle", "!instance variable that was removed"}, {"Leg compile: 'angle ^angle'. l angle", "nil"},
+    /* Changing the superclass */
+    {"Object subclass: #Part instanceVariableNames: 'id'. #ok", "#ok"}, {"Part compile: 'id ^id'. Part compile: 'id: i id := i'. Part class compile: 'make ^self new id: 1; yourself'", "#make"},
+    {"Part subclass: #Leg instanceVariableNames: 'speed angle'. k id: 77. {k id. k speed. k lock}", "(77 8 7)"}, {"Knee make id", "1"}, {"Leg superclass", "Part"},
+    {"Leg class superclass", "Part class"}, {"Object subclass: #Leg instanceVariableNames: 'speed angle'. {k speed. k lock}", "(8 7)"}, {"k id", "!doesNotUnderstand: #id"},
+    {"k speed: 8; lock: 7. Object subclass: #Leg. {k speed. k lock}", "(8 7)"}, {"Part subclass: #Leg. {k id. k speed. k lock}", "(nil 8 7)"},
+    {"Object subclass: #Leg. {k speed. k lock}", "(8 7)"}, {"Object subclass: #Fresh. Smalltalk class", "SystemDictionary"},
+    /* What is refused, leaving everything as it was */
+    {"Object subclass: #Leg instanceVariableNames: 'speed lock'", "!already defined in subclass Knee"}, {"Knee subclass: #Leg", "!cannot inherit from itself"},
+    {"Leg subclass: #Leg", "!cannot inherit from itself"}, {"Object subclass: #Array", "!part of the system"}, {"Array subclass: #Leg", "!has instances"},
+    {"Object subclass: #Leg instanceVariableNames: 'a a'", "!already defined"}, {"{k speed. k lock}", "(8 7)"},
+    /* The class of a running method and an indexed class */
+    {"Leg compile: 'grow | t | t := speed. Object subclass: #Leg instanceVariableNames: ''x y speed angle''. ^{t. speed}'. k grow", "(8 8)"},
+    {"Array subclass: #Row instanceVariableNames: 'tag'. #ok", "#ok"}, {"Row compile: 'tag: t tag := t'. r := (Row new: 3) tag: 5; at: 1 put: 6; at: 3 put: 8; yourself. #ok", "#ok"},
+    {"Array subclass: #Row instanceVariableNames: 'a b tag'. {r size. r at: 1. r at: 2. r at: 3}", "(3 6 nil 8)"}, {"Row compile: 'tag ^tag'. r tag", "5"},
+    {"Array subclass: #Row. r tag", "5"}, {"Array subclass: #Row instanceVariableNames: ''. {r size. r at: 1. r at: 3}", "(3 6 8)"},
+    {"l := k := r := g := nil. Smalltalk garbageCollect. Array subclass: #Leg. (Leg new: 2) size", "2"},
+};
+
+/* Change two related classes at random, and compare objects and methods
+ * with a model after every step. */
+#define NAMES 6
+static uint32_t next_random(uint32_t *seed) { return (*seed = *seed * 1664525u + 1013904223u) >> 12; }
+static void test_changes(int steps, uint32_t seed)
+{
+    VM *vm = new_vm(96 * 1024, 4096);
+    bool present[2][NAMES] = {{0}}, method_ok[2][NAMES] = {{0}}, compiled[2][NAMES] = {{0}};
+    int value[2][NAMES] = {{0}}; /* of one object; 0 stands for nil */
+    char src[400], want[40];
+    run(vm, "Object subclass: #A");
+    run(vm, "A subclass: #B");
+    run(vm, "o := B new");
+    for (int step = 1; step <= steps; step++) {
+        int c = (int)(next_random(&seed) & 1), order[NAMES];
+        bool now[NAMES];
+        for (int i = 0; i < NAMES; i++) order[i] = i;
+        for (int i = NAMES - 1; i > 0; i--) {
+            int k = (int)(next_random(&seed) % (uint32_t)(i + 1)), t = order[i];
+            order[i] = order[k];
+            order[k] = t;
+        }
+        int n = sprintf(src, "%s subclass: #%c instanceVariableNames: '", c ? "A" : "Object", c ? 'B' : 'A');
+        for (int i = 0; i < NAMES; i++) {
+            int v = order[i];
+            now[v] = next_random(&seed) % 3 != 0;
+            if (now[v]) n += sprintf(src + n, "%c%d ", c ? 'b' : 'a', v);
+        }
+        sprintf(src + n, "'");
+        expect(vm, src, c ? "B" : "A");
+        for (int v = 0; v < NAMES; v++) {
+            if (!now[v]) { value[c][v] = 0; method_ok[c][v] = false; }
+            present[c][v] = now[v];
+        }
+        for (int k = 0; k < 2; k++) for (int v = 0; v < NAMES; v++) {
+            char name[4] = {k ? 'b' : 'a', (char)('0' + v), 0};
+            if (present[k][v] && next_random(&seed) % 4 == 0) {
+                snprintf(src, sizeof src, "%c compile: '%s ^[%s] value'. %c compile: '%s: x %s := x'. o %s: %d. 0",
+                         k ? 'B' : 'A', name, name, k ? 'B' : 'A', name, name, name, step);
+                expect(vm, src, "0");
+                value[k][v] = step;
+                method_ok[k][v] = compiled[k][v] = true;
+            }
+            if (!compiled[k][v]) continue;
+            snprintf(src, sizeof src, "o %s", name);
+            if (!method_ok[k][v]) snprintf(want, sizeof want, "!was removed");
+            else if (value[k][v]) snprintf(want, sizeof want, "%d", value[k][v]);
+            else snprintf(want, sizeof want, "nil");
+            expect(vm, src, want);
+        }
+    }
+    vm_delete(vm);
+}
+
+/* Too little memory to convert the instances: refused, nothing changed. */
+static void test_change_without_room(void)
+{
+    VM *vm = new_vm(64 * 1024, 8192);
+    run(vm, "Object subclass: #Big instanceVariableNames: 'a b c d e f'");
+    run(vm, "Big compile: 'a: x a := x'. Big compile: 'a ^a'");
+    run(vm, "all := Array new: 900. 1 to: 900 do: [:i | all at: i put: (Big new a: i; yourself)]");
+    expect(vm, "Object subclass: #Big instanceVariableNames: 'z a b c d e f'", "!no room to convert");
+    expect(vm, "all inject: 0 into: [:s :each | s + each a]", "405450");
+    run(vm, "all := all copyFrom: 1 to: 300");
+    expect(vm, "Object subclass: #Big instanceVariableNames: 'z a b c d e f'", "Big");
+    expect(vm, "all inject: 0 into: [:s :each | s + each a]", "45150");
+    vm_delete(vm);
+}
+
+static void test_unfinished(VM *vm)
+{
+    static const struct { const char *src; ReplStatus status; bool in_string; } cases[] = {
+        {"3 +", REPL_MORE, false}, {"(3", REPL_MORE, false}, {"[:x |", REPL_MORE, false}, {"[:x | x", REPL_MORE, false},
+        {"#(1 2", REPL_MORE, false}, {"#[1", REPL_MORE, false}, {"{1.", REPL_MORE, false}, {"{1", REPL_MORE, false}, {"x :=", REPL_MORE, false},
+        {"3 max:", REPL_MORE, false}, {"| a", REPL_MORE, false}, {"'abc", REPL_MORE, true}, {"\"abc", REPL_MORE, true},
+        {"true ifTrue: [", REPL_MORE, false}, {"3 ifTrue: [1] ifFalse:", REPL_MORE, false}, {"#(1 'a", REPL_MORE, true},
+        {"3 4", REPL_ERROR, false}, {"3 )", REPL_ERROR, false}, {"zork", REPL_ERROR, false}, {"3 foo", REPL_ERROR, false},
+        {"Object compile: 'x ^('", REPL_ERROR, false}, {"Object compile: 'x ^''abc'", REPL_ERROR, false}, {"3", REPL_OK, false}, {" \n", REPL_OK, false},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        nout = 0;
+        out[0] = 0;
+        ReplStatus status = vm_repl(vm, cases[i].src, strlen(cases[i].src), false);
+        check(status == cases[i].status && (status != REPL_MORE || (vm->in_string == cases[i].in_string && nout == 0)), cases[i].src);
+        check(vm_repl(vm, cases[i].src, strlen(cases[i].src), true) != REPL_MORE, "the last call always decides");
+    }
+    expect(vm, "#(1 2)\n  collect: [:x |\n    x zork: ]", "!line 3, column 13: expression expected");
+    expect(vm, "3\n+\n4", "7");
 }
 
 static void test_snippets(void)
@@ -548,12 +704,25 @@ int main(int argc, char **argv)
         if (vm) test_gc(vm); /* makes too much garbage for stress mode */
         vm_delete(vm);
         test_pinning();
+    } else if (strcmp(section, "changes") == 0) {
+        VM *vm = new_vm(256 * 1024, 8192);
+        for (size_t i = 0; i < sizeof change_snippets / sizeof change_snippets[0]; i++)
+            expect(vm, change_snippets[i][0], change_snippets[i][1]);
+        test_hierarchy(vm);
+        test_unfinished(vm);
+        /* A chain of perform: must not use up the C stack. */
+        run(vm, "e := Array new: 2. e at: 1 put: #perform:withArguments:; at: 2 put: e");
+        interrupt_soon(vm);
+        expect(vm, "3 perform: #perform:withArguments: withArguments: e", "!interrupted");
+        vm_delete(vm);
+        for (uint32_t seed = 1; seed <= (stress ? 1 : 8); seed++) test_changes(stress ? 40 : 200, seed);
+        if (!stress) test_change_without_room();
     } else if (strcmp(section, "exhaustion") == 0) {
         test_exhaustion();
     } else if (strcmp(section, "fuzz") == 0) {
         test_fuzz(argc > 3 ? atoi(argv[3]) : 100000, argc > 4 ? (uint32_t)atoi(argv[4]) : 12345);
     } else {
-        fprintf(stderr, "usage: %s snippets|gc|exhaustion|fuzz [normal|stress] [rounds] [seed]\n", argv[0]);
+        fprintf(stderr, "usage: %s snippets|gc|changes|exhaustion|fuzz [normal|stress] [rounds] [seed]\n", argv[0]);
         return 2;
     }
     printf("%s%s: %d checks, %d failures\n", section, stress ? " (stress)" : "", checks, failures);

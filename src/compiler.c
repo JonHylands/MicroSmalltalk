@@ -5,11 +5,13 @@
  * are captured by blocks, because code that uses a variable can come before
  * the block that captures it. The second pass generates the code.
  *
- * thisContext, floats and { } arrays are reported as not supported yet.
+ * thisContext and floats are reported as not supported yet.
  */
 #include "vm.h"
 
 #include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #define MAX_CODE 2048
@@ -40,6 +42,7 @@ typedef struct {
     uint32_t len;
     int32_t value;
     bool operand;    /* the previous token could end an operand */
+    bool unclosed;   /* ran into the end inside a string or comment */
     bool in_literal; /* inside #( ), where -3 and at:put: read differently */
 } Lexer;
 
@@ -89,9 +92,29 @@ typedef struct {
 } Compiler;
 
 /* Report a compile error at a source position. */
-#define ERROR_AT(c, where, fmt, ...) \
-    vm_error((c)->vm, "column %d: " fmt, (int)((where) - (c)->lx.src) + 1, ##__VA_ARGS__)
-#define ERROR(c, fmt, ...) ERROR_AT(c, (c)->lx.start, fmt, ##__VA_ARGS__)
+static _Noreturn void error_at(Compiler *c, const char *where, const char *fmt, ...)
+    __attribute__((format(printf, 3, 4)));
+static _Noreturn void error_at(Compiler *c, const char *where, const char *fmt, ...)
+{
+    char text[160], place[40];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    int line = 1, column = 1;
+    for (const char *p = c->lx.src; p < where; p++) {
+        column++;
+        if (*p == '\n') { line++; column = 1; }
+    }
+    if (line == 1) snprintf(place, sizeof place, "column %d", column);
+    else snprintf(place, sizeof place, "line %d, column %d", line, column);
+    /* At the prompt, code that stops too early may just need another line. */
+    c->vm->incomplete = c->vm->nframes == 0 && (c->lx.type == T_END || c->lx.unclosed);
+    c->vm->in_string = c->vm->incomplete && c->lx.unclosed;
+    vm_error(c->vm, "%s: %s", place, text);
+}
+#define ERROR_AT error_at
+#define ERROR(c, ...) error_at(c, (c)->lx.start, __VA_ARGS__)
 
 static bool is_letter(char ch) { return isalpha((unsigned char)ch) || ch == '_'; }
 static bool is_digit(char ch) { return ch >= '0' && ch <= '9'; }
@@ -172,7 +195,7 @@ static void lex_quoted(Compiler *c)
     Lexer *lx = &c->lx;
     lx->text = ++lx->p;
     for (;; lx->p++) {
-        if (lx->p >= lx->end) ERROR(c, "string has no closing quote");
+        if (lx->p >= lx->end) { lx->unclosed = true; ERROR(c, "string has no closing quote"); }
         if (*lx->p != '\'') continue;
         if (peek(lx, 1) != '\'') break;
         lx->p++;
@@ -239,7 +262,7 @@ static void advance(Compiler *c)
         if (peek(lx, 0) != '"') break;
         lx->start = lx->p++;
         while (lx->p < lx->end && *lx->p != '"') lx->p++;
-        if (lx->p >= lx->end) ERROR(c, "comment has no closing quote");
+        if (lx->p >= lx->end) { lx->unclosed = true; ERROR(c, "comment has no closing quote"); }
         lx->p++;
     }
     lx->start = lx->text = lx->p;
@@ -788,6 +811,23 @@ done:
 
 /* ---- Expressions ------------------------------------------------------- */
 
+/* { a. b. c } evaluates each expression and collects the values. */
+static void brace_array(Compiler *c)
+{
+    uint32_t n = 0;
+    advance(c);
+    while (c->lx.type != T_RBRACE) {
+        expression(c);
+        n++;
+        if (c->lx.type == T_PERIOD) advance(c);
+        else if (c->lx.type != T_RBRACE) ERROR(c, "} expected");
+    }
+    emit(c, OP_MAKE_ARRAY);
+    emit(c, n); /* the limit on stack depth keeps n below 256 */
+    c->fn.depth -= n;
+    grew(c);
+}
+
 static void primary(Compiler *c)
 {
     switch (c->lx.type) {
@@ -804,7 +844,7 @@ static void primary(Compiler *c)
         if (c->lx.type != T_RPAREN) ERROR(c, ") expected");
         break;
     case T_LBRACKET: block(c); break;
-    case T_LBRACE: ERROR(c, "{ } arrays are not supported yet");
+    case T_LBRACE: brace_array(c); break;
     case T_END: ERROR(c, "expression expected, but the code ends here");
     default: ERROR(c, "expression expected");
     }

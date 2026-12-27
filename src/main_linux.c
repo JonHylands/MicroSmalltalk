@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "vm.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,22 +47,43 @@ int main(int argc, char **argv)
         return 1;
     }
     running = vm;
-    struct sigaction action = {.sa_handler = on_interrupt, .sa_flags = SA_RESTART};
+    struct sigaction action = {.sa_handler = on_interrupt, .sa_flags = 0};
     if (isatty(STDIN_FILENO)) sigaction(SIGINT, &action, NULL);
     bool tty = isatty(STDIN_FILENO), ok = true;
     if (tty)
         printf("Micro Smalltalk. Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
                vm->heap_used / 1024, vm->heap_size / 1024, vm->ot_used, vm->ot_size);
 
-    char *line = NULL;
-    size_t size = 0;
+    /* `text` collects lines until they make complete code. An empty line
+     * gives up, except inside a string, where it may belong. Ctrl-C always
+     * does. */
+    char *line = NULL, *text = NULL;
+    size_t size = 0, len = 0;
     for (;;) {
-        if (tty) fputs("st> ", stdout);
+        if (tty) fputs(len ? "... " : "st> ", stdout);
         fflush(stdout);
+        errno = 0;
         ssize_t n = getline(&line, &size, stdin);
+        if (n < 0 && errno == EINTR) {
+            clearerr(stdin);
+            puts("");
+            len = 0;
+            continue;
+        }
         if (n < 0) break;
-        if (!vm_repl_line(vm, line, (size_t)n)) ok = false;
+        char *grown = realloc(text, len + (size_t)n);
+        if (!grown) { fputs("line too long\n", stderr); break; }
+        text = grown;
+        memcpy(text + len, line, (size_t)n);
+        len += (size_t)n;
+        bool blank = strspn(line, " \t\r\n") == (size_t)n;
+        ReplStatus status = vm_repl(vm, text, len, blank && !vm->in_string);
+        if (status == REPL_MORE) continue;
+        if (status == REPL_ERROR) ok = false;
+        len = 0;
     }
+    if (len && vm_repl(vm, text, len, true) == REPL_ERROR) ok = false;
+    free(text);
     if (tty) puts("");
     free(line);
     running = NULL;

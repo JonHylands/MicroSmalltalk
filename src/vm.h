@@ -90,6 +90,9 @@ typedef struct {
     uint32_t nlits, nargs, ntemps, prim, maxstack;
 } MethodInfo;
 
+/* Message fields */
+enum { MESSAGE_SELECTOR, MESSAGE_ARGUMENTS, MESSAGE_SIZE };
+
 /* ---- Well-known classes ------------------------------------------------ */
 
 typedef enum {
@@ -98,7 +101,7 @@ typedef enum {
     C_Association, C_Collection, C_ArrayedCollection, C_Array, C_ByteArray,
     C_String, C_Symbol, C_CompiledMethod, C_BlockClosure, C_Behavior,
     C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
-    C_SystemDictionary,
+    C_SystemDictionary, C_Message,
     C_COUNT
 } ClassIndex;
 
@@ -133,13 +136,16 @@ typedef enum {
     OP_PUSH_BLOCK,   /* args, temps, stack depth, code length (2); code follows */
     OP_JUMP,         /* distance (2) */
     OP_JUMP_TRUE, OP_JUMP_FALSE,  /* distance (2); pops, must be a Boolean */
-    OP_JUMP_NIL, OP_JUMP_NOT_NIL  /* distance (2); pops */
+    OP_JUMP_NIL, OP_JUMP_NOT_NIL, /* distance (2); pops */
+    OP_MAKE_ARRAY,   /* size; pops the elements, pushes the Array */
+    OP_COUNT
 } Opcode;
 
 typedef enum {
     SP_ADD, SP_SUB, SP_MUL, SP_LT, SP_GT, SP_LE, SP_GE, SP_EQ, SP_NE,
     SP_IDENT, SP_FLOORDIV, SP_FLOORMOD, SP_COUNT
 } SpecialSelector;
+extern const uint8_t operand_bytes[OP_COUNT];
 extern const char *const special_names[SP_COUNT];
 
 /* ---- The VM ------------------------------------------------------------ */
@@ -191,6 +197,7 @@ typedef struct VM {
     uint32_t nsymbols;
     oop globals; /* identity dictionary: Symbol -> Association */
     oop special[SP_COUNT];
+    oop dnu_selector; /* #doesNotUnderstand: */
 
     /* The running process */
     oop stack[STACK_OOPS];
@@ -199,6 +206,11 @@ typedef struct VM {
     uint32_t nframes;
     uint32_t last_home_id;
     const char *prim_error;
+    bool prim_done;   /* the primitive has dealt with the stack itself */
+    oop resend;       /* selector the primitive wants sent instead, */
+    uint32_t resend_argc; /* its receiver and arguments being on the stack */
+    bool incomplete;  /* the compile error is that the source just stops, */
+    bool in_string;   /* and that was inside a string or comment */
     volatile bool interrupt; /* set from outside to stop the running code */
 
     /* Global method cache; emptied whenever a method is installed */
@@ -216,6 +228,7 @@ typedef struct VM {
 bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries);
 void om_free(VM *vm);
 oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size);
+void om_new_body(VM *vm, oop o, uint32_t size); /* for oops, all nil; the caller checked for room */
 void om_store(VM *vm, oop obj, uint32_t i, oop value);
 void om_set_class(VM *vm, oop obj, oop cls);
 ObjHeader *om_header(const VM *vm, oop o);
@@ -241,6 +254,7 @@ oop idict_put(VM *vm, oop dict, oop key, oop value); /* returns the dict, which 
 
 /* gc.c */
 void gc_collect(VM *vm);
+oop om_next(const VM *vm, oop o); /* walks all objects, from and to OOP_NONE */
 bool gc_check(const VM *vm);
 
 /* interp.c */
@@ -248,12 +262,15 @@ _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(prin
 MethodInfo method_info(const VM *vm, oop method);
 oop vm_run(VM *vm, oop method, oop receiver);
 void push(VM *vm, oop o);
+oop lookup(VM *vm, oop cls, oop selector); /* OOP_NONE if not understood */
 void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
 void flush_cache(VM *vm);
 bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
 
 /* prims.c
- * A primitive may push a frame instead of setting its result. */
+ * A primitive may push a frame instead of setting its result (set
+ * prim_done), or ask for another message to be sent (set resend too). */
+uint32_t selector_args(const uint8_t *s, uint32_t n);
 typedef bool (*PrimFn)(VM *vm, const oop *args, oop *result); /* args[0] is the receiver */
 PrimFn prim_lookup(uint32_t n);
 void install_primitives(VM *vm);
@@ -273,7 +290,13 @@ void class_name(const VM *vm, oop cls, char *buf, size_t size);
 typedef struct { const char *cls, *source; } PreludeMethod;
 extern const PreludeMethod prelude[]; /* ends with a NULL class */
 
-/* bootstrap.c */
+/* classes.c */
+void define_global(VM *vm, oop name, oop value);
+oop parse_instvars(VM *vm, oop super, const char *s, uint32_t n);
+void init_class(VM *vm, oop cls, oop meta, oop name, oop super, Format fmt, oop instvars);
+/* Defines the class, or changes it if there is one of that name. If instvars
+ * is NULL, an existing class keeps the variables it has. */
+#define MAX_NAMES 512 /* length of a list of instance variable names */
 oop new_class(VM *vm, oop name, oop super, const char *instvars, uint32_t n);
 
 /* bootstrap.c: the API a port uses */
@@ -289,7 +312,10 @@ void vm_delete(VM *vm);
  * only safe until the next allocation. */
 bool vm_eval(VM *vm, const char *src, size_t n, oop *result);
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
-/* One REPL step: evaluate a line, write the result or the error. */
-bool vm_repl_line(VM *vm, const char *line, size_t n);
+/* One REPL step: evaluate the text, write the result or the error. If the
+ * text is unfinished, does nothing and answers REPL_MORE, unless `last`: the
+ * port should add a line and try again, or give up and pass last. */
+typedef enum { REPL_OK, REPL_ERROR, REPL_MORE } ReplStatus;
+ReplStatus vm_repl(VM *vm, const char *text, size_t n, bool last);
 
 #endif

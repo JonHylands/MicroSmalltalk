@@ -20,6 +20,8 @@ const PreludeMethod prelude[] = {
     {"Object", "isKindOf: aClass ^self class == aClass or: [self class inheritsFrom: aClass]"},
     {"Object", "subclassResponsibility self error: 'my subclass should have overridden this method'"},
 
+    {"Object", "respondsTo: aSymbol ^self class canUnderstand: aSymbol"},
+
     {"UndefinedObject", "isNil ^true"},
     {"UndefinedObject", "notNil ^false"},
     {"UndefinedObject", "ifNil: aBlock ^aBlock value"},
@@ -57,7 +59,6 @@ const PreludeMethod prelude[] = {
     {"Behavior", "inheritsFrom: aClass | c | c := superclass. "
                  "[c == nil] whileFalse: [c == aClass ifTrue: [^true]. c := c superclass]. ^false"},
     {"Class", "name ^name"},
-    {"Class", "subclass: aSymbol ^self subclass: aSymbol instanceVariableNames: ''"},
     {"Metaclass", "soleInstance ^thisClass"},
     {"Metaclass", "name ^thisClass name asString , ' class'"},
 
@@ -89,6 +90,10 @@ const PreludeMethod prelude[] = {
     {"Association", "key ^key"},
     {"Association", "value ^value"},
     {"Association", "value: anObject value := anObject"},
+
+    {"Message", "selector ^selector"},
+    {"Message", "arguments ^arguments"},
+    {"Message", "sendTo: anObject ^anObject perform: selector withArguments: arguments"},
 
     {"Collection", "isEmpty ^self size = 0"},
     {"Collection", "notEmpty ^self size > 0"},

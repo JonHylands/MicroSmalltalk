@@ -9,7 +9,7 @@ Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
     make test       # test suite under AddressSanitizer and UBSan, sections in parallel
     ./build/mst     # -m heap size in KB (default 256), -o object table entries (default 8192)
 
-## Status: milestone 3
+## Status: milestone 4
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -18,12 +18,18 @@ cache, a compacting garbage collector, a small collection library, Ctrl-C, error
     Object subclass: #Leg instanceVariableNames: 'angle'
     Leg compile: 'angle: a angle := a'
 
+Unfinished code continues on the next line. An empty line gives up, except
+inside a string; Ctrl-C always does. Defining a class again changes it, and its
+instances keep the variables that remain; plain `subclass:` leaves the variables
+of an existing class alone. `doesNotUnderstand:`, `perform:`,
+`respondsTo:` and two-way `become:` work as usual.
+
 `Smalltalk garbageCollect` answers the free bytes; `Smalltalk bytesFree` and
 `Smalltalk objectCount` are there too.
 
-Not yet: changing the definition of an existing class, class-side instance
-variables, `doesNotUnderstand:` as a message, `perform:`, `thisContext`,
-floats, LargeIntegers, processes, exceptions, `ensure:`.
+Not yet: class-side instance variables, one-way `becomeForward:`,
+`allInstances`, `thisContext`, floats, LargeIntegers, processes, exceptions,
+`ensure:`, keeping the source of methods.
 
 ## Source
 
@@ -37,7 +43,8 @@ floats, LargeIntegers, processes, exceptions, `ensure:`.
 | `src/compiler.c` | Tokenizer and one-pass compiler |
 | `src/print.c` | `printString` |
 | `src/prelude.c` | The class library written in Smalltalk |
-| `src/bootstrap.c` | Building the classes, the API for ports, the REPL step |
+| `src/classes.c` | Defining and changing classes |
+| `src/bootstrap.c` | Building the first classes, the API for ports, the REPL step |
 | `src/main_linux.c` | Linux front end |
 
 ## Decisions
@@ -59,6 +66,10 @@ floats, LargeIntegers, processes, exceptions, `ensure:`.
 - `ifTrue:`, `and:`, `ifNil:`, `whileTrue:`, `repeat`, `to:do:`, `timesRepeat:`
   and relatives compile to jumps when their blocks are literal. Otherwise they
   are ordinary messages, defined in the prelude.
+- Changing a class keeps the class object. Instances get new bodies through the
+  object table, and field numbers inside compiled methods are translated in
+  place, so no source is needed. A method that used a removed variable reports
+  an error until it is compiled again.
 - The metaclass of the root inherits from `Class`. The root is `ProtoObject`,
   so `Object class superclass` is `ProtoObject class`.
 - `new` does not send `initialize`.
@@ -83,5 +94,7 @@ floats, LargeIntegers, processes, exceptions, `ensure:`.
 - Stress mode (`gc_stress`) collects at every allocation and moves the whole heap
   to new memory, so AddressSanitizer catches mistakes with these rules. New
   primitives need a test that runs in it.
+- Adding a bytecode means adding its length to `operand_bytes`, because changing a
+  class walks the code of methods.
 - `vm_error` does not return. Allocate before changing shared structures, so
   running out of memory cannot leave them half updated.

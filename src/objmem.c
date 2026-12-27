@@ -77,6 +77,20 @@ oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size)
     return index << 2;
 }
 
+/* Give an object a new body, leaving the old one to the collector. */
+void om_new_body(VM *vm, oop o, uint32_t size)
+{
+    const ObjHeader *old = om_header(vm, o);
+    uint8_t *p = vm->heap + vm->heap_used;
+    ObjHeader *h = (ObjHeader *)(void *)p;
+    assert(sizeof *h + size * 4 <= vm->heap_size - vm->heap_used);
+    vm->heap_used += (uint32_t)sizeof *h + size * 4;
+    h->cls = old->cls;
+    h->info = size << 8 | (old->info & 0xF);
+    for (uint32_t i = 0; i < size; i++) ((oop *)(h + 1))[i] = OOP_NIL;
+    vm->ot[o >> 2] = p;
+}
+
 /* The one place references are stored; a write barrier would go here. */
 void om_store(VM *vm, oop obj, uint32_t i, oop value)
 {

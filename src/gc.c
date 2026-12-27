@@ -191,6 +191,12 @@ void gc_collect(VM *vm)
     if (vm->gc_stress && !vm->pinned) relocate(vm);
 }
 
+oop om_next(const VM *vm, oop o)
+{
+    for (uint32_t i = (o >> 2) + 1; i < vm->ot_used; i++) if (entry_live(vm->ot[i])) return i << 2;
+    return OOP_NONE;
+}
+
 /* ---- Checking ---------------------------------------------------------- */
 
 static bool good_ref(const VM *vm, oop o)

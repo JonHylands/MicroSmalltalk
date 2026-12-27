@@ -78,6 +78,92 @@ PRIM(p_atPut)
     ANSWER(v);
 }
 
+/* Swap what two references mean, everywhere, by swapping table entries. */
+PRIM(p_become)
+{
+    for (int i = 0; i < 2; i++) {
+        oop o = args[i];
+        if (!is_obj(o)) FAIL("integers and characters cannot become something else");
+        if (o == OOP_NIL || o == OOP_TRUE || o == OOP_FALSE || is_class(vm, o) || om_format(vm, o) == FMT_METHOD ||
+            class_of(vm, o) == vm->cls[C_Symbol])
+            FAIL("the system relies on this object, so it cannot become another");
+    }
+    uint8_t *body = vm->ot[args[0] >> 2];
+    vm->ot[args[0] >> 2] = vm->ot[args[1] >> 2];
+    vm->ot[args[1] >> 2] = body;
+    ANSWER(args[0]);
+}
+
+/* ---- Sending computed messages ----------------------------------------- */
+
+uint32_t selector_args(const uint8_t *s, uint32_t n)
+{
+    uint32_t count = 0;
+    if (n && s[0] && strchr("+-*/\\~<>=@%|&?,", s[0])) return 1;
+    for (uint32_t i = 0; i < n; i++) count += s[i] == ':';
+    return count;
+}
+
+/* The receiver and argc arguments are already on the stack. */
+static bool resend(VM *vm, oop selector, uint32_t argc)
+{
+    if (class_of(vm, selector) != vm->cls[C_Symbol]) FAIL("selector must be a Symbol");
+    uint32_t want = selector_args(om_bytes(vm, selector), om_size(vm, selector));
+    if (want != argc) vm_error(vm, "#%.*s takes %u argument%s, not %u", (int)om_size(vm, selector),
+                               (const char *)om_bytes(vm, selector), want, want == 1 ? "" : "s", argc);
+    vm->resend = selector;
+    vm->resend_argc = argc;
+    vm->prim_done = true;
+    return true;
+}
+
+/* perform: aSymbol with: ... The selector comes out of the stack, and the
+ * arguments move down. */
+static bool perform(VM *vm, uint32_t argc)
+{
+    oop *slot = &vm->stack[vm->sp - argc - 1], selector = slot[0];
+    for (uint32_t i = 0; i < argc; i++) slot[i] = slot[i + 1];
+    vm->sp--;
+    return resend(vm, selector, argc);
+}
+#define PERFORM(name, argc) PRIM(name) { (void)args; (void)result; return perform(vm, argc); }
+PERFORM(p_perform0, 0)
+PERFORM(p_perform1, 1)
+PERFORM(p_perform2, 2)
+PERFORM(p_perform3, 3)
+
+PRIM(p_performWithArguments)
+{
+    oop selector = args[1], a = args[2];
+    (void)result;
+    if (class_of(vm, a) != vm->cls[C_Array]) FAIL("arguments must be an Array");
+    uint32_t n = om_size(vm, a);
+    if (n > 255) FAIL("too many arguments");
+    vm->sp -= 2;
+    for (uint32_t i = 0; i < n; i++) push(vm, om_get(vm, a, i));
+    return resend(vm, selector, n);
+}
+
+/* What happens to a message nobody understands, unless a class overrides
+ * doesNotUnderstand: to do something better. */
+PRIM(p_doesNotUnderstand)
+{
+    char name[64];
+    oop m = args[1];
+    (void)result;
+    if (class_of(vm, m) != vm->cls[C_Message]) FAIL("argument must be a Message");
+    oop selector = om_get(vm, m, MESSAGE_SELECTOR);
+    if (class_of(vm, selector) != vm->cls[C_Symbol]) FAIL("argument has no selector");
+    class_name(vm, class_of(vm, args[0]), name, sizeof name);
+    vm_error(vm, "%s doesNotUnderstand: #%.*s", name, (int)om_size(vm, selector), (const char *)om_bytes(vm, selector));
+}
+
+PRIM(p_canUnderstand)
+{
+    if (class_of(vm, args[1]) != vm->cls[C_Symbol]) FAIL("argument must be a Symbol");
+    ANSWER(bool_oop(lookup(vm, args[0], args[1]) != OOP_NONE));
+}
+
 /* ---- SmallInteger ------------------------------------------------------ */
 
 static bool arith(VM *vm, SpecialSelector op, const oop *args, oop *result)
@@ -228,7 +314,7 @@ PRIM(p_newSize)
 
 PRIM(p_subclass)
 {
-    char vars[256];
+    char vars[MAX_NAMES];
     oop s = args[2];
     if (class_of(vm, args[1]) != vm->cls[C_Symbol]) FAIL("class name must be a Symbol");
     if (class_of(vm, s) != vm->cls[C_String]) FAIL("instance variable names must be a String");
@@ -236,6 +322,12 @@ PRIM(p_subclass)
     if (n > sizeof vars) FAIL("too many instance variable names");
     memcpy(vars, om_bytes(vm, s), n);
     ANSWER(new_class(vm, args[1], args[0], vars, n));
+}
+
+PRIM(p_subclassKeeping)
+{
+    if (class_of(vm, args[1]) != vm->cls[C_Symbol]) FAIL("class name must be a Symbol");
+    ANSWER(new_class(vm, args[1], args[0], NULL, 0));
 }
 
 /* The compiler reads the source in place, so it must not move. Memory freed
@@ -305,6 +397,14 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_ProtoObject, "==", p_identical},
     {C_ProtoObject, "class", p_class},
     {C_ProtoObject, "identityHash", p_identityHash},
+    {C_ProtoObject, "doesNotUnderstand:", p_doesNotUnderstand},
+    {C_ProtoObject, "become:", p_become},
+    {C_Object, "perform:", p_perform0},
+    {C_Object, "perform:with:", p_perform1},
+    {C_Object, "perform:with:with:", p_perform2},
+    {C_Object, "perform:with:with:with:", p_perform3},
+    {C_Object, "perform:withArguments:", p_performWithArguments},
+    {C_Behavior, "canUnderstand:", p_canUnderstand},
     {C_Object, "=", p_identical},
     {C_Object, "hash", p_identityHash},
     {C_Object, "printString", p_printString},
@@ -341,6 +441,7 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Behavior, "new", p_new},
     {C_Behavior, "new:", p_newSize},
     {C_Behavior, "compile:", p_compile},
+    {C_Class, "subclass:", p_subclassKeeping},
     {C_Class, "subclass:instanceVariableNames:", p_subclass},
     {C_BlockClosure, "value", p_value0},
     {C_BlockClosure, "value:", p_value1},
@@ -358,14 +459,6 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
 
 PrimFn prim_lookup(uint32_t n) { return table[n - 1].fn; }
 
-static uint32_t selector_args(const char *s)
-{
-    uint32_t n = 0;
-    if (strchr("+-*/\\~<>=@%|&?,", s[0])) return 1;
-    for (; *s; s++) n += *s == ':';
-    return n;
-}
-
 void install_method(VM *vm, oop cls, oop selector, oop method)
 {
     push(vm, method);
@@ -381,7 +474,7 @@ void install_primitives(VM *vm)
     for (uint32_t i = 0; i < NPRIMS; i++) {
         oop cls = vm->cls[table[i].cls];
         oop sel = intern_z(vm, table[i].selector);
-        uint32_t argc = selector_args(table[i].selector);
+        uint32_t argc = selector_args((const uint8_t *)table[i].selector, (uint32_t)strlen(table[i].selector));
         oop m = om_alloc(vm, vm->cls[C_CompiledMethod], FMT_METHOD, METHOD_FIXED * 4);
         om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)(argc << 8 | argc)));
         om_store(vm, m, METHOD_LIMITS, int_oop((int32_t)((i + 1) << 8)));

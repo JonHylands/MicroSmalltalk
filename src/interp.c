@@ -15,6 +15,16 @@ const char *const special_names[SP_COUNT] = {
     "+", "-", "*", "<", ">", "<=", ">=", "=", "~=", "==", "//", "\\\\",
 };
 
+/* Must agree with the operands described in vm.h. */
+const uint8_t operand_bytes[OP_COUNT] = {
+    [OP_PUSH_LIT] = 1, [OP_PUSH_INT8] = 1, [OP_PUSH_TEMP] = 1, [OP_STORE_TEMP] = 1,
+    [OP_PUSH_GLOBAL] = 1, [OP_STORE_GLOBAL] = 1, [OP_SEND] = 2, [OP_SEND_SPECIAL] = 1,
+    [OP_SEND_SUPER] = 2, [OP_PUSH_FIELD] = 1, [OP_STORE_FIELD] = 1, [OP_NEW_ENV] = 1,
+    [OP_PUSH_ENV] = 2, [OP_STORE_ENV] = 2, [OP_PUSH_BLOCK] = 5, [OP_JUMP] = 2,
+    [OP_JUMP_TRUE] = 2, [OP_JUMP_FALSE] = 2, [OP_JUMP_NIL] = 2, [OP_JUMP_NOT_NIL] = 2,
+    [OP_MAKE_ARRAY] = 1,
+};
+
 /* Abandon what is running and return to vm_eval / vm_define / vm_new. */
 void vm_error(VM *vm, const char *fmt, ...)
 {
@@ -77,7 +87,7 @@ bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result)
 
 void flush_cache(VM *vm) { memset(vm->cache, 0, sizeof vm->cache); }
 
-static oop lookup(VM *vm, oop start, oop selector)
+oop lookup(VM *vm, oop start, oop selector)
 {
     CacheEntry *e = &vm->cache[((start >> 2) * 31 ^ (selector >> 2)) & (CACHE_ENTRIES - 1)];
     if (e->cls == start && e->selector == selector) return e->method;
@@ -135,6 +145,7 @@ void activate_block(VM *vm, uint32_t argc)
     f->ip = (uint16_t)oop_int(b[BLOCK_START]);
     f->home = (uint16_t)oop_int(b[BLOCK_HOME_INDEX]);
     f->home_id = (uint32_t)oop_int(b[BLOCK_HOME_ID]);
+    vm->prim_done = true;
     *slot = b[BLOCK_RECEIVER];
 }
 
@@ -166,37 +177,69 @@ static _Noreturn void not_boolean(VM *vm, oop o)
     vm_error(vm, "%s is not a Boolean", name);
 }
 
-/* cls is where lookup starts: the receiver's class, except for super. */
+/* Turn the message on the stack into doesNotUnderstand: aMessage. */
+static void make_message(VM *vm, oop selector, uint32_t argc)
+{
+    oop a = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, argc);
+    for (uint32_t i = 0; i < argc; i++) om_store(vm, a, i, vm->stack[vm->sp - argc + i]);
+    vm->sp -= argc;
+    push(vm, a);
+    oop m = om_alloc(vm, vm->cls[C_Message], FMT_FIXED, MESSAGE_SIZE);
+    om_store(vm, m, MESSAGE_SELECTOR, selector);
+    om_store(vm, m, MESSAGE_ARGUMENTS, a);
+    vm->stack[vm->sp - 1] = m;
+}
+
+/* cls is where lookup starts: the receiver's class, except for super.
+ * Loops when one message turns into another, so that no chain of perform:
+ * can use up the C stack. */
 static void send(VM *vm, oop cls, oop selector, uint32_t argc)
 {
-    oop *args = &vm->stack[vm->sp - argc - 1];
-    oop method = lookup(vm, cls, selector);
-    if (method == OOP_NONE) {
-        char name[64];
-        class_name(vm, cls, name, sizeof name);
-        vm_error(vm, "%s doesNotUnderstand: #%.*s", name, (int)om_size(vm, selector),
-                 (const char *)om_bytes(vm, selector));
-    }
-    MethodInfo mi = method_info(vm, method);
-    if (mi.prim) {
-        oop result = OOP_NIL;
-        uint32_t nframes = vm->nframes;
-        vm->prim_error = "primitive failed";
-        if (prim_lookup(mi.prim)(vm, args, &result)) {
-            if (vm->nframes != nframes) return; /* it activated a block */
-            args[0] = result;
-            vm->sp -= argc;
+    for (;;) {
+        oop method = lookup(vm, cls, selector);
+        if (method == OOP_NONE) {
+            /* ProtoObject implements it, so this happens only once. */
+            make_message(vm, selector, argc);
+            selector = vm->dnu_selector;
+            argc = 1;
+            cls = class_of(vm, vm->stack[vm->sp - 2]);
+            continue;
+        }
+        MethodInfo mi = method_info(vm, method);
+        if (!mi.prim) {
+            activate(vm, method, &mi);
             return;
         }
-        /* A failed primitive runs the Smalltalk code behind it, if any. */
-        if (om_size(vm, method) == code_offset(&mi)) {
+        oop *args = &vm->stack[vm->sp - argc - 1], result = OOP_NIL;
+        vm->prim_error = "primitive failed";
+        vm->prim_done = false;
+        vm->resend = OOP_NONE;
+        if (!prim_lookup(mi.prim)(vm, args, &result)) {
             char name[64];
             class_name(vm, cls, name, sizeof name);
             vm_error(vm, "%s>>#%.*s: %s", name, (int)om_size(vm, selector),
                      (const char *)om_bytes(vm, selector), vm->prim_error);
         }
+        if (!vm->prim_done) {
+            args[0] = result;
+            vm->sp -= argc;
+            return;
+        }
+        if (vm->resend == OOP_NONE) return; /* it pushed a frame */
+        check_interrupt(vm);
+        selector = vm->resend;
+        argc = vm->resend_argc;
+        cls = class_of(vm, vm->stack[vm->sp - argc - 1]);
     }
-    activate(vm, method, &mi);
+}
+
+/* Usually the field exists, but the receiver of a running method can lose
+ * it: its class is changed, or it becomes another object. */
+static void check_field(VM *vm, oop o, uint32_t i)
+{
+    Format f = om_format(vm, o);
+    if ((f != FMT_FIXED && f != FMT_POINTERS) || i >= om_size(vm, o))
+        vm_error(vm, "this method uses an instance variable that was removed");
 }
 
 oop vm_run(VM *vm, oop method, oop receiver)
@@ -275,8 +318,24 @@ oop vm_run(VM *vm, oop method, oop receiver)
             }
             break;
         }
-        case OP_PUSH_FIELD: PUSH(om_get(vm, vm->stack[f->base], *ip++)); break;
-        case OP_STORE_FIELD: om_store(vm, vm->stack[f->base], *ip++, TOP); break;
+        case OP_PUSH_FIELD: case OP_STORE_FIELD: {
+            oop self = vm->stack[f->base];
+            check_field(vm, self, *ip);
+            if (ip[-1] == OP_PUSH_FIELD) PUSH(om_get(vm, self, *ip));
+            else om_store(vm, self, *ip, TOP);
+            ip++;
+            break;
+        }
+        case OP_MAKE_ARRAY: {
+            uint32_t n = *ip++;
+            SAVE();
+            oop a = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, n);
+            for (uint32_t i = 0; i < n; i++) om_store(vm, a, i, vm->stack[vm->sp - n + i]);
+            vm->sp -= n;
+            PUSH(a);
+            LOAD();
+            break;
+        }
         case OP_NEW_ENV: {
             uint32_t n = *ip++;
             SAVE();
