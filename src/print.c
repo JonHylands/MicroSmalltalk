@@ -1,0 +1,145 @@
+/* printString in C. Never allocates while printing. Once there are blocks
+ * and streams this moves to Smalltalk as printOn:. */
+#include "vm.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Arrays can contain themselves, so both nesting and total length are
+ * capped. Longer output ends in "...". */
+#define MAX_DEPTH 4
+#define MAX_PRINT 4096
+
+typedef struct { const VM *vm; Sink sink; void *ctx; uint32_t left; } Printer;
+
+static void put(Printer *p, const char *s, size_t n)
+{
+    if (p->left == 0) return;
+    bool cut = n >= p->left;
+    if (cut) n = p->left;
+    p->sink(p->ctx, s, n);
+    p->left -= (uint32_t)n;
+    if (cut) p->sink(p->ctx, "...", 3);
+}
+
+static void puts_to(Printer *p, const char *s) { put(p, s, strlen(s)); }
+
+void class_name(const VM *vm, oop cls, char *buf, size_t size)
+{
+    bool meta = class_of(vm, cls) == vm->cls[C_Metaclass];
+    if (meta) cls = om_get(vm, cls, META_THIS_CLASS);
+    oop name = om_get(vm, cls, CLASS_NAME);
+    snprintf(buf, size, "%.*s%s", (int)om_size(vm, name), (const char *)om_bytes(vm, name), meta ? " class" : "");
+}
+
+static void print_quoted(Printer *p, oop o)
+{
+    const VM *vm = p->vm;
+    const char *s = (const char *)om_bytes(vm, o);
+    put(p, "'", 1);
+    for (uint32_t i = 0; i < om_size(vm, o) && p->left; i++) {
+        put(p, s + i, 1);
+        if (s[i] == '\'') put(p, "'", 1);
+    }
+    put(p, "'", 1);
+}
+
+/* Can this symbol be written after # without quotes? */
+static bool plain_symbol(const uint8_t *s, uint32_t n)
+{
+    if (n == 0) return false;
+    if (isalpha(s[0]) || s[0] == '_') {
+        bool colons = memchr(s, ':', n) != NULL;
+        if (colons && s[n - 1] != ':') return false;
+        for (uint32_t i = 1; i < n; i++) {
+            if (s[i - 1] == ':' && !(isalpha(s[i]) || s[i] == '_')) return false;
+            if (!isalnum(s[i]) && s[i] != '_' && s[i] != ':') return false;
+        }
+        return true;
+    }
+    if (n == 1 && s[0] == '|') return true;
+    for (uint32_t i = 0; i < n; i++)
+        if (!s[i] || !strchr("+-*/\\~<>=@%&?,", s[i])) return false;
+    return true;
+}
+
+static void print_at(Printer *p, oop o, int depth)
+{
+    const VM *vm = p->vm;
+    char buf[80];
+    if (is_int(o)) {
+        snprintf(buf, sizeof buf, "%ld", (long)oop_int(o));
+        puts_to(p, buf);
+        return;
+    }
+    if (is_char(o)) {
+        uint32_t c = oop_char(o);
+        if (c > 32 && c < 127) snprintf(buf, sizeof buf, "$%c", (char)c);
+        else snprintf(buf, sizeof buf, "%lu asCharacter", (unsigned long)c);
+        puts_to(p, buf);
+        return;
+    }
+    if (o == OOP_NIL) { puts_to(p, "nil"); return; }
+    if (o == OOP_TRUE) { puts_to(p, "true"); return; }
+    if (o == OOP_FALSE) { puts_to(p, "false"); return; }
+
+    oop cls = class_of(vm, o);
+    if (cls == vm->cls[C_String]) {
+        print_quoted(p, o);
+    } else if (cls == vm->cls[C_Symbol]) {
+        put(p, "#", 1);
+        if (plain_symbol(om_bytes(vm, o), om_size(vm, o)))
+            put(p, (const char *)om_bytes(vm, o), om_size(vm, o));
+        else
+            print_quoted(p, o);
+    } else if (cls == vm->cls[C_Array]) {
+        if (depth >= MAX_DEPTH) { puts_to(p, "(...)"); return; }
+        put(p, "(", 1);
+        for (uint32_t i = 0; i < om_size(vm, o) && p->left; i++) {
+            if (i) put(p, " ", 1);
+            print_at(p, om_get(vm, o, i), depth + 1);
+        }
+        put(p, ")", 1);
+    } else if (cls == vm->cls[C_ByteArray]) {
+        puts_to(p, "#[");
+        for (uint32_t i = 0; i < om_size(vm, o) && p->left; i++) {
+            snprintf(buf, sizeof buf, i ? " %u" : "%u", om_bytes(vm, o)[i]);
+            puts_to(p, buf);
+        }
+        put(p, "]", 1);
+    } else if (is_class(vm, o)) {
+        class_name(vm, o, buf, sizeof buf);
+        puts_to(p, buf);
+    } else {
+        class_name(vm, cls, buf, sizeof buf);
+        puts_to(p, strchr("AEIOU", buf[0]) ? "an " : "a ");
+        puts_to(p, buf);
+    }
+}
+
+void print_oop(const VM *vm, oop o, Sink sink, void *ctx)
+{
+    Printer p = {vm, sink, ctx, MAX_PRINT};
+    print_at(&p, o, 0);
+}
+
+typedef struct { uint8_t *out; uint32_t n; } Buffer;
+
+static void buffer_sink(void *ctx, const char *s, size_t n)
+{
+    Buffer *b = ctx;
+    if (b->out) memcpy(b->out + b->n, s, n);
+    b->n += (uint32_t)n;
+}
+
+/* Print twice: once to measure, once to fill the new string. */
+oop print_string(VM *vm, oop o)
+{
+    Buffer b = {NULL, 0};
+    print_oop(vm, o, buffer_sink, &b);
+    oop r = om_alloc(vm, vm->cls[C_String], FMT_BYTES, b.n);
+    b = (Buffer){om_bytes(vm, r), 0};
+    print_oop(vm, o, buffer_sink, &b);
+    return r;
+}

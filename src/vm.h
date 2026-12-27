@@ -1,0 +1,270 @@
+/* Micro Smalltalk: shared definitions for the portable VM core.
+ *
+ * Nothing in the core touches the operating system. Output goes through
+ * vm->write; memory is malloc'd once in vm_init and never again.
+ */
+#ifndef MST_VM_H
+#define MST_VM_H
+
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ---- Object references -------------------------------------------------
+ *
+ * An oop is 32 bits on every platform, including 64-bit Linux:
+ *
+ *   ...xxx1   SmallInteger, 31-bit signed
+ *   ...xx10   Character, code point in the upper 30 bits
+ *   ...xx00   object, upper 30 bits index the object table
+ *
+ * Index 0 is never used, so oop 0 (OOP_NONE) means "no object" inside the
+ * VM. It is never visible to Smalltalk code.
+ */
+typedef uint32_t oop;
+
+#define OOP_NONE  ((oop)0)
+#define OOP_NIL   ((oop)(1u << 2))
+#define OOP_TRUE  ((oop)(2u << 2))
+#define OOP_FALSE ((oop)(3u << 2))
+
+#define INT_MAX_ST ((int32_t)0x3FFFFFFF)
+#define INT_MIN_ST (-INT_MAX_ST - 1)
+
+static inline bool is_int(oop o) { return (o & 1u) != 0; }
+static inline bool is_char(oop o) { return (o & 3u) == 2; }
+static inline bool is_obj(oop o) { return (o & 3u) == 0; }
+static inline bool int_fits(int64_t v) { return v >= INT_MIN_ST && v <= INT_MAX_ST; }
+static inline oop int_oop(int32_t v) { return ((uint32_t)v << 1) | 1u; }
+static inline int32_t oop_int(oop o) { return (int32_t)o >> 1; }
+static inline oop char_oop(uint32_t c) { return (c << 2) | 2u; }
+static inline uint32_t oop_char(oop o) { return o >> 2; }
+static inline oop bool_oop(bool b) { return b ? OOP_TRUE : OOP_FALSE; }
+
+/* ---- Objects ----------------------------------------------------------- */
+
+typedef enum {
+    FMT_FIXED,    /* named fields only */
+    FMT_POINTERS, /* indexable oops (Array) */
+    FMT_BYTES,    /* indexable bytes (String, Symbol, ByteArray) */
+    FMT_METHOD,   /* CompiledMethod: oop fields, then bytecodes */
+    FMT_NONE      /* class only: cannot be instantiated with new */
+} Format;
+
+#define MAX_OBJ_SIZE 0xFFFFFFu /* 24 bits */
+
+typedef struct {
+    oop cls;
+    uint32_t info; /* size << 8 | format. Size is oops for FIXED/POINTERS, else bytes. */
+} ObjHeader;
+
+/* Fields of classes and metaclasses. The last one is the name of a class (a
+ * Symbol), or for a metaclass the class that is its only instance. */
+enum { CLASS_SUPER, CLASS_METHODS, CLASS_FORMAT, CLASS_INSTVARS, CLASS_NAME, CLASS_SIZE };
+#define META_THIS_CLASS CLASS_NAME
+/* CLASS_METHODS is an identity dictionary, or nil while there are none.
+ * CLASS_FORMAT is a SmallInteger: named fields including inherited << 4 | Format
+ * CLASS_INSTVARS is an Array of the names this class adds, or nil. */
+
+/* Association fields */
+enum { ASSOC_KEY, ASSOC_VALUE, ASSOC_SIZE };
+
+/* CompiledMethod fields; literals follow, then bytecodes */
+enum { METHOD_SHAPE, METHOD_LIMITS, METHOD_SELECTOR, METHOD_CLASS, METHOD_FIXED };
+/* METHOD_SHAPE:  literals << 12 | args << 8 | temps (temps include args)
+ * METHOD_LIMITS: primitive << 8 | maximum evaluation stack depth */
+
+/* BlockClosure fields. The code of a block is inside its method. */
+enum {
+    BLOCK_METHOD, BLOCK_RECEIVER,
+    BLOCK_ENV,        /* captured variables, see OP_NEW_ENV */
+    BLOCK_START,      /* offset of its code in the method's bytecodes */
+    BLOCK_SHAPE,      /* args << 16 | temps << 8 | maximum stack depth */
+    BLOCK_HOME_INDEX, /* the frame that ^ returns from, and its id, */
+    BLOCK_HOME_ID,    /* which tells whether that frame still exists */
+    BLOCK_SIZE
+};
+
+typedef struct {
+    uint32_t nlits, nargs, ntemps, prim, maxstack;
+} MethodInfo;
+
+/* ---- Well-known classes ------------------------------------------------ */
+
+typedef enum {
+    C_ProtoObject, C_Object, C_UndefinedObject, C_Boolean, C_True, C_False,
+    C_Magnitude, C_Number, C_Integer, C_SmallInteger, C_Character,
+    C_Association, C_Collection, C_ArrayedCollection, C_Array, C_ByteArray,
+    C_String, C_Symbol, C_CompiledMethod, C_BlockClosure, C_Behavior,
+    C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
+    C_COUNT
+} ClassIndex;
+
+/* ---- Bytecodes ---------------------------------------------------------
+ * One byte of opcode, operands of one byte each except jump distances and
+ * block lengths, which are two bytes, low byte first. Jump distances are
+ * signed and count from the end of the instruction.
+ *
+ * Variables that a block captures cannot live on the stack, because the
+ * block may outlive the frame. They live in an environment: an Array whose
+ * element 0 is the enclosing environment. A frame has a current one. */
+typedef enum {
+    OP_PUSH_LIT,     /* literal */
+    OP_PUSH_INT8,    /* signed value */
+    OP_PUSH_NIL, OP_PUSH_TRUE, OP_PUSH_FALSE, OP_PUSH_SELF,
+    OP_PUSH_TEMP,    /* temp */
+    OP_STORE_TEMP,   /* temp; leaves the value on the stack */
+    OP_PUSH_GLOBAL,  /* literal holding an Association */
+    OP_STORE_GLOBAL, /* same; leaves the value on the stack */
+    OP_SEND,         /* selector literal, argument count */
+    OP_SEND_SPECIAL, /* SpecialSelector; one argument, integer fast path */
+    OP_SEND_SUPER,   /* selector literal, argument count */
+    OP_DUP, OP_POP,
+    OP_RETURN_TOP,   /* return from this frame */
+    OP_RETURN_HOME,  /* ^ in a block: return from the method around it */
+    OP_PUSH_FIELD,   /* instance variable */
+    OP_STORE_FIELD,  /* same; leaves the value on the stack */
+    OP_NEW_ENV,      /* size: enter a new environment */
+    OP_POP_ENV,      /* back to the enclosing environment */
+    OP_PUSH_ENV,     /* environments to go out, index */
+    OP_STORE_ENV,    /* same; leaves the value on the stack */
+    OP_PUSH_BLOCK,   /* args, temps, stack depth, code length (2); code follows */
+    OP_JUMP,         /* distance (2) */
+    OP_JUMP_TRUE, OP_JUMP_FALSE,  /* distance (2); pops, must be a Boolean */
+    OP_JUMP_NIL, OP_JUMP_NOT_NIL  /* distance (2); pops */
+} Opcode;
+
+typedef enum {
+    SP_ADD, SP_SUB, SP_MUL, SP_LT, SP_GT, SP_LE, SP_GE, SP_EQ, SP_NE,
+    SP_IDENT, SP_FLOORDIV, SP_FLOORMOD, SP_COUNT
+} SpecialSelector;
+extern const char *const special_names[SP_COUNT];
+
+/* ---- The VM ------------------------------------------------------------ */
+
+#define STACK_OOPS 2048
+#define MAX_FRAMES 256
+#define CACHE_ENTRIES 256 /* power of two */
+
+typedef struct {
+    oop method;
+    oop env;          /* current environment, or nil */
+    uint32_t home_id; /* 0 until the frame creates a block */
+    bool is_block;
+    uint16_t home;    /* index of the method's frame; its own unless a block */
+    uint16_t ip;      /* saved while the frame is not on top */
+    uint16_t base;    /* stack index of the receiver; args and temps follow */
+} Frame;
+
+typedef struct { oop cls, selector, method; } CacheEntry;
+
+typedef struct VM {
+    /* Object memory */
+    uint8_t **ot; /* object table: index -> body */
+    uint32_t ot_size, ot_used;
+    uint8_t *heap;
+    uint32_t heap_size, heap_used;
+
+    /* Roots */
+    oop cls[C_COUNT];
+    oop symbols; /* Array used as an open-addressed set */
+    uint32_t nsymbols;
+    oop globals; /* identity dictionary: Symbol -> Association */
+    oop special[SP_COUNT];
+
+    /* The running process */
+    oop stack[STACK_OOPS];
+    uint32_t sp; /* next free slot */
+    Frame frames[MAX_FRAMES];
+    uint32_t nframes;
+    uint32_t last_home_id;
+    const char *prim_error;
+    volatile bool interrupt; /* set from outside to stop the running code */
+
+    /* Global method cache; emptied whenever a method is installed */
+    CacheEntry cache[CACHE_ENTRIES];
+    uint32_t cache_misses;
+
+    /* Error recovery and output */
+    jmp_buf trap;
+    char error[200];
+    void (*write)(void *ctx, const char *s, size_t n);
+    void *write_ctx;
+} VM;
+
+/* objmem.c */
+bool om_init(VM *vm, uint32_t heap_bytes, uint32_t ot_entries);
+void om_free(VM *vm);
+oop om_alloc(VM *vm, oop cls, Format fmt, uint32_t size);
+void om_store(VM *vm, oop obj, uint32_t i, oop value);
+void om_set_class(VM *vm, oop obj, oop cls);
+ObjHeader *om_header(const VM *vm, oop o);
+static inline uint32_t om_size(const VM *vm, oop o) { return om_header(vm, o)->info >> 8; }
+static inline Format om_format(const VM *vm, oop o) { return (Format)(om_header(vm, o)->info & 0xFF); }
+/* Body pointers are only good until the next allocation: the collector
+ * will move bodies. Hold oops across allocations, never pointers. */
+static inline const oop *om_fields(const VM *vm, oop o) { return (const oop *)(om_header(vm, o) + 1); }
+static inline oop om_get(const VM *vm, oop o, uint32_t i) { return om_fields(vm, o)[i]; }
+static inline uint8_t *om_bytes(const VM *vm, oop o) { return (uint8_t *)(om_header(vm, o) + 1); }
+
+oop class_of(const VM *vm, oop o);
+bool is_class(const VM *vm, oop o); /* a class or a metaclass */
+bool inherits_from(const VM *vm, oop cls, oop ancestor); /* or is the same */
+static inline uint32_t class_fields(const VM *vm, oop cls) { return (uint32_t)oop_int(om_get(vm, cls, CLASS_FORMAT)) >> 4; }
+oop new_string(VM *vm, ClassIndex cls, const char *s, uint32_t n);
+oop intern(VM *vm, const char *s, uint32_t n); /* s must not point into the heap */
+oop intern_z(VM *vm, const char *s);
+uint32_t hash_bytes(const uint8_t *s, uint32_t n);
+oop idict_new(VM *vm);
+oop idict_get(const VM *vm, oop dict, oop key); /* OOP_NONE if absent */
+oop idict_put(VM *vm, oop dict, oop key, oop value); /* returns the dict, which may be new */
+
+/* interp.c */
+_Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+MethodInfo method_info(const VM *vm, oop method);
+oop vm_run(VM *vm, oop method, oop receiver);
+void push(VM *vm, oop o);
+void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
+void flush_cache(VM *vm);
+bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
+
+/* prims.c
+ * A primitive may push a frame instead of setting its result. */
+typedef bool (*PrimFn)(VM *vm, const oop *args, oop *result); /* args[0] is the receiver */
+PrimFn prim_lookup(uint32_t n);
+void install_primitives(VM *vm);
+void install_method(VM *vm, oop cls, oop selector, oop method);
+
+/* compiler.c */
+oop compile_doit(VM *vm, const char *src, size_t n);
+oop compile_method(VM *vm, oop cls, const char *src, size_t n); /* also installs it */
+
+/* print.c */
+typedef void (*Sink)(void *ctx, const char *s, size_t n);
+void print_oop(const VM *vm, oop o, Sink sink, void *ctx);
+oop print_string(VM *vm, oop o);
+void class_name(const VM *vm, oop cls, char *buf, size_t size);
+
+/* prelude.c */
+typedef struct { const char *cls, *source; } PreludeMethod;
+extern const PreludeMethod prelude[]; /* ends with a NULL class */
+
+/* bootstrap.c */
+oop new_class(VM *vm, oop name, oop super, const char *instvars, uint32_t n);
+
+/* bootstrap.c: the API a port uses */
+typedef struct {
+    uint32_t heap_bytes, ot_entries;
+    void (*write)(void *ctx, const char *s, size_t n);
+    void *write_ctx;
+} VMConfig;
+VM *vm_new(const VMConfig *cfg); /* NULL if there is not enough memory */
+void vm_delete(VM *vm);
+/* These return false on error, with a message in vm->error. */
+bool vm_eval(VM *vm, const char *src, size_t n, oop *result);
+bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
+/* One REPL step: evaluate a line, write the result or the error. */
+bool vm_repl_line(VM *vm, const char *line, size_t n);
+
+#endif

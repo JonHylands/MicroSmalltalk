@@ -1,0 +1,372 @@
+/* Primitives: methods implemented in C.
+ *
+ * A primitive gets the receiver and arguments, and either sets *result and
+ * returns true, or returns FAIL("why"). It must check every argument.
+ */
+#include "vm.h"
+
+#include <string.h>
+
+#define PRIM(name) static bool name(VM *vm, const oop *args, oop *result)
+#define FAIL(why) return (vm->prim_error = (why), false)
+#define ANSWER(x) return (*result = (x), true)
+
+/* ---- Object ------------------------------------------------------------ */
+
+PRIM(p_identical) { (void)vm; ANSWER(bool_oop(args[0] == args[1])); }
+PRIM(p_class) { ANSWER(class_of(vm, args[0])); }
+PRIM(p_identityHash) { (void)vm; ANSWER(int_oop((int32_t)(args[0] >> 2))); }
+PRIM(p_printString) { ANSWER(print_string(vm, args[0])); }
+
+static bool indexable(const VM *vm, oop o)
+{
+    if (!is_obj(o)) return false;
+    Format f = om_format(vm, o);
+    return f == FMT_POINTERS || f == FMT_BYTES;
+}
+
+/* Named instance variables come before the indexed part. */
+static uint32_t named(const VM *vm, oop o)
+{
+    return om_format(vm, o) == FMT_POINTERS ? class_fields(vm, class_of(vm, o)) : 0;
+}
+static uint32_t indexed_size(const VM *vm, oop o) { return om_size(vm, o) - named(vm, o); }
+static bool is_byte_array(const VM *vm, oop o) { return inherits_from(vm, class_of(vm, o), vm->cls[C_ByteArray]); }
+
+PRIM(p_size) { ANSWER(int_oop(indexable(vm, args[0]) ? (int32_t)indexed_size(vm, args[0]) : 0)); }
+PRIM(p_error)
+{
+    if (!inherits_from(vm, class_of(vm, args[1]), vm->cls[C_String])) FAIL("argument must be a String");
+    vm_error(vm, "%.*s", (int)om_size(vm, args[1]), (const char *)om_bytes(vm, args[1]));
+    (void)result;
+}
+
+static bool check_index(VM *vm, const oop *args, uint32_t *i)
+{
+    if (!indexable(vm, args[0])) FAIL("not indexable");
+    if (!is_int(args[1])) FAIL("index must be an integer");
+    int32_t n = oop_int(args[1]);
+    if (n < 1 || (uint32_t)n > indexed_size(vm, args[0])) FAIL("index out of bounds");
+    *i = (uint32_t)n - 1 + named(vm, args[0]);
+    return true;
+}
+
+PRIM(p_at)
+{
+    uint32_t i;
+    if (!check_index(vm, args, &i)) return false;
+    if (om_format(vm, args[0]) == FMT_POINTERS) ANSWER(om_get(vm, args[0], i));
+    uint8_t b = om_bytes(vm, args[0])[i];
+    ANSWER(is_byte_array(vm, args[0]) ? int_oop(b) : char_oop(b));
+}
+
+PRIM(p_atPut)
+{
+    uint32_t i;
+    if (!check_index(vm, args, &i)) return false;
+    oop cls = class_of(vm, args[0]), v = args[2];
+    if (cls == vm->cls[C_Symbol]) FAIL("symbols cannot be modified");
+    if (om_format(vm, args[0]) == FMT_POINTERS) {
+        om_store(vm, args[0], i, v);
+    } else if (is_byte_array(vm, args[0])) {
+        if (!is_int(v) || oop_int(v) < 0 || oop_int(v) > 255) FAIL("value must be 0 to 255");
+        om_bytes(vm, args[0])[i] = (uint8_t)oop_int(v);
+    } else {
+        if (!is_char(v) || oop_char(v) > 255) FAIL("value must be a Character");
+        om_bytes(vm, args[0])[i] = (uint8_t)oop_char(v);
+    }
+    ANSWER(v);
+}
+
+/* ---- SmallInteger ------------------------------------------------------ */
+
+static bool arith(VM *vm, SpecialSelector op, const oop *args, oop *result)
+{
+    if (!is_int(args[1])) FAIL("argument must be an integer");
+    if ((op == SP_FLOORDIV || op == SP_FLOORMOD) && oop_int(args[1]) == 0) FAIL("division by zero");
+    if (!int_op(op, oop_int(args[0]), oop_int(args[1]), result))
+        FAIL("result too large (no LargeIntegers yet)");
+    return true;
+}
+PRIM(p_add) { return arith(vm, SP_ADD, args, result); }
+PRIM(p_sub) { return arith(vm, SP_SUB, args, result); }
+PRIM(p_mul) { return arith(vm, SP_MUL, args, result); }
+PRIM(p_lt) { return arith(vm, SP_LT, args, result); }
+PRIM(p_gt) { return arith(vm, SP_GT, args, result); }
+PRIM(p_le) { return arith(vm, SP_LE, args, result); }
+PRIM(p_ge) { return arith(vm, SP_GE, args, result); }
+PRIM(p_floorDiv) { return arith(vm, SP_FLOORDIV, args, result); }
+PRIM(p_floorMod) { return arith(vm, SP_FLOORMOD, args, result); }
+
+PRIM(p_divide)
+{
+    if (is_int(args[1]) && oop_int(args[1]) != 0 && oop_int(args[0]) % oop_int(args[1]) != 0)
+        FAIL("result is not an integer (no Fractions yet)");
+    return arith(vm, SP_FLOORDIV, args, result);
+}
+
+PRIM(p_quo)
+{
+    if (!is_int(args[1])) FAIL("argument must be an integer");
+    if (oop_int(args[1]) == 0) FAIL("division by zero");
+    int32_t r = oop_int(args[0]) / oop_int(args[1]);
+    if (!int_fits(r)) FAIL("result too large (no LargeIntegers yet)");
+    ANSWER(int_oop(r));
+}
+
+PRIM(p_rem)
+{
+    if (!is_int(args[1])) FAIL("argument must be an integer");
+    if (oop_int(args[1]) == 0) FAIL("division by zero");
+    ANSWER(int_oop(oop_int(args[0]) % oop_int(args[1])));
+}
+
+#define BITOP(name, op) PRIM(name) { \
+        if (!is_int(args[1])) FAIL("argument must be an integer"); \
+        ANSWER(int_oop(oop_int(args[0]) op oop_int(args[1]))); }
+BITOP(p_bitAnd, &)
+BITOP(p_bitOr, |)
+BITOP(p_bitXor, ^)
+
+PRIM(p_bitShift)
+{
+    if (!is_int(args[1])) FAIL("argument must be an integer");
+    int32_t v = oop_int(args[0]), n = oop_int(args[1]);
+    if (n <= 0) ANSWER(int_oop(v >> (n < -31 ? 31 : -n)));
+    if (v == 0) ANSWER(args[0]);
+    if (n > 30) FAIL("result too large (no LargeIntegers yet)");
+    int64_t r = (int64_t)v * ((int64_t)1 << n);
+    if (!int_fits(r)) FAIL("result too large (no LargeIntegers yet)");
+    ANSWER(int_oop((int32_t)r));
+}
+
+PRIM(p_asCharacter)
+{
+    int32_t v = oop_int(args[0]);
+    if (v < 0 || v > 0x10FFFF) FAIL("not a character code");
+    ANSWER(char_oop((uint32_t)v));
+}
+PRIM(p_charValue) { (void)vm; ANSWER(int_oop((int32_t)oop_char(args[0]))); }
+
+/* ---- Strings and arrays ------------------------------------------------ */
+
+PRIM(p_bytesEqual)
+{
+    oop a = args[0], b = args[1];
+    if (class_of(vm, a) != class_of(vm, b)) ANSWER(OOP_FALSE);
+    uint32_t n = om_size(vm, a);
+    ANSWER(bool_oop(n == om_size(vm, b) && memcmp(om_bytes(vm, a), om_bytes(vm, b), n) == 0));
+}
+
+PRIM(p_bytesHash)
+{
+    ANSWER(int_oop((int32_t)(hash_bytes(om_bytes(vm, args[0]), om_size(vm, args[0])) & 0x3FFFFFFF)));
+}
+
+PRIM(p_concat)
+{
+    oop a = args[0], b = args[1];
+    if (!indexable(vm, a) || !indexable(vm, b) || om_format(vm, a) != om_format(vm, b) ||
+        is_byte_array(vm, a) != is_byte_array(vm, b) || named(vm, a) || named(vm, b))
+        FAIL("argument is the wrong kind of collection");
+    uint32_t na = om_size(vm, a), nb = om_size(vm, b);
+    oop cls = class_of(vm, a);
+    if (cls == vm->cls[C_Symbol]) cls = vm->cls[C_String];
+    oop r = om_alloc(vm, cls, om_format(vm, a), na + nb);
+    if (om_format(vm, a) == FMT_POINTERS) {
+        for (uint32_t i = 0; i < na; i++) om_store(vm, r, i, om_get(vm, a, i));
+        for (uint32_t i = 0; i < nb; i++) om_store(vm, r, na + i, om_get(vm, b, i));
+    } else {
+        memcpy(om_bytes(vm, r), om_bytes(vm, a), na);
+        memcpy(om_bytes(vm, r) + na, om_bytes(vm, b), nb);
+    }
+    ANSWER(r);
+}
+
+PRIM(p_asSymbol)
+{
+    char buf[128];
+    uint32_t n = om_size(vm, args[0]);
+    if (n > sizeof buf) FAIL("too long for a symbol");
+    memcpy(buf, om_bytes(vm, args[0]), n);
+    ANSWER(intern(vm, buf, n));
+}
+
+PRIM(p_symbolAsString)
+{
+    uint32_t n = om_size(vm, args[0]);
+    oop r = om_alloc(vm, vm->cls[C_String], FMT_BYTES, n);
+    memcpy(om_bytes(vm, r), om_bytes(vm, args[0]), n);
+    ANSWER(r);
+}
+
+PRIM(p_associate)
+{
+    oop a = om_alloc(vm, vm->cls[C_Association], FMT_FIXED, ASSOC_SIZE);
+    om_store(vm, a, ASSOC_KEY, args[0]);
+    om_store(vm, a, ASSOC_VALUE, args[1]);
+    ANSWER(a);
+}
+
+/* ---- Classes ----------------------------------------------------------- */
+
+static bool instantiate(VM *vm, oop cls, int32_t n, oop *result)
+{
+    uint32_t spec = (uint32_t)oop_int(om_get(vm, cls, CLASS_FORMAT));
+    Format fmt = (Format)(spec & 0xF);
+    if (fmt == FMT_NONE || fmt == FMT_METHOD) FAIL("this class cannot be instantiated with new");
+    if (fmt == FMT_FIXED && n != 0) FAIL("this class is not indexable");
+    if (n < 0) FAIL("size must not be negative");
+    ANSWER(om_alloc(vm, cls, fmt, (spec >> 4) + (uint32_t)n));
+}
+PRIM(p_new) { return instantiate(vm, args[0], 0, result); }
+PRIM(p_newSize)
+{
+    if (!is_int(args[1])) FAIL("size must be an integer");
+    return instantiate(vm, args[0], oop_int(args[1]), result);
+}
+
+PRIM(p_subclass)
+{
+    char vars[256];
+    oop s = args[2];
+    if (class_of(vm, args[1]) != vm->cls[C_Symbol]) FAIL("class name must be a Symbol");
+    if (class_of(vm, s) != vm->cls[C_String]) FAIL("instance variable names must be a String");
+    uint32_t n = om_size(vm, s);
+    if (n > sizeof vars) FAIL("too many instance variable names");
+    memcpy(vars, om_bytes(vm, s), n);
+    ANSWER(new_class(vm, args[1], args[0], vars, n));
+}
+
+/* The compiler reads the source in place, so the collector must not
+ * compact while a compilation is running. */
+PRIM(p_compile)
+{
+    oop s = args[1];
+    if (class_of(vm, s) != vm->cls[C_String]) FAIL("source must be a String");
+    oop m = compile_method(vm, args[0], (const char *)om_bytes(vm, s), om_size(vm, s));
+    ANSWER(om_get(vm, m, METHOD_SELECTOR));
+}
+
+/* ---- Blocks ------------------------------------------------------------ */
+
+#define VALUE(name, argc) PRIM(name) { (void)args; (void)result; activate_block(vm, argc); return true; }
+VALUE(p_value0, 0)
+VALUE(p_value1, 1)
+VALUE(p_value2, 2)
+VALUE(p_value3, 3)
+VALUE(p_value4, 4)
+
+PRIM(p_valueWithArguments)
+{
+    oop a = args[1];
+    (void)result;
+    if (class_of(vm, a) != vm->cls[C_Array]) FAIL("argument must be an Array");
+    uint32_t n = om_size(vm, a);
+    if (n > 255) FAIL("too many arguments");
+    vm->sp--;
+    for (uint32_t i = 0; i < n; i++) push(vm, om_get(vm, a, i));
+    activate_block(vm, n);
+    return true;
+}
+
+PRIM(p_numArgs) { ANSWER(int_oop(oop_int(om_get(vm, args[0], BLOCK_SHAPE)) >> 16)); }
+
+/* ---- Transcript -------------------------------------------------------- */
+
+PRIM(p_show)
+{
+    oop s = args[1];
+    if (class_of(vm, s) != vm->cls[C_String] && class_of(vm, s) != vm->cls[C_Symbol])
+        FAIL("argument must be a String");
+    vm->write(vm->write_ctx, (const char *)om_bytes(vm, s), om_size(vm, s));
+    ANSWER(args[0]);
+}
+
+/* ---- Table -------------------------------------------------------------
+ * A method's primitive number is its position here plus one. */
+
+static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = {
+    {C_ProtoObject, "==", p_identical},
+    {C_ProtoObject, "class", p_class},
+    {C_ProtoObject, "identityHash", p_identityHash},
+    {C_Object, "=", p_identical},
+    {C_Object, "hash", p_identityHash},
+    {C_Object, "printString", p_printString},
+    {C_Object, "size", p_size},
+    {C_Object, "at:", p_at},
+    {C_Object, "at:put:", p_atPut},
+    {C_Object, "->", p_associate},
+    {C_SmallInteger, "+", p_add},
+    {C_SmallInteger, "-", p_sub},
+    {C_SmallInteger, "*", p_mul},
+    {C_SmallInteger, "/", p_divide},
+    {C_SmallInteger, "//", p_floorDiv},
+    {C_SmallInteger, "\\\\", p_floorMod},
+    {C_SmallInteger, "quo:", p_quo},
+    {C_SmallInteger, "rem:", p_rem},
+    {C_SmallInteger, "<", p_lt},
+    {C_SmallInteger, ">", p_gt},
+    {C_SmallInteger, "<=", p_le},
+    {C_SmallInteger, ">=", p_ge},
+    {C_SmallInteger, "bitAnd:", p_bitAnd},
+    {C_SmallInteger, "bitOr:", p_bitOr},
+    {C_SmallInteger, "bitXor:", p_bitXor},
+    {C_SmallInteger, "bitShift:", p_bitShift},
+    {C_SmallInteger, "asCharacter", p_asCharacter},
+    {C_Character, "value", p_charValue},
+    {C_ArrayedCollection, ",", p_concat},
+    {C_ByteArray, "=", p_bytesEqual},
+    {C_ByteArray, "hash", p_bytesHash},
+    {C_String, "=", p_bytesEqual},
+    {C_String, "hash", p_bytesHash},
+    {C_String, "asSymbol", p_asSymbol},
+    {C_Symbol, "asString", p_symbolAsString},
+    {C_Object, "error:", p_error},
+    {C_Behavior, "new", p_new},
+    {C_Behavior, "new:", p_newSize},
+    {C_Behavior, "compile:", p_compile},
+    {C_Class, "subclass:instanceVariableNames:", p_subclass},
+    {C_BlockClosure, "value", p_value0},
+    {C_BlockClosure, "value:", p_value1},
+    {C_BlockClosure, "value:value:", p_value2},
+    {C_BlockClosure, "value:value:value:", p_value3},
+    {C_BlockClosure, "value:value:value:value:", p_value4},
+    {C_BlockClosure, "valueWithArguments:", p_valueWithArguments},
+    {C_BlockClosure, "numArgs", p_numArgs},
+    {C_TranscriptStream, "show:", p_show},
+};
+#define NPRIMS (sizeof table / sizeof table[0])
+
+PrimFn prim_lookup(uint32_t n) { return table[n - 1].fn; }
+
+static uint32_t selector_args(const char *s)
+{
+    uint32_t n = 0;
+    if (strchr("+-*/\\~<>=@%|&?,", s[0])) return 1;
+    for (; *s; s++) n += *s == ':';
+    return n;
+}
+
+void install_method(VM *vm, oop cls, oop selector, oop method)
+{
+    oop dict = om_get(vm, cls, CLASS_METHODS);
+    if (dict == OOP_NIL) dict = idict_new(vm);
+    om_store(vm, cls, CLASS_METHODS, idict_put(vm, dict, selector, method));
+    flush_cache(vm);
+}
+
+void install_primitives(VM *vm)
+{
+    for (uint32_t i = 0; i < NPRIMS; i++) {
+        oop cls = vm->cls[table[i].cls];
+        oop sel = intern_z(vm, table[i].selector);
+        uint32_t argc = selector_args(table[i].selector);
+        oop m = om_alloc(vm, vm->cls[C_CompiledMethod], FMT_METHOD, METHOD_FIXED * 4);
+        om_store(vm, m, METHOD_SHAPE, int_oop((int32_t)(argc << 8 | argc)));
+        om_store(vm, m, METHOD_LIMITS, int_oop((int32_t)((i + 1) << 8)));
+        om_store(vm, m, METHOD_SELECTOR, sel);
+        om_store(vm, m, METHOD_CLASS, cls);
+        install_method(vm, cls, sel, m);
+    }
+}
