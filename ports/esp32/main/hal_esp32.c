@@ -6,6 +6,7 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 static uint64_t outputs; /* pins in output mode */
@@ -82,4 +83,22 @@ bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n)
 }
 
 uint64_t hal_microseconds(void) { return esp_timer_get_time(); }
-void hal_sleep(uint32_t milliseconds) { vTaskDelay(pdMS_TO_TICKS(milliseconds)); }
+
+void hal_alarm(uint64_t microseconds, void (*ring)(void *ctx), void *ctx)
+{
+    static esp_timer_handle_t timer;
+    if (timer) esp_timer_stop(timer);
+    if (!microseconds) return;
+    if (!timer) {
+        esp_timer_create_args_t args = {.callback = ring, .arg = ctx, .name = "smalltalk"}; /* always the same */
+        ESP_ERROR_CHECK(esp_timer_create(&args, &timer));
+    }
+    int64_t left = (int64_t)microseconds - esp_timer_get_time();
+    ESP_ERROR_CHECK(esp_timer_start_once(timer, left > 0 ? left : 0));
+}
+
+static StaticSemaphore_t wakes_buffer;
+static SemaphoreHandle_t wakes;
+__attribute__((constructor)) static void init_wakes(void) { wakes = xSemaphoreCreateBinaryStatic(&wakes_buffer); }
+void hal_wake(void) { xSemaphoreGive(wakes); }
+void hal_idle(void) { xSemaphoreTake(wakes, portMAX_DELAY); }

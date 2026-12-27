@@ -34,6 +34,9 @@ static const struct { const char *name; int super; uint8_t format; const char *i
     [C_TranscriptStream] = {"TranscriptStream", C_Object, FMT_NONE, ""},
     [C_SystemDictionary] = {"SystemDictionary", C_Object, FMT_NONE, ""},
     [C_Message] = {"Message", C_Object, FMT_FIXED, "selector arguments"},
+    [C_Process] = {"Process", C_Object, FMT_NONE, "name priority state suspended semaphore wakeHigh wakeLow context error"},
+    [C_Semaphore] = {"Semaphore", C_Object, FMT_FIXED, "signals"},
+    [C_ProcessorScheduler] = {"ProcessorScheduler", C_Object, FMT_NONE, ""},
 };
 
 /* ---- Bootstrap --------------------------------------------------------- */
@@ -76,6 +79,8 @@ static void bootstrap(VM *vm, void *ctx)
 
     name = intern_z(vm, "Smalltalk");
     define_global(vm, name, om_alloc(vm, vm->cls[C_SystemDictionary], FMT_FIXED, 0));
+    name = intern_z(vm, "Processor");
+    define_global(vm, name, om_alloc(vm, vm->cls[C_ProcessorScheduler], FMT_FIXED, 0));
     vm->sp = 0;
 
     install_primitives(vm);

@@ -117,6 +117,15 @@ static void print_at(Printer *p, oop o, int depth)
         puts_to(p, buf);
         puts_to(p, ">>#");
         put(p, (const char *)om_bytes(vm, sel), om_size(vm, sel));
+    } else if (cls == vm->cls[C_Process]) {
+        oop name = om_get(vm, o, PROCESS_NAME);
+        puts_to(p, "a Process (");
+        if (is_obj(name) && om_format(vm, name) == FMT_BYTES) {
+            put(p, (const char *)om_bytes(vm, name), om_size(vm, name));
+            puts_to(p, ", ");
+        }
+        snprintf(buf, sizeof buf, "%ld, %s)", (long)oop_int(om_get(vm, o, PROCESS_PRIORITY)), process_state(vm, o));
+        puts_to(p, buf);
     } else {
         class_name(vm, cls, buf, sizeof buf);
         puts_to(p, strchr("AEIOU", buf[0]) ? "an " : "a ");

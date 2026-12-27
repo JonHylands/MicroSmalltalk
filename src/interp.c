@@ -97,12 +97,16 @@ static CacheEntry *find_method(VM *vm, oop start, oop selector)
 {
     CacheEntry *e = cache_entry(vm, start, selector);
     if (e->cls == start && e->selector == selector) return e;
+    /* Two methods of one loop may share a slot. The older one moves next door. */
+    CacheEntry *other = &vm->cache[(uint32_t)(e - vm->cache) ^ 1];
+    if (other->cls == start && other->selector == selector) return other;
     vm->cache_misses++;
     for (oop cls = start; cls != OOP_NIL; cls = om_get(vm, cls, CLASS_SUPER)) {
         oop dict = om_get(vm, cls, CLASS_METHODS);
         if (dict == OOP_NIL) continue;
         oop m = idict_get(vm, dict, selector);
         if (m == OOP_NONE) continue;
+        *other = *e;
         *e = (CacheEntry){start, selector, m, (uint32_t)oop_int(om_get(vm, m, METHOD_SHAPE)),
                           (uint32_t)oop_int(om_get(vm, m, METHOD_LIMITS))};
         return e;
@@ -116,13 +120,6 @@ oop lookup(VM *vm, oop start, oop selector)
     return e ? e->method : OOP_NONE;
 }
 
-static void check_interrupt(VM *vm)
-{
-    if (!vm->interrupt) return;
-    vm->interrupt = false;
-    vm_error(vm, "interrupted");
-}
-
 /* Everything alive must be on the stack or in the frames. */
 void serve_request(VM *vm)
 {
@@ -132,7 +129,6 @@ void serve_request(VM *vm)
 
 static inline Frame *push_frame(VM *vm, oop method, uint32_t nargs, uint32_t ntemps, uint32_t maxstack, uint32_t code)
 {
-    check_interrupt(vm);
     if (vm->nframes >= MAX_FRAMES || vm->sp + ntemps + maxstack > STACK_OOPS)
         vm_error(vm, "stack overflow (recursion too deep)");
     Frame *f = &vm->frames[vm->nframes];
@@ -216,7 +212,7 @@ static void make_message(VM *vm, oop selector, uint32_t argc)
  * can use up the C stack. */
 static void send(VM *vm, oop cls, oop selector, uint32_t argc)
 {
-    for (;;) {
+    for (int again = 0;; again++) {
         const CacheEntry *e = find_method(vm, cls, selector);
         if (!e) {
             /* ProtoObject implements it, so this happens only once. */
@@ -247,7 +243,7 @@ static void send(VM *vm, oop cls, oop selector, uint32_t argc)
             return;
         }
         if (vm->resend == OOP_NONE) return; /* it pushed a frame */
-        check_interrupt(vm);
+        if (again > 10000) vm_error(vm, "perform: leads to itself");
         selector = vm->resend;
         argc = vm->resend_argc;
         cls = class_of(vm, vm->stack[vm->sp - argc - 1]);
@@ -273,7 +269,7 @@ static inline oop *element(const VM *vm, oop o, oop cls, oop index)
     return (oop *)(h + 1) + i;
 }
 
-/* Run until the bottom frame returns. */
+/* Run until the prompt's bottom frame returns, or it has something to read. */
 static oop interpret(VM *vm)
 {
     /* Cached from the top frame and vm->sp. SAVE before anything that can
@@ -297,14 +293,24 @@ static oop interpret(VM *vm)
 #define PUSH(x) (*sp = (x), sp++)
 #define TOP (sp[-1])
 
+/* After every send, with everything saved. This is where processes switch. */
+#define CALLED() do { \
+        if (__builtin_expect(vm->attention, 0) && !reschedule(vm)) return OOP_NONE; \
+        LOAD(); \
+    } while (0)
 /* Every loop comes here. */
 #define LOOPED() do { \
-        check_interrupt(vm); \
-        if (vm->request) { \
+        if (__builtin_expect(vm->attention, 0)) { \
             SAVE(); \
-            serve_request(vm); \
-            LOAD(); \
+            CALLED(); \
         } \
+    } while (0)
+/* The bottom frame has returned. */
+#define ENDED(result) do { \
+        if (vm->active == vm->prompt) return result; \
+        process_ended(vm); \
+        vm->attention = true; \
+        CALLED(); \
     } while (0)
 
     LOAD();
@@ -342,7 +348,7 @@ static oop interpret(VM *vm)
                 if (!prim) {
                     SAVE();
                     activate(vm, e->method, e->shape, e->limits);
-                    LOAD();
+                    CALLED();
                     break;
                 }
                 /* Element access in Arrays and the like, when all is well;
@@ -367,7 +373,7 @@ static oop interpret(VM *vm)
             }
             SAVE();
             send(vm, cls, selector, argc);
-            LOAD();
+            CALLED();
             break;
         }
         case OP_SEND_SUPER: {
@@ -376,7 +382,7 @@ static oop interpret(VM *vm)
             ip += 2;
             SAVE();
             send(vm, om_get(vm, om_get(vm, f->method, METHOD_CLASS), CLASS_SUPER), selector, argc);
-            LOAD();
+            CALLED();
             break;
         }
         case OP_SEND_SPECIAL: {
@@ -415,7 +421,7 @@ static oop interpret(VM *vm)
             ordinary:
                 SAVE();
                 send(vm, class_of(vm, a), vm->special[op], 1);
-                LOAD();
+                CALLED();
                 break;
             }
             /* Usually a conditional jump comes next. Do it at once. */
@@ -497,7 +503,10 @@ static oop interpret(VM *vm)
                 else if (op == OP_JUMP_NOT_NIL) jump = v != OOP_NIL;
                 else if (v == OOP_TRUE) jump = op == OP_JUMP_TRUE;
                 else if (v == OOP_FALSE) jump = op == OP_JUMP_FALSE;
-                else not_boolean(vm, v);
+                else {
+                    SAVE();
+                    not_boolean(vm, v);
+                }
                 if (!jump) break;
             }
             ip += distance;
@@ -508,12 +517,17 @@ static oop interpret(VM *vm)
             uint32_t home = f->home;
             /* A block whose method is gone can itself be running at the
              * method's old index, hence the is_block test. */
-            if (home >= vm->nframes || vm->frames[home].is_block || vm->frames[home].home_id != f->home_id)
+            if (home >= vm->nframes || vm->frames[home].is_block || vm->frames[home].home_id != f->home_id) {
+                SAVE();
                 vm_error(vm, "cannot return: the method that created this block has already returned");
+            }
             oop result = TOP;
             vm->sp = vm->frames[home].base;
             vm->nframes = home;
-            if (vm->nframes == 0) return result;
+            if (vm->nframes == 0) {
+                ENDED(result);
+                break;
+            }
             LOAD();
             PUSH(result);
             break;
@@ -522,7 +536,10 @@ static oop interpret(VM *vm)
             oop result = TOP;
             vm->sp = f->base;
             vm->nframes--;
-            if (vm->nframes == 0) return result;
+            if (vm->nframes == 0) {
+                ENDED(result);
+                break;
+            }
             LOAD();
             PUSH(result);
             break;
@@ -544,9 +561,4 @@ oop vm_run(VM *vm, oop method, oop receiver)
     return interpret(vm);
 }
 
-oop vm_perform(VM *vm, oop receiver, oop selector)
-{
-    push(vm, receiver);
-    send(vm, class_of(vm, receiver), selector, 0);
-    return vm->nframes ? interpret(vm) : vm->stack[vm->sp - 1]; /* it may have been a primitive */
-}
+oop vm_continue(VM *vm) { return reschedule(vm) ? interpret(vm) : OOP_NONE; }

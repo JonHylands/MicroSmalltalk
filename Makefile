@@ -1,7 +1,7 @@
 CC ?= cc
-WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror
+WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror -pthread
 # The VM itself, as it runs on a chip
-CORE = src/objmem.c src/gc.c src/interp.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c
+CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/prims.c src/compiler.c src/print.c src/classes.c src/image.c src/api.c src/link.c
 # The pretend hardware used on Linux
 HAL = src/hal_linux.c
 # Added on the host, to build images
@@ -23,7 +23,7 @@ build/base_image.c: build/mstc $(LIB)
 	@./build/mstc -c -o $@ $(LIB) > /dev/null
 
 build/mst: $(CORE) $(HAL) src/main_linux.c build/base_image.c $(HEADERS) Makefile
-	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -pthread -o $@
+	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) src/main_linux.c build/base_image.c -o $@
 
 build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c build/base_image.c $(HEADERS) Makefile
 	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c build/base_image.c -o $@
@@ -38,7 +38,7 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@
 
 # Independent sections, run side by side by "make test".
-SECTIONS = link link-stress mstlink snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = processes processes-stress link link-stress mstlink snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -46,9 +46,9 @@ test: build/test_vm build/mst build/mstlink
 	@$(MAKE) --no-print-directory -k -O -j$(JOBS) $(SECTIONS:%=run-%)
 	@echo "all sections passed"
 
-run-link run-snippets run-gc run-changes run-exhaustion: run-%: build/test_vm
+run-processes run-link run-snippets run-gc run-changes run-exhaustion: run-%: build/test_vm
 	@./build/test_vm $*
-run-link-stress run-snippets-stress run-gc-stress run-changes-stress run-exhaustion-stress: run-%-stress: build/test_vm
+run-processes-stress run-link-stress run-snippets-stress run-gc-stress run-changes-stress run-exhaustion-stress: run-%-stress: build/test_vm
 	@./build/test_vm $* stress
 run-mstlink: build/mst build/mstlink
 	@python3 tests/test_mstlink.py

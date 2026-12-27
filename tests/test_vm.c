@@ -305,7 +305,7 @@ static VM *interrupt_after_output;
 static void capture_and_interrupt(void *ctx, const char *s, size_t n)
 {
     capture(ctx, s, n);
-    if (nout > 20) interrupt_after_output->interrupt = true;
+    if (nout > 20) vm_interrupt(interrupt_after_output);
 }
 
 static void test_interrupt(VM *vm)
@@ -508,7 +508,7 @@ static void test_exhaustion(void)
 
 /* Random code can loop forever, so a timer keeps interrupting it. */
 static VM *fuzz_vm;
-static void on_timer(int sig) { (void)sig; if (fuzz_vm) fuzz_vm->interrupt = true; }
+static void on_timer(int sig) { (void)sig; if (fuzz_vm) { vm_interrupt(fuzz_vm); vm_input(fuzz_vm); } } /* as consoles do */
 
 static void interrupt_soon(VM *vm)
 {
@@ -778,6 +778,8 @@ static void test_app(bool copy)
     expect(vm, "Log", "nil"); /* a safe boot runs nothing */
     nout = 0;
     check(vm_start(vm) && nout == 0, "the application starts");
+    expect(vm, "{Log. Processor processes first}", "('leg knee ' a Process (Main, 40, ready))");
+    vm_idle(vm, true);
     for (size_t i = 0; i < sizeof checks_ / sizeof checks_[0]; i++) expect(vm, checks_[i][0], checks_[i][1]);
     vm_delete(vm);
 
@@ -816,10 +818,12 @@ static void test_startup_errors(void)
     munmap((void *)(uintptr_t)image, size);
     image = build(endless, 1, true, &size);
     vm = new_vm(64 * 1024, 4096);
-    interrupt_after_output = vm;
-    vm->write = capture_and_interrupt;
     nout = 0;
-    check(image && vm_load(vm, image, size) && !vm_start(vm) && strstr(out, "interrupted"), "start can be interrupted");
+    check(image && vm_load(vm, image, size) && vm_start(vm) && nout == 0, "an endless start");
+    vm_input(vm);
+    vm_idle(vm, false);
+    expect(vm, "Processor processes first", "a Process (Main, 40, ready)");
+    expect(vm, "Processor processes first terminate; state", "#terminated");
     vm_delete(vm);
     munmap((void *)(uintptr_t)image, size);
 }
@@ -997,6 +1001,185 @@ static void test_hardware(void)
     vm_delete(vm);
 }
 
+/* In a fresh system. */
+static const char *const process_snippets[][2] = {
+    {"log := ''. n := 0. s := Semaphore new. t := Semaphore new. x := nil. p := nil. q := nil. m := Semaphore forMutualExclusion. 0", "0"},
+    /* fork, order and priorities */
+    {"p := [log := log , 'a'] fork. log := log , 'b'. Smalltalk wait: 1. log := log , 'c'. log", "'bac'"},
+    {"p", "a Process (40, terminated)"}, {"p isTerminated", "true"}, {"p resume", "!it has ended"},
+    {"log := ''. #('a' 'b' 'c') do: [:e | [log := log , e] fork]. Smalltalk wait: 1. log", "'abc'"},
+    {"log := ''. [log := log , 'low'] forkAt: 30. [log := log , 'high '] forkAt: 45. Smalltalk wait: 1. log", "'high low'"},
+    {"log := ''. [log := log , '1'] forkAt: 60. log := log , '2'. log", "'12'"},
+    {"log := ''. [log := log , '1'. Processor yield. log := log , '3'] fork. [log := log , '2'. Processor yield. log := log , '4'] fork. Smalltalk wait: 1. log", "'1234'"},
+    {"log := ''. [[log := log , 'in '] fork. log := log , 'out '] fork. Smalltalk wait: 1. log", "'out in '"},
+    {"[p := [Processor activeProcess priority] fork. n := p priority] forkAt: 33. Smalltalk wait: 1. n", "33"},
+    {"Processor activeProcess", "a Process (prompt, 50, running)"}, {"Processor processes", "(a Process (prompt, 50, running))"},
+    {"[:e | e] fork", "!cannot take arguments"}, {"p := [| a b | a := 3. b := a + 1. n := a * b] newProcess. p", "a Process (40, new)"},
+    {"p name: 'mul'. p", "a Process (mul, 40, new)"}, {"p suspend", "!not running"}, {"n := 0. p resume; resume. Smalltalk wait: 1. n", "12"},
+    {"p := [] newProcess. p terminate. p state", "#terminated"}, {"p := [] fork. p terminate; terminate. p", "a Process (40, terminated)"},
+    {"[p := Processor activeProcess. p terminate. n := 99] fork. Smalltalk wait: 1. {p state. n}", "(#terminated 12)"},
+    {"p := [[true] whileTrue: [n := n + 1]] fork. Smalltalk wait: 5. p", "a Process (40, ready)"}, {"n > 100", "true"},
+    {"p terminate. n := 0. Smalltalk wait: 2. n", "0"},
+    {"Process new", "!cannot be instantiated"}, {"p become: Object new", "!relies on this object"}, {"3 perform: #fork", "!doesNotUnderstand: #fork"},
+    /* a process that is never at a loop, and one that never waits */
+    {"SmallInteger compile: 'fib self < 2 ifTrue: [^self]. ^(self - 1) fib + (self - 2) fib'", "#fib"},
+    {"n := 0. p := [30 fib. n := -1] fork. 1 to: 5 do: [:i | Smalltalk wait: 1]. n := n + 5. p terminate. n", "5"},
+    {"x := nil. p := [x := 15 fib] fork. q := [[Smalltalk wait: 1. x isNil] whileTrue] forkAt: 60. [q isTerminated] whileFalse: [Smalltalk wait: 1]. x", "610"},
+    /* suspending */
+    {"n := 0. p := [[true] whileTrue: [n := n + 1. Smalltalk wait: 1]] fork. Smalltalk wait: 5. p suspend. p", "a Process (40, suspended)"},
+    {"n := 0. Smalltalk wait: 5. n", "0"}, {"p resume. Smalltalk wait: 5. n > 0", "true"}, {"p terminate. Processor processes size", "1"},
+    {"Processor activeProcess suspend", "!the prompt cannot"}, {"Processor activeProcess terminate", "!the prompt cannot"},
+    {"n := 0. p := [n := 1. Processor activeProcess suspend. n := 2] fork. Smalltalk wait: 1. n", "1"}, {"p resume. Smalltalk wait: 1. n", "2"},
+    {"p := [s wait. n := 3] fork. Smalltalk wait: 1. p suspend. s signal. Smalltalk wait: 1. {n. p}", "(2 a Process (40, suspended))"},
+    {"p resume. Smalltalk wait: 1. {n. p state}", "(3 #terminated)"},
+    /* priority: */
+    {"log := ''. p := [log := log , 'p'] fork. q := [log := log , 'q'] fork. p priority: 35. Smalltalk wait: 1. log", "'qp'"},
+    {"log := ''. p := [log := log , 'p'] fork. p priority: 60. log := log , '.'. log", "'p.'"}, {"p priority: 0", "!from 1 to 100"}, {"p priority: 101", "!from 1 to 100"}, {"p priority: nil", "!from 1 to 100"},
+    {"Processor activeProcess priority: 20. [log := 'x'] fork. log", "'x'"}, {"Processor activeProcess priority", "50"},
+    /* Semaphores */
+    {"s signal; signal. s wait; wait. 1", "1"},
+    {"log := ''. #('a' 'b' 'c') do: [:e | [s wait. log := log , e] fork]. Smalltalk wait: 1. log := log , '.'. s signal; signal. Smalltalk wait: 1. log", "'.ab'"},
+    {"s signal. Smalltalk wait: 1. log", "'.abc'"},
+    {"log := ''. [s wait. log := log , '1'] forkAt: 60. log := log , '0'. s signal. log := log , '2'. log", "'012'"},
+    {"n := 0. p := [1 to: 200 do: [:i | s wait. n := n + 1. t signal]] fork. 1 to: 200 do: [:i | s signal. t wait]. n", "200"},
+    {"n := 0. 1 to: 4 do: [:k | [1 to: 25 do: [:i | m critical: [| old | old := n. Processor yield. n := old + 1]]. s signal] fork]. 1 to: 4 do: [:k | s wait]. n", "100"},
+    {"m critical: ['value' size]", "5"},
+    /* Time */
+    {"n := Smalltalk milliseconds. (Delay forMilliseconds: 30) wait. (Smalltalk milliseconds - n between: 30 and: 45)", "true"},
+    {"log := ''. #(20 5 12) do: [:ms | [Smalltalk wait: ms. log := log , ms printString , ' '] fork]. Smalltalk wait: 30. log", "'5 12 20 '"},
+    {"Smalltalk wait: 0. Smalltalk wait: -1", "!must be a number"},
+    {"n := 0. p := [[n := n + 1. Smalltalk wait: 2] repeat] forkAt: 60. 1 to: 10 do: [:i | 15 fib. Smalltalk wait: 2]. p terminate. n >= 10", "true"},
+    /* Errors stop only one process */
+    {"n := 0. p := [n := 1. nil zork. n := 2] newProcess name: 'bad'; resume. q := [Smalltalk wait: 1. n := n + 10] fork. Smalltalk wait: 5. n", "?11"},
+    {"p", "a Process (bad, 40, failed)"}, {"p error", "'UndefinedObject doesNotUnderstand: #zork'"}, {"p resume", "!because of an error"}, {"p terminate. Processor processes size", "1"},
+    {"1 to: 20 do: [:i | [self error: i printString] fork]. Smalltalk wait: 20. {Processor processes size. Processor processes first error}", "?(9 '13')"},
+    {"Processor terminateOthers. Processor processes size", "1"},
+    {"[[^3] value] fork. Smalltalk wait: 1. 7", "?7"}, {"SmallInteger compile: 'deep ^self deep'. [3 deep] fork. Smalltalk wait: 50. 7", "?7"},
+    {"x := [:k | k + 1]. SmallInteger compile: 'early [^self] fork. Smalltalk wait: 1. ^0'. 5 early", "?0"},
+    /* Blocks, variables and recursion survive switching */
+    {"x := Array new: 6. 1 to: 6 do: [:k | [| sum | sum := 0. 1 to: 30 do: [:i | sum := sum + (#(1 2 3) inject: k into: [:a :b | Processor yield. a + b])]. x at: k put: sum. s signal] fork]. 6 timesRepeat: [s wait]. x", "(210 240 270 300 330 360)"},
+    {"SmallInteger compile: 'slow self < 2 ifTrue: [Processor yield. ^self]. ^(self - 1) slow + (self - 2) slow'. 1 to: 4 do: [:k | [x at: k put: (k + 6) slow. s signal] fork]. 4 timesRepeat: [s wait]. x copyFrom: 1 to: 4", "(13 21 34 55)"},
+    {"Processor terminateOthers. Smalltalk garbageCollect. Processor processes size", "1"},
+};
+
+/* As expect; but ? means that error reports of processes come first. */
+static void expect_process(VM *vm, const char *src, const char *want)
+{
+    if (want[0] != '?') { expect(vm, src, want); return; }
+    bool ok = run(vm, src);
+    size_t n = strlen(want + 1);
+    check(ok && strstr(out, "Error in process") && nout > n + 1 && memcmp(out + nout - n - 1, want + 1, n) == 0, src);
+}
+
+static void test_processes(void)
+{
+    VM *vm = new_vm(256 * 1024, 8192);
+    for (int again = 0; again < 2; again++)
+        for (size_t i = 0; i < sizeof process_snippets / sizeof process_snippets[0]; i++) expect_process(vm, process_snippets[i][0], process_snippets[i][1]);
+
+    /* Ctrl-C */
+    interrupt_soon(vm);
+    expect(vm, "Semaphore new wait", "!interrupted");
+    interrupt_soon(vm);
+    expect(vm, "n := 0. p := [[n := n + 1] repeat] fork. Semaphore new wait", "!interrupted");
+    expect(vm, "p", "a Process (40, ready)");
+    run(vm, "p terminate. p := [[n := n + 1. Smalltalk wait: 1] repeat] forkAt: 60");
+    interrupt_soon(vm);
+    expect(vm, "[true] whileTrue", "!interrupted");
+    expect(vm, "p state = #failed", "false"); /* it does let the prompt have its turn */
+    run(vm, "p terminate");
+    interrupt_soon(vm);
+    expect_process(vm, "p := [[n := n + 1] repeat] forkAt: 60. 5", "?5");
+    expect(vm, "p error", "'interrupted'");
+    run(vm, "p terminate");
+
+    /* While the prompt waits for keys */
+    run(vm, "n := 0. p := [5 timesRepeat: [n := n + 1. Smalltalk wait: 1]. nil oops] fork");
+    nout = 0;
+    vm_idle(vm, true);
+    check(strncmp(out, "\nError in process: UndefinedObject doesNotUnderstand: #oops\n", 58) == 0, "errors while idle");
+    expect(vm, "n", "5");
+    run(vm, "p terminate. p := [[n := n + 1] repeat] fork");
+    vm_input(vm);
+    vm_idle(vm, false);
+    expect(vm, "n < 1000 and: [p state == #ready]", "true"); /* back at once, and it goes on later */
+    vm_interrupt(vm);
+    vm_input(vm);
+    vm_idle(vm, false);
+    expect(vm, "p state", "#ready"); /* Ctrl-C at an idle prompt leaves it alone */
+    run(vm, "p terminate. p := [Smalltalk wait: 20. [n := n + 1] repeat] forkAt: 60");
+    interrupt_soon(vm);
+    vm_idle(vm, false); /* a hog, and the prompt idle */
+    expect(vm, "p error", "'interrupted'");
+    run(vm, "p terminate");
+    Prompt pr = {0};
+    run(vm, "p := [Smalltalk compile: 'x ^('] fork");
+    prompt_line(vm, &pr, "x := 'a\n", 8);
+    vm_idle(vm, true); /* compiling elsewhere does not disturb unfinished input */
+    prompt_line(vm, &pr, "\n", 1);
+    nout = 0;
+    prompt_line(vm, &pr, "b' size\n", 8);
+    check(strcmp(out, "4\n") == 0, "a string over three lines");
+    test_hierarchy(vm);
+    fuzz_vm = NULL;
+    vm_delete(vm);
+
+    /* Memory running out at any moment */
+    int failed = 0, fine = 0;
+    for (uint32_t heap = 0; heap < 16000; heap += stress ? 1300 : 60) {
+        vm = new_vm(heap, 1200);
+        static const char *const lines[] = {
+            "n := 0. s := Semaphore new. SmallInteger compile: 'deep self = 0 ifTrue: [Processor yield. ^0]. ^(self - 1) deep + 1'",
+            "1 to: 8 do: [:k | [k * 5 timesRepeat: [n := n + (k * 5) deep. Smalltalk wait: 0]. s signal] fork]",
+            "[Smalltalk wait: 1. s signal] forkAt: 70",
+            "k := nil. [[k := k -> 1. Smalltalk wait: 0] repeat] forkAt: 45",
+            "1 to: 30 do: [:i | Smalltalk wait: 0]",
+        };
+        for (size_t i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+            bool ok = run(vm, lines[i]);
+            if (ok) fine++;
+            else failed++;
+            check(ok || strstr(out, "out of memory") || strstr(out, "undeclared"), "only memory runs out");
+        }
+        vm_input(vm);
+        vm_idle(vm, false);
+        check(gc_check(vm), "the heap is whole");
+        run(vm, "Processor terminateOthers");
+        run(vm, "k := nil");
+        if (getenv("SHOW")) printf("heap %u: %s %u of %u, %u processes\n", heap, run(vm, "3 + 4") ? "fine" : "FULL", vm->heap_used, vm->heap_size, vm->nprocesses);
+        if (heap > 3000) expect(vm, "3 + 4", "7");
+        vm_delete(vm);
+    }
+    check(failed > 3 && fine > 3, "memory ran out in some places");
+
+    /* Random programs in several processes at once, with random timing */
+    uint32_t seed = 77;
+    vm = new_vm(100 * 1024, 4096);
+    static const char *const acts[] = {
+        "Processor yield", "Smalltalk wait: 0", "s wait", "s signal", "s signal", "n := n + 1", "p suspend", "p resume", "q terminate", "p := Processor activeProcess",
+        "p priority: 41", "q priority: 39", "p priority: 55", "q := [s wait. n := n + 1] fork", "n printString", "m critical: [Processor yield]", "nil zork", "#(1 2 3) collect: [:e | Processor yield. e]",
+        "q := [[Smalltalk wait: 1] repeat] fork", "Smalltalk garbageCollect", "q := Processor processes last", "SmallInteger compile: 'tmp ^3'", "(Array new: 300) size", "s := Semaphore new",
+    };
+    run(vm, "n := 0. s := Semaphore new. m := Semaphore forMutualExclusion. p := q := nil");
+    for (int i = 0; i < (stress ? 200 : 6000); i++) {
+        char line[1000] = "";
+        size_t n = 0;
+        for (uint32_t k = 1 + next_random(&seed) % 4; k > 0; k--) {
+            n += (size_t)snprintf(line + n, sizeof line - n, "[");
+            for (uint32_t a = next_random(&seed) % 6; a > 0; a--) n += (size_t)snprintf(line + n, sizeof line - n, "%s. ", acts[next_random(&seed) % (sizeof acts / sizeof *acts)]);
+            n += (size_t)snprintf(line + n, sizeof line - n, "] forkAt: %u. ", 38 + (unsigned)(next_random(&seed) % 16));
+        }
+        snprintf(line + n, sizeof line - n, "Smalltalk wait: 0. Processor yield. 1");
+        check(run(vm, line), line);
+        vm_input(vm);
+        vm_idle(vm, false);
+        check(gc_check(vm), "the heap is whole");
+        if (i % 10 == 9) run(vm, "Processor terminateOthers");
+    }
+    expect(vm, "n > 1000 or: [n > 10]", "true");
+    vm_delete(vm);
+}
+
 static void test_prompt(void)
 {
     VM *vm = new_vm(64 * 1024, 4096);
@@ -1115,9 +1298,7 @@ static void expect_served(VM *vm, uint8_t op, const char *data, size_t n, const 
     serve_size = n;
     served = 0;
     oop result;
-    vm->request = false;
-    /* vm_eval leaves request alone, so it is served at the first chance. */
-    vm->request = true;
+    vm_request(vm); /* vm_eval leaves it alone, so it is served at the first chance */
     if (vm_eval(vm, src, strlen(src), &result)) {
         nout = 0;
         out[0] = 0;
@@ -1254,12 +1435,16 @@ int main(int argc, char **argv)
         LIST(block_snippets);
         printf("RESET%c%c", 0, 0); /* these want a fresh system */
         LIST(change_snippets);
+        printf("RESET%c%c", 0, 0);
+        LIST(process_snippets);
         return 0;
     }
     if (strcmp(section, "snippets") == 0) {
         test_snippets();
     } else if (strcmp(section, "link") == 0) {
         test_link_requests();
+    } else if (strcmp(section, "processes") == 0) {
+        test_processes();
     } else if (strcmp(section, "gc") == 0) {
         VM *vm = stress ? NULL : new_vm(256 * 1024, 8192);
         if (vm) test_gc(vm); /* makes too much garbage for stress mode */
@@ -1273,8 +1458,7 @@ int main(int argc, char **argv)
         test_unfinished(vm);
         /* A chain of perform: must not use up the C stack. */
         run(vm, "e := Array new: 2. e at: 1 put: #perform:withArguments:; at: 2 put: e");
-        interrupt_soon(vm);
-        expect(vm, "3 perform: #perform:withArguments: withArguments: e", "!interrupted");
+        expect(vm, "3 perform: #perform:withArguments: withArguments: e", "!leads to itself");
         vm_delete(vm);
         for (uint32_t seed = 1; seed <= (stress ? 1 : 8); seed++) test_changes(stress ? 40 : 200, seed);
         if (!stress) test_change_without_room();

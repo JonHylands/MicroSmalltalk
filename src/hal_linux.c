@@ -3,7 +3,11 @@
 #include "hal.h"
 #include "hal_linux.h"
 
+#include <pthread.h>
+#include <semaphore.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <time.h>
 
 void (*hal_log)(const char *line);
@@ -66,8 +70,67 @@ uint64_t hal_microseconds(void)
     return (uint64_t)((now.tv_sec - start.tv_sec) * 1000000 + (now.tv_nsec - start.tv_nsec) / 1000);
 }
 
-void hal_sleep(uint32_t milliseconds)
+static pthread_mutex_t alarm_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t alarm_changed;
+static uint64_t alarm_at;
+static void (*alarm_ring)(void *ctx);
+static void *alarm_ctx;
+
+static void *alarm_thread(void *arg)
 {
-    struct timespec t = {milliseconds / 1000, (long)(milliseconds % 1000) * 1000000};
-    nanosleep(&t, NULL);
+    (void)arg;
+    pthread_mutex_lock(&alarm_lock);
+    for (;;) {
+        uint64_t now = hal_microseconds();
+        if (!alarm_at) {
+            pthread_cond_wait(&alarm_changed, &alarm_lock);
+        } else if (now >= alarm_at) {
+            alarm_at = 0;
+            alarm_ring(alarm_ctx); /* with the lock, so that it can be cancelled for sure */
+        } else {
+            struct timespec t;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            uint64_t ns = (uint64_t)t.tv_nsec + (alarm_at - now) * 1000;
+            t.tv_sec += (time_t)(ns / 1000000000);
+            t.tv_nsec = (long)(ns % 1000000000);
+            pthread_cond_timedwait(&alarm_changed, &alarm_lock, &t);
+        }
+    }
+    return NULL;
+}
+
+static void start_alarm_thread(void)
+{
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&alarm_changed, &attr);
+    sigset_t all, old; /* signals are for the main thread */
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, alarm_thread, NULL) != 0) abort();
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
+void hal_alarm(uint64_t microseconds, void (*ring)(void *ctx), void *ctx)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, start_alarm_thread);
+    pthread_mutex_lock(&alarm_lock);
+    alarm_at = microseconds;
+    alarm_ring = ring;
+    alarm_ctx = ctx;
+    pthread_cond_signal(&alarm_changed);
+    pthread_mutex_unlock(&alarm_lock);
+}
+
+static sem_t wakes;
+__attribute__((constructor)) static void init_wakes(void) { sem_init(&wakes, 0, 0); }
+void hal_wake(void) { sem_post(&wakes); } /* fine in signal handlers */
+void hal_idle(void)
+{
+    fflush(stdout);
+    sem_wait(&wakes);
+    while (sem_trywait(&wakes) == 0) {}
 }

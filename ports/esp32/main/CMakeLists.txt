@@ -1,5 +1,5 @@
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../../..)
-set(CORE objmem gc interp prims compiler print classes image api link)
+set(CORE objmem gc interp process prims compiler print classes image api link)
 list(TRANSFORM CORE PREPEND ${ROOT}/src/)
 list(TRANSFORM CORE APPEND .c)
 
@@ -19,4 +19,4 @@ add_custom_command(OUTPUT ${ROOT}/build/base_image.c
 # uint32_t is unsigned long here, the same size as the unsigned %u expects.
 set_source_files_properties(${CORE} PROPERTIES COMPILE_OPTIONS "-Wno-format;-Wno-unused;-DNDEBUG")
 # ESP-IDF turns jump tables off, which makes the bytecode switch crawl.
-set_property(SOURCE ${ROOT}/src/interp.c APPEND PROPERTY COMPILE_OPTIONS "-fjump-tables" "-ftree-switch-conversion")
+set_property(SOURCE ${ROOT}/src/interp.c ${ROOT}/src/process.c APPEND PROPERTY COMPILE_OPTIONS "-fjump-tables" "-ftree-switch-conversion")

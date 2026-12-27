@@ -11,9 +11,8 @@
 
 static StreamBufferHandle_t input;
 static VM *volatile attached;
+static volatile bool busy;
 static Link *packets;
-static VM *requested; /* the one that packets are for */
-static void (*serve_idle)(VM *vm);
 
 /* Runs on the other core, so that Ctrl-C gets through whatever Smalltalk is
  * doing. Text typed or pasted meanwhile waits in the buffer. */
@@ -26,14 +25,15 @@ static void reader(void *arg)
             uint8_t text[4];
             uint32_t k = link_feed(packets, buf[i], esp_timer_get_time() / 1000, text);
             for (uint32_t t = 0; t < k; t++) {
-                VM *vm = attached;
-                if (text[t] == CTRL_C && vm) vm->interrupt = true;
-                /* Never wait for room: a Ctrl-C may be behind this. */
-                else xStreamBufferSend(input, &text[t], 1, vm ? 0 : portMAX_DELAY);
+                if (text[t] == CTRL_C && attached) vm_interrupt(attached);
+                if (text[t] == CTRL_C && busy) continue;
+                /* Never wait for room when a Ctrl-C may be behind this. */
+                xStreamBufferSend(input, &text[t], 1, busy ? 0 : portMAX_DELAY);
+                if (attached) vm_input(attached);
             }
         }
         /* Not only when it has just arrived: at boot that is before there is a VM. */
-        if (link_ready(packets) && requested) requested->request = true;
+        if (link_ready(packets) && attached) vm_request(attached);
     }
 }
 
@@ -50,6 +50,7 @@ void console_init(Link *link)
 void console_discard_input(void) { xStreamBufferReset(input); }
 
 void console_attach(VM *vm) { attached = vm; }
+void console_busy(bool b) { busy = b; }
 
 static void put(const char *s, size_t n)
 {
@@ -63,12 +64,6 @@ static void put(const char *s, size_t n)
 }
 
 void console_write_raw(void *ctx, const char *s, size_t n) { put(s, n); }
-
-void console_idle(VM *vm, void (*fn)(VM *vm))
-{
-    serve_idle = fn;
-    requested = vm;
-}
 
 void console_write(void *ctx, const char *s, size_t n)
 {
@@ -85,8 +80,7 @@ void console_write(void *ctx, const char *s, size_t n)
 static int next_char(void)
 {
     uint8_t c;
-    while (xStreamBufferReceive(input, &c, 1, pdMS_TO_TICKS(10)) != 1)
-        if (requested && requested->request) serve_idle(requested);
+    while (xStreamBufferReceive(input, &c, 1, 0) != 1) vm_idle(attached, false);
     return c;
 }
 

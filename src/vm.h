@@ -99,6 +99,24 @@ typedef struct {
 /* Message fields */
 enum { MESSAGE_SELECTOR, MESSAGE_ARGUMENTS, MESSAGE_SIZE };
 
+/* Process fields. Processes and Semaphores are always in RAM. */
+enum {
+    PROCESS_NAME, PROCESS_PRIORITY,
+    PROCESS_STATE,     /* a ProcessState */
+    PROCESS_SUSPENDED, /* true: does not run, whatever the state */
+    PROCESS_SEMAPHORE, /* that it is waiting for */
+    PROCESS_WAKE_HIGH, PROCESS_WAKE_LOW, /* when to stop sleeping: 30 bits each of hal_microseconds */
+    PROCESS_CONTEXT,   /* activations while it does not run, see process.c */
+    PROCESS_ERROR,     /* what stopped it */
+    PROCESS_SIZE
+};
+typedef enum { P_NEW, P_READY, P_SLEEPING, P_WAITING, P_IDLE, P_FAILED, P_DONE } ProcessState; /* the active one is ready too */
+#define USER_PRIORITY 40
+#define PROMPT_PRIORITY 50
+#define MAX_PRIORITY 100
+
+enum { SEMAPHORE_SIGNALS, SEMAPHORE_SIZE }; /* that nobody has waited for yet; nil is 0 */
+
 /* ---- Well-known classes ------------------------------------------------ */
 
 typedef enum {
@@ -107,7 +125,7 @@ typedef enum {
     C_Association, C_Collection, C_ArrayedCollection, C_Array, C_ByteArray,
     C_String, C_Symbol, C_CompiledMethod, C_BlockClosure, C_Behavior,
     C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
-    C_SystemDictionary, C_Message,
+    C_SystemDictionary, C_Message, C_Process, C_Semaphore, C_ProcessorScheduler,
     C_COUNT
 } ClassIndex;
 
@@ -159,7 +177,7 @@ extern const char *const special_names[SP_COUNT];
  * start of the structure they are in. */
 
 #define IMAGE_MAGIC 0x3154534Du /* MST1 */
-#define IMAGE_VERSION 2
+#define IMAGE_VERSION 3
 #define MAX_LAYERS 2
 
 typedef struct { uint32_t index, offset; } ImageEntry;
@@ -248,6 +266,16 @@ typedef struct VM {
     oop special[SP_COUNT];
     oop dnu_selector; /* #doesNotUnderstand: */
 
+    /* Processes, see process.c. OOP_NONE until something is evaluated. */
+    oop processes; /* Array of those that have started and not ended */
+    uint32_t nprocesses;
+    oop active; /* the one below; it may be waiting, if nobody else can run */
+    oop prompt;
+    bool idle;        /* the prompt has nothing to do */
+    bool until_quiet; /* and wants to know when nobody else has either */
+    uint32_t process_errors;
+    uint64_t alarm_at, interrupt_at;
+
     /* The running process */
     oop stack[STACK_OOPS];
     uint32_t sp; /* next free slot */
@@ -261,8 +289,10 @@ typedef struct VM {
     bool incomplete;  /* the compile error is that the source just stops, */
     int line_offset;  /* added to line numbers in compile errors */
     bool in_string;   /* and that was inside a string or comment */
-    volatile bool interrupt; /* set from outside to stop the running code */
-    volatile bool request;   /* set from outside to have serve called soon, */
+    volatile bool attention; /* one of these is set, or a process may have to be switched */
+    volatile bool interrupt; /* by vm_interrupt */
+    volatile bool input;     /* by vm_input */
+    volatile bool request;   /* by vm_request, to have serve called soon, */
     void (*serve)(void *ctx, struct VM *vm); /* between two bytecodes. It must */
     void *serve_ctx;                         /* not run Smalltalk code. */
     bool keep_source; /* of methods that are compiled; off when building images */
@@ -348,12 +378,30 @@ _Noreturn void vm_error(VM *vm, const char *fmt, ...) __attribute__((format(prin
 void serve_request(VM *vm);
 MethodInfo method_info(const VM *vm, oop method);
 oop vm_run(VM *vm, oop method, oop receiver);
-oop vm_perform(VM *vm, oop receiver, oop selector);
+oop vm_continue(VM *vm); /* whichever process should run; OOP_NONE when idle ends */
 void push(VM *vm, oop o);
 oop lookup(VM *vm, oop cls, oop selector); /* OOP_NONE if not understood */
 void activate_block(VM *vm, uint32_t argc); /* block and arguments are on the stack */
 void flush_cache(VM *vm);
 bool int_op(SpecialSelector op, int32_t a, int32_t b, oop *result);
+
+/* process.c. Those that answer a string answer what is wrong, or NULL. */
+bool reschedule(VM *vm);
+void prompt_ready(VM *vm);
+void process_ended(VM *vm);
+void process_failed(VM *vm);
+const char *process_state(const VM *vm, oop p);
+oop process_for_block(VM *vm, const oop *block); /* block is on the stack */
+const char *process_resume(VM *vm, oop p);
+const char *process_suspend(VM *vm, oop p);
+const char *process_terminate(VM *vm, oop p);
+const char *process_set_priority(VM *vm, oop p, oop priority);
+void process_yield(VM *vm);
+void process_sleep(VM *vm, uint32_t milliseconds);
+void semaphore_wait(VM *vm, oop semaphore);
+void semaphore_signal(VM *vm, oop semaphore);
+oop process_list(VM *vm);
+void processes_delete(VM *vm);
 
 /* image.c */
 uint32_t image_abi(void);
@@ -409,7 +457,7 @@ typedef struct {
      * the time; the heap itself is not fast. Must be zeroed. */
     void *(*alloc)(size_t bytes, bool fast);
     void (*dealloc)(void *p);
-    /* Optional: called in the middle of running code after vm->request is set.
+    /* Optional: called in the middle of running code after vm_request.
      * See link.h. */
     void (*serve)(void *ctx, VM *vm);
     void *serve_ctx;
@@ -423,14 +471,23 @@ void vm_delete(VM *vm);
 bool vm_load(VM *vm, const void *image, size_t size);
 /* Optional: copy all classes and method dictionaries to RAM, for speed. */
 bool vm_copy_classes(VM *vm);
-/* Send initialize to the bundle's classes, then start to Main. Errors are
- * written out. Leave this out for a safe boot. */
+/* Send initialize to the bundle's classes, then have a new process send start
+ * to Main; it runs in vm_idle. Errors are written out. Leave this out for a
+ * safe boot. */
 bool vm_start(VM *vm);
 /* These return false on error, with a message in vm->error. A result is
  * only safe until the next allocation. */
 bool vm_eval(VM *vm, const char *src, size_t n, oop *result);
 bool vm_try(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx); /* catch vm_error */
 bool vm_inside(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx); /* the same, from serve */
+/* Run the other processes until vm_input is called, or, if until_quiet, until
+ * none of them can run. A port calls this whenever it has to wait for keys. */
+void vm_idle(VM *vm, bool until_quiet);
+/* These may be called from other threads, interrupts and signal handlers. */
+void vm_interrupt(VM *vm); /* Ctrl-C: stop what the prompt is evaluating */
+void vm_input(VM *vm);     /* there is something to read */
+void vm_request(VM *vm);   /* call serve soon */
+void traceback(VM *vm);
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */
 /* One REPL step: evaluate the text, write the result or the error. If the
  * text is unfinished, does nothing and answers REPL_MORE, unless `last`: the

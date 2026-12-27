@@ -47,9 +47,39 @@ it with
     ./build/mst app.img
 
 At every boot, each class that has a class method `initialize` gets sent it,
-superclasses first. Then `Main start` runs, if there is a class `Main`. The
+superclasses first. Then `Main start` runs in a process of its own, if there is a
+class `Main`; the prompt works meanwhile. The
 source of every method is in the bundle, compressed: `(Leg >> #angle) source`.
 `mstc -x` leaves it out. `lib/` holds the base classes in the same format.
+
+## Processes
+
+    blinker := [[light toggle. Smalltalk wait: 500] repeat] fork
+    balance := [[self balance. (Delay forMilliseconds: 5) wait] repeat] forkAt: 60
+
+The rules are those of Smalltalk-80. The process with the highest priority runs,
+and takes over at once when it stops waiting. Equals take turns only when one of
+them waits, ends or sends `Processor yield`. Priorities go from 1 to 100. The
+prompt has 50, and what it forks gets 40 unless told otherwise, so the prompt
+stays usable whatever ordinary processes do.
+
+| | |
+| --- | --- |
+| `aBlock fork`, `forkAt:`, `newProcess` | Answer the Process; `newProcess` waits for `resume` |
+| `suspend`, `resume`, `terminate`, `priority:`, `name:` | |
+| `state`, `error` | `#running #ready #sleeping #waiting #suspended #failed #terminated` |
+| `Semaphore new`, `signal`, `wait` | First come, first served |
+| `Semaphore forMutualExclusion`, `critical:` | One process at a time |
+| `Smalltalk wait: ms`, `(Delay forMilliseconds: 5) wait` | Others run meanwhile |
+| `Processor processes`, `activeProcess`, `yield`, `terminateOthers` | |
+
+An error stops only the process it happens in. It is reported, and the process stays
+in `Processor processes` as `failed`, with its `error`; the last 8 are kept.
+Ctrl-C stops what was typed at the prompt, not the other processes. But if one with a
+higher priority keeps the prompt from running for half a second, it stops that one.
+
+There is no `ensure:` yet, so when `^`, an error or `terminate` leaves a `critical:`
+block, the semaphore stays taken. A collection holds up all processes.
 
 ## ESP32-S3
 
@@ -77,15 +107,16 @@ the application; that also happens after a crash.
     button := Pin inputPullUp: 0. button isLow
     Smalltalk wait: 500; milliseconds
 
-On Linux, `mst -v` shows what these would do. To change a running application, press
-Ctrl-C, compile the method, and start it again; its objects are still there:
+On Linux, `mst -v` shows what these would do. The prompt works while an application
+runs, so it can be changed on the fly:
 
     Blinker compile: 'blink led red: 20 green: 0 blue: 20. Smalltalk wait: 80. led off. Smalltalk wait: 80'
-    Light run
+    Processor terminateOthers
+    [Light run] fork
 
 Changes made at the prompt last until the next reset. `mstlink` makes this easier.
 The VM is one FreeRTOS task with core 1 to itself. A second task on core 0 reads
-USB, so that Ctrl-C always gets through. `tests/run_on_board.py` runs the test
+USB, so that Ctrl-C always gets through. Smalltalk processes are not FreeRTOS tasks. `tests/run_on_board.py` runs the test
 snippets on a board that has no application.
 
 ## Working on a running board: mstlink
@@ -122,9 +153,9 @@ The same works with a program running on Linux:
     ./build/mst -l 4000 build/blink.img
     ./build/mstlink -d localhost:4000 examples/blink      # in another terminal
 
-A change is taken in when the running code next repeats a loop or is in `wait:`.
+A change is taken in at the next send or loop, or at once if everything is waiting.
 
-## Status: milestone 7
+## Status: milestone 7, and processes
 
 Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
@@ -143,7 +174,7 @@ of an existing class alone. `doesNotUnderstand:`, `perform:`,
 `Smalltalk objectCount` are there too.
 
 Not yet: class-side instance variables, one-way `becomeForward:`,
-`allInstances`, `thisContext`, floats, LargeIntegers, processes, exceptions,
+`allInstances`, `thisContext`, floats, LargeIntegers, exceptions,
 `ensure:`.
 
 ## Source
@@ -154,6 +185,7 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
 | `src/objmem.c` | Object table, allocation, symbols, identity dictionaries |
 | `src/gc.c` | Garbage collector |
 | `src/interp.c` | Bytecode interpreter, sends, errors |
+| `src/process.c` | Processes: scheduling, waiting, switching |
 | `src/prims.c` | Methods written in C |
 | `src/compiler.c` | Tokenizer and compiler |
 | `src/print.c` | `printString` |
@@ -194,6 +226,13 @@ Not yet: class-side instance variables, one-way `becomeForward:`,
   method cache says that the primitive is what would run, so overriding them works.
   A comparison followed by a conditional jump is done in one step.
 - The build for chips leaves the asserts out; the Linux build and the tests have them.
+- The running process has the VM's one stack. When another takes over, the part in use
+  is copied to an Array on the heap. So a waiting process takes about 100 bytes and 2
+  table entries, and none needs a stack size. A switch takes 8 microseconds on an
+  ESP32-S3. If nobody else can run, nothing is copied.
+- Processes switch only after a send or at the end of a loop, when `vm->attention` is
+  set: by a primitive that waits, the alarm for the next sleeper, a key, Ctrl-C or
+  `mstlink`. That is one test, however many reasons there are.
 - An image is a heap written to a file. Objects refer to each other by table
   index, so it works at any address and is used in place, from flash. Booting
   fills in the object table and needs no heap. The first change to an object in

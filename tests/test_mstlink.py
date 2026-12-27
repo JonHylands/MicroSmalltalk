@@ -129,8 +129,8 @@ def main():
 
         # Edits at the board's prompt
         vm.process.send_signal(signal.SIGINT)
-        vm.wait_for("Error: interrupted")
         vm.wait_for("st> ")
+        vm.wait_for("four")  # the application goes on; the prompt works meanwhile
         vm.type("Ticker compile: 'word ^''five'''. Ticker compile: 'extra ^''\nsix!'' size'. Integer compile: 'half ^self // 2'\n")
         vm.wait_for("#half")
         result = link_once()
@@ -153,8 +153,12 @@ def main():
         vm.wait_for("#word")
         result = link_once("-f")
         check(result[0] == 0, "discarding edits", result)
-        vm.type("T word\n")
+        vm.type("Processor terminateOthers. T word\n")
         vm.wait_for("'five'")
+        time.sleep(0.2)
+        vm.type("[T word. 'still ', 'here'] value\n")
+        vm.wait_for("'still here'")
+        check("five" not in vm.text, "the application has stopped", vm.text)
 
         # A VM that comes back gets everything again.
         link = Process(ROOT / "build/mstlink", "-d", "localhost:" + port, "code", cwd=folder)

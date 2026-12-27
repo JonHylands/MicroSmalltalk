@@ -62,7 +62,12 @@ def main():
             continue
         count += 1
         got = board.ask(source)
-        ok = got.startswith("Error: ") and want[1:] in got if want.startswith("!") else got == want
+        if want.startswith("!"):
+            ok = got.startswith("Error: ") and want[1:] in got
+        elif want.startswith("?"):  # after error reports of processes
+            ok = "Error in process" in got and got.endswith("\n" + want[1:])
+        else:
+            ok = got == want
         if not ok:
             failures += 1
             print(f"FAIL {source}\n     expected: {want}\n     got: {got}")

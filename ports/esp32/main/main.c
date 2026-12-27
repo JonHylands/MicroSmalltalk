@@ -54,7 +54,6 @@ static const char *safe_boot_reason(void)
 
 static Link packets; /* from mstlink */
 static void serve_running(void *ctx, VM *vm) { link_serve(vm, &packets, true, console_write_raw, NULL); }
-static void serve_idle(VM *vm) { link_serve(vm, &packets, false, console_write_raw, NULL); }
 
 static void header(const VM *vm)
 {
@@ -86,8 +85,8 @@ static void run(void *arg)
             vTaskDelay(pdMS_TO_TICKS(2000));
         }
     }
-    console_idle(vm, serve_idle);
     console_attach(vm);
+    console_busy(true);
 
     size_t size;
     const void *bundle = find_bundle(&size);
@@ -105,8 +104,7 @@ static void run(void *arg)
             vm_start(vm);
         }
     }
-    console_attach(NULL);
-    vm->interrupt = false;
+    console_busy(false);
 
     static char line[1024];
     Prompt prompt = {0};
@@ -118,10 +116,9 @@ static void run(void *arg)
         if (n < 0) prompt_cancel(&prompt);
         if (n == KEY_CTRL_B) header(vm);
         if (n > 0) {
-            console_attach(vm);
+            console_busy(true);
             prompt_line(vm, &prompt, line, n);
-            console_attach(NULL);
-            vm->interrupt = false; /* too late to matter */
+            console_busy(false);
         }
     }
 }

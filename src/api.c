@@ -1,4 +1,5 @@
 /* What a port uses: starting the VM, and the REPL. */
+#include "hal.h"
 #include "vm.h"
 
 #include <stdio.h>
@@ -36,25 +37,64 @@ void vm_delete(VM *vm)
 {
     if (!vm) return;
     void (*dealloc)(void *) = vm->dealloc;
+    processes_delete(vm);
     om_free(vm);
     dealloc(vm);
 }
 
-bool vm_eval(VM *vm, const char *src, size_t n, oop *result)
+/* Forget what the prompt was doing. The other processes are not affected. */
+static void fresh_start(VM *vm)
 {
     vm->sp = vm->nframes = 0;
-    vm->interrupt = vm->incomplete = vm->in_string = false;
+    vm->interrupt = false;
+    vm->interrupt_at = 0;
+}
+
+bool vm_eval(VM *vm, const char *src, size_t n, oop *result)
+{
+    fresh_start(vm);
+    vm->incomplete = vm->in_string = false;
     jmp_buf here;
     vm->trap = &here;
-    if (setjmp(here)) return false;
+    if (setjmp(here)) { /* this can happen many times */
+        if (vm->active == vm->prompt) return false;
+        process_failed(vm);
+        *result = vm_continue(vm);
+        return true;
+    }
+    prompt_ready(vm);
     *result = vm_run(vm, compile_doit(vm, src, n), OOP_NIL);
     return true;
 }
 
+static void make_prompt(VM *vm, void *ctx) { (void)ctx; prompt_ready(vm); }
+
+void vm_idle(VM *vm, bool until_quiet)
+{
+    /* The next line may go on in the middle of the last one. */
+    bool incomplete = vm->incomplete, in_string = vm->in_string;
+    if (!vm_try(vm, make_prompt, NULL)) {
+        if (vm->request) serve_request(vm);
+        else if (!vm->input && !until_quiet) hal_idle();
+    } else {
+        om_store(vm, vm->prompt, PROCESS_STATE, int_oop(P_IDLE));
+        vm->idle = true;
+        vm->until_quiet = until_quiet;
+        jmp_buf here;
+        vm->trap = &here;
+        if (setjmp(here)) process_failed(vm); /* the prompt does nothing that can */
+        vm_continue(vm);
+        vm->idle = vm->until_quiet = false;
+        fresh_start(vm);
+    }
+    vm->input = false;
+    vm->incomplete = incomplete;
+    vm->in_string = in_string;
+}
+
 bool vm_try(VM *vm, void (*fn)(VM *vm, void *ctx), void *ctx)
 {
-    vm->sp = vm->nframes = 0;
-    vm->interrupt = false;
+    fresh_start(vm);
     jmp_buf here;
     vm->trap = &here;
     if (setjmp(here)) return false;
@@ -112,7 +152,7 @@ bool vm_copy_classes(VM *vm) { return vm_try(vm, copy_classes, NULL); }
 static void say(VM *vm, const char *s) { vm->write(vm->write_ctx, s, strlen(s)); }
 
 /* The methods that were running when vm_error was called. */
-static void traceback(VM *vm)
+void traceback(VM *vm)
 {
     char line[200], cls[64];
     uint32_t shown = 0;
@@ -187,24 +227,24 @@ ReplStatus prompt_end(VM *vm, Prompt *p)
 
 /* ---- Starting an application -------------------------------------------- */
 
-typedef struct { oop receiver; const char *selector; } Startup;
-static void send_startup(VM *vm, void *ctx)
+static bool start_with(VM *vm, const char *text)
 {
-    Startup *s = ctx;
-    vm_perform(vm, s->receiver, intern_z(vm, s->selector));
+    oop ignored;
+    if (vm_eval(vm, text, strlen(text), &ignored)) return true;
+    report(vm);
+    return false;
 }
 
 bool vm_start(VM *vm)
 {
-    oop list = vm->boot_list;
-    for (uint32_t i = 0; list != OOP_NONE && list != OOP_NIL && i < om_size(vm, list); i++)
-        if (!vm_try(vm, send_startup, &(Startup){om_get(vm, list, i), "initialize"})) {
-            report(vm);
-            return false;
-        }
-    oop main_class;
-    if (!vm_eval(vm, "Main", 4, &main_class)) return true; /* there is none */
-    if (vm_try(vm, send_startup, &(Startup){main_class, "start"})) return true;
-    report(vm);
-    return false;
+    oop list = vm->boot_list, ignored;
+    char text[80];
+    for (uint32_t i = 0; list != OOP_NONE && list != OOP_NIL && i < om_size(vm, list); i++) {
+        class_name(vm, om_get(vm, list, i), text, 64);
+        strcat(text, " initialize");
+        if (start_with(vm, text)) continue;
+        return false;
+    }
+    if (!vm_eval(vm, "Main", 4, &ignored)) return true; /* there is none */
+    return start_with(vm, "[Main start] newProcess name: 'Main'; resume");
 }

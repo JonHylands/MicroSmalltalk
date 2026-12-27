@@ -5,11 +5,11 @@
 #include "link.h"
 #include "vm.h"
 
-#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,13 +36,21 @@ static void log_hardware(const char *line)
 }
 
 static VM *running;
-static void on_interrupt(int sig) { (void)sig; if (running) running->interrupt = true; }
+static volatile sig_atomic_t ctrl_c;
+static void on_interrupt(int sig)
+{
+    (void)sig;
+    ctrl_c = 1;
+    if (!running) return;
+    vm_interrupt(running);
+    vm_input(running);
+}
 
 /* ---- For mstlink: a port on this computer only -------------------------- */
 
 static uint8_t link_buf[40000];
 static Link mst_link = {.buf = link_buf, .cap = sizeof link_buf};
-static int listener = -1, wake[2];
+static int listener = -1;
 static int client = -1; /* use __atomic for this one */
 
 static void send_client(void *ctx, const char *s, size_t n)
@@ -68,11 +76,8 @@ static void *link_thread(void *ctx)
         uint8_t buf[4096], text[4];
         for (ssize_t n; (n = recv(c, buf, sizeof buf, 0)) > 0;)
             for (ssize_t i = 0; i < n; i++) {
-                bool before = link_ready(&mst_link);
                 link_feed(&mst_link, buf[i], (uint32_t)(hal_microseconds() / 1000), text);
-                if (before || !link_ready(&mst_link)) continue;
-                vm->request = true;
-                if (write(wake[1], "", 1) < 0) perror("link");
+                if (link_ready(&mst_link)) vm_request(vm);
             }
         __atomic_store_n(&client, -1, __ATOMIC_RELEASE);
         close(c);
@@ -80,36 +85,58 @@ static void *link_thread(void *ctx)
     return NULL;
 }
 
+static void start_thread(void *(*fn)(void *), void *ctx)
+{
+    pthread_t thread;
+    sigset_t all, old; /* signals, like Ctrl-C, are for the main thread */
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);
+    if (pthread_create(&thread, NULL, fn, ctx) != 0) exit(1);
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
 static void start_link(VM *vm, uint32_t port)
 {
     struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     int on = 1;
-    pthread_t thread;
     listener = socket(AF_INET, SOCK_STREAM, 0);
     setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    if (listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof a) != 0 || listen(listener, 1) != 0 || pipe(wake) != 0) {
+    if (listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof a) != 0 || listen(listener, 1) != 0) {
         perror("cannot open the port for mstlink");
         exit(1);
     }
-    setvbuf(stdin, NULL, _IONBF, 0); /* so that poll knows about all input */
-    sigset_t interrupt, old; /* Ctrl-C is for the main thread */
-    sigemptyset(&interrupt);
-    sigaddset(&interrupt, SIGINT);
-    pthread_sigmask(SIG_BLOCK, &interrupt, &old);
-    if (pthread_create(&thread, NULL, link_thread, vm) != 0) exit(1);
-    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    start_thread(link_thread, vm);
 }
 
-/* Answer mstlink until there is something to read. False after Ctrl-C. */
+/* ---- Keyboard ------------------------------------------------------------ */
+
+static sem_t look;
+static volatile bool readable;
+static void *stdin_thread(void *ctx)
+{
+    for (;;) {
+        while (sem_wait(&look) != 0) {}
+        struct pollfd p = {STDIN_FILENO, POLLIN, 0};
+        poll(&p, 1, -1);
+        readable = true;
+        vm_input(ctx);
+    }
+    return NULL;
+}
+
+/* Let the other processes run until there is something to read. False after
+ * Ctrl-C. */
 static bool wait_for_input(VM *vm)
 {
-    while (listener >= 0) {
-        struct pollfd p[2] = {{STDIN_FILENO, POLLIN, 0}, {wake[0], POLLIN, 0}};
-        char c;
-        if (poll(p, 2, -1) < 0) return false;
-        if (p[1].revents && read(wake[0], &c, 1) == 1) link_serve(vm, &mst_link, false, send_client, NULL);
-        if (p[0].revents) return true;
+    static bool looking;
+    if (!looking) sem_post(&look);
+    looking = true;
+    while (!readable && !ctrl_c) vm_idle(vm, false);
+    if (ctrl_c) {
+        ctrl_c = 0;
+        return false;
     }
+    looking = readable = false;
     return true;
 }
 
@@ -184,6 +211,9 @@ int main(int argc, char **argv)
         printf("MicroSmalltalk v" MST_VERSION " on " __DATE__ "; Linux\n"
                "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
                vm->heap_used / 1024, vm->heap_size / 1024, vm->ot_live, vm->ot_size);
+    setvbuf(stdin, NULL, _IONBF, 0); /* so that poll knows about all input */
+    sem_init(&look, 0, 0);
+    start_thread(stdin_thread, vm);
     if (port) start_link(vm, port);
     if (!safe && !vm_start(vm)) ok = false;
 
@@ -194,19 +224,21 @@ int main(int argc, char **argv)
     for (;;) {
         if (tty) fputs(prompt_string(&prompt), stdout);
         fflush(stdout);
-        errno = 0;
-        ssize_t n = wait_for_input(vm) ? getline(&line, &size, stdin) : -1;
-        if (n < 0 && errno == EINTR) { /* Ctrl-C */
-            clearerr(stdin);
+        if (!wait_for_input(vm)) { /* Ctrl-C */
             puts("");
             prompt_cancel(&prompt);
             continue;
         }
+        ssize_t n = getline(&line, &size, stdin);
         if (n < 0) break;
+        ctrl_c = 0;
         if (prompt_line(vm, &prompt, line, (size_t)n) == REPL_ERROR) ok = false;
+        ctrl_c = 0; /* that was for this line */
     }
     if (prompt_end(vm, &prompt) == REPL_ERROR) ok = false;
     if (tty) puts("");
+    else vm_idle(vm, true); /* a script is done when its processes are */
+    if (vm->process_errors) ok = false;
     free(line);
     running = NULL;
     vm_delete(vm);

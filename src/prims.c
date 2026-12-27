@@ -91,7 +91,7 @@ PRIM(p_become)
         oop o = args[i];
         if (!is_obj(o)) FAIL("integers and characters cannot become something else");
         if (o == OOP_NIL || o == OOP_TRUE || o == OOP_FALSE || is_class(vm, o) || om_format(vm, o) == FMT_METHOD ||
-            class_of(vm, o) == vm->cls[C_Symbol])
+            class_of(vm, o) == vm->cls[C_Symbol] || class_of(vm, o) == vm->cls[C_Process])
             FAIL("the system relies on this object, so it cannot become another");
     }
     /* The collector counts on every object in flash being permanent. */
@@ -478,20 +478,32 @@ PRIM(p_neoPixels)
 PRIM(p_milliseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() / 1000 & 0x3FFFFFFF))); }
 PRIM(p_microseconds) { (void)vm; (void)args; ANSWER(int_oop((int32_t)(hal_microseconds() & 0x3FFFFFFF))); }
 
-/* In short naps, so that Ctrl-C and mstlink work. */
+/* ---- Processes ---------------------------------------------------------- */
+
+static bool did(VM *vm, const oop *args, oop *result, const char *why)
+{
+    if (why) FAIL(why);
+    ANSWER(args[0]);
+}
+PRIM(p_newProcess)
+{
+    if (oop_int(om_get(vm, args[0], BLOCK_SHAPE)) >> 16) FAIL("the block of a process cannot take arguments");
+    ANSWER(process_for_block(vm, args));
+}
+PRIM(p_resume) { return did(vm, args, result, process_resume(vm, args[0])); }
+PRIM(p_suspend) { return did(vm, args, result, process_suspend(vm, args[0])); }
+PRIM(p_terminate) { return did(vm, args, result, process_terminate(vm, args[0])); }
+PRIM(p_setPriority) { return did(vm, args, result, process_set_priority(vm, args[0], args[1])); }
+PRIM(p_processState) { ANSWER(intern_z(vm, process_state(vm, args[0]))); }
+PRIM(p_activeProcess) { (void)args; ANSWER(vm->active); }
+PRIM(p_processes) { (void)args; ANSWER(process_list(vm)); }
+PRIM(p_yield) { process_yield(vm); ANSWER(args[0]); }
+PRIM(p_semaphoreWait) { semaphore_wait(vm, args[0]); ANSWER(args[0]); }
+PRIM(p_semaphoreSignal) { semaphore_signal(vm, args[0]); ANSWER(args[0]); }
 PRIM(p_wait)
 {
     if (!is_int(args[1]) || oop_int(args[1]) < 0) FAIL("milliseconds must be a number");
-    uint64_t end = hal_microseconds() + (uint64_t)oop_int(args[1]) * 1000;
-    for (uint64_t now; !vm->interrupt && (now = hal_microseconds()) < end;) {
-        if (vm->request) serve_request(vm);
-        uint64_t left = (end - now + 999) / 1000;
-        hal_sleep(left > 20 ? 20 : (uint32_t)left);
-    }
-    if (vm->interrupt) {
-        vm->interrupt = false;
-        vm_error(vm, "interrupted");
-    }
+    process_sleep(vm, (uint32_t)oop_int(args[1]));
     ANSWER(args[0]);
 }
 
@@ -568,6 +580,17 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "milliseconds", p_milliseconds},
     {C_SystemDictionary, "microseconds", p_microseconds},
     {C_SystemDictionary, "wait:", p_wait},
+    {C_BlockClosure, "newProcess", p_newProcess},
+    {C_Process, "resume", p_resume},
+    {C_Process, "suspend", p_suspend},
+    {C_Process, "terminate", p_terminate},
+    {C_Process, "priority:", p_setPriority},
+    {C_Process, "state", p_processState},
+    {C_ProcessorScheduler, "activeProcess", p_activeProcess},
+    {C_ProcessorScheduler, "processes", p_processes},
+    {C_ProcessorScheduler, "yield", p_yield},
+    {C_Semaphore, "wait", p_semaphoreWait},
+    {C_Semaphore, "signal", p_semaphoreSignal},
     {C_SystemDictionary, "bytesFree", p_bytesFree},
     {C_SystemDictionary, "objectCount", p_objectCount},
 };

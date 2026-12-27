@@ -17,6 +17,10 @@ bool hal_pin_read(uint32_t pin, bool *high);
 bool hal_neopixels(uint32_t pin, const uint8_t *bytes, size_t n);
 
 uint64_t hal_microseconds(void); /* since boot */
-void hal_sleep(uint32_t milliseconds);
+/* Have ring(ctx) called at that time, from anywhere, instead of at the one set
+ * before. 0: do not. */
+void hal_alarm(uint64_t microseconds, void (*ring)(void *ctx), void *ctx);
+void hal_idle(void); /* rest until hal_wake is called, or has been since the last time */
+void hal_wake(void); /* from anywhere, including ring */
 
 #endif
