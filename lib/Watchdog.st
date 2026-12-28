@@ -1,8 +1,11 @@
 "Restarts the board if the program stops working, even if the firmware itself hangs. The program
-starts it, and from then on has to feed it in time, from the place that shows that all is well:
+starts it, and from then on its main loop has to feed it in time, after the work is done:
 
     Watchdog timeout: 2 seconds.
-    Timer every: 100 ms do: [self updateEverything. Watchdog feed].
+    [self updateEverything. Watchdog feed. Smalltalk wait: 10] repeat.
+
+Do not feed it from a process or Timer of its own. That would only show that processes still take
+turns, while the main loop may have stopped long ago.
 
 After such a restart the program does not start again by itself, and all pins are inputs. What
 happened is in the CrashLog. While the debugger holds up a process, the watchdog is paused."!

@@ -231,10 +231,11 @@ back, and there is one pretend I2C device, at 16r68 on SCL 8 and SDA 9.
 ## Watchdog
 
     Watchdog timeout: 2 seconds.
-    Timer every: 100 ms do: [self updateEverything. Watchdog feed].
+    [self updateEverything. Watchdog feed. Smalltalk wait: 10] repeat.
 
-From the first line on, the board restarts if it is not fed for that long: because the process that does it
-has stopped at an error or does not get its turn, or because the firmware hangs. Without that line there is
+From the first line on, the board restarts if it is not fed for that long: because the main loop has stopped
+at an error, is stuck or does not get its turn, or because the firmware hangs. Feed it only from the main loop,
+after the work is done. A process or timer just for feeding would go on when the main loop has stopped. Without that line there is
 no watchdog. `Watchdog stop` ends it.
 While the debugger holds up any process, at a `halt` or an error, the watchdog is paused, unless the firmware
 hangs so badly that not even interrupts work. After that it has all of its time again.
@@ -343,7 +344,8 @@ a WeAct Core Board and an Adafruit Feather. Needs `gcc-arm-none-eabi` with newli
 The first time, get the board into its bootloader: hold BOOT0, and press RESET. A Feather has
 no such button: connect its pin B0 to 3.3V, plug it in, and remove the wire after flashing. After that
 `make flash` does it by itself, as long as nothing else uses the serial port: setting that to
-1200 baud calls the bootloader, and a break restarts the board. When you change
+1200 baud calls the bootloader, and a break restarts the board. With several boards, add `PORT=` and a
+part of the name in `/dev/serial/by-id` of the one you mean. When you change
 `HSE_MHZ`, run `make clean` first.
 
 Pins have names, `Pin output: #B2`, or numbers, 16 per port, so that is 18. A11 and A12 are

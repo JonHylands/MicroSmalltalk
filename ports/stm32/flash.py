@@ -3,7 +3,8 @@
 
     flash.py ADDRESS FILE [ADDRESS FILE...]
 
-A board that runs Micro Smalltalk is sent to its bootloader first."""
+A board that runs Micro Smalltalk is sent to its bootloader first. If there are
+several, PORT=... in the environment, or for make, is part of the name of its port."""
 import fcntl
 import glob
 import os
@@ -27,7 +28,7 @@ def in_bootloader():
 
 
 def serial_ports():
-    return glob.glob("/dev/serial/by-id/usb-MicroSmalltalk_*")
+    return [p for p in glob.glob("/dev/serial/by-id/usb-MicroSmalltalk_*") if os.environ.get("PORT", "") in p]
 
 
 def wait_for(what, seconds):
@@ -62,7 +63,7 @@ def ask_for_bootloader(port):
 def main():
     files = list(zip(sys.argv[1::2], sys.argv[2::2]))
     if not in_bootloader() and len(serial_ports()) > 1:
-        return "there are several boards; unplug the others"
+        return "there are several boards; choose one with PORT=, a part of its name:\n" + "\n".join(serial_ports())
     # Now and then a Feather restarts into its firmware instead. Then ask again.
     for _ in range(10):
         if in_bootloader() or not serial_ports():

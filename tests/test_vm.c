@@ -1668,7 +1668,7 @@ static void test_processes(void)
             run(vm, "Processor processes do: [:e | e state == #suspended ifTrue: [e resume]]. s signal. Smalltalk wait: 1");
         }
         expect(vm, "in = out", "true");
-        expect(vm, "Processor terminateOthers. s := Semaphore new. p := [m critical: [x := 1]] fork. x := 0. Smalltalk wait: 1. Processor yield. {x. p state}", "(1 #terminated)");
+        expect(vm, "Processor terminateOthers. s := Semaphore new. p := [m critical: [x := 1]] fork. x := 0. 100 timesRepeat: [p state == #terminated ifFalse: [Smalltalk wait: 1]]. {x. p state}", "(1 #terminated)");
         if (failures > 5) { printf("%s\n", line); break; }
     }
     expect(vm, "in > 100", "true");

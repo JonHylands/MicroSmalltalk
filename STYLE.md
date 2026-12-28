@@ -65,6 +65,14 @@ this yet.
 - A generic class stays generic. What only one robot or device needs goes in a subclass: `BioloidDevice`
   knows about control tables, and its subclass `CrawlerDevice` what is in Crawler's.
 
+## Watchdog
+
+- The watchdog watches that the main loop is running, not that processes still take turns. So only the main
+  loop sends `Watchdog feed`, once each time around, after the work is done, and never a process or
+  timer just for that.
+- If other processes matter too, each one notes that it has done its work, and the main loop feeds the
+  watchdog only if all of them have.
+
 ## Methods with two names
 
 - If a method has a second name, one of the two does the work and the other sends it: `ms` is
