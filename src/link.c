@@ -1,5 +1,6 @@
 #include "hal.h"
 #include "link.h"
+#include "settings.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -161,6 +162,61 @@ static uint32_t typed_methods(VM *vm, Request *r)
     return sum;
 }
 
+/* ---- Files --------------------------------------------------------------- */
+
+static void list_board_files(Request *r)
+{
+    Setting s;
+    char size[16];
+    for (uint32_t i = 0; file_at(i, &s); i++) {
+        add(r, s.name, s.name_size);
+        add(r, "", 1);
+        snprintf(size, sizeof size, "%u", (unsigned)s.value_size);
+        add_string(r, size);
+    }
+}
+
+static uint32_t next_number(VM *vm, Request *r, int base) { return (uint32_t)strtoul(next_string(vm, r), NULL, base); }
+
+static void read_board_file(VM *vm, Request *r)
+{
+    const char *name = next_string(vm, r);
+    uint32_t at = next_number(vm, r, 10), count = next_number(vm, r, 10);
+    Setting s;
+    char text[16];
+    if (!file_get(name, strlen(name), &s)) vm_error(vm, "there is no file %.63s", name);
+    snprintf(text, sizeof text, "%u", (unsigned)s.value_size);
+    add_string(r, text);
+    snprintf(text, sizeof text, "%08x", at ? 0 : (unsigned)hash_bytes(s.value, s.value_size));
+    add_string(r, at ? "" : text);
+    if (at > s.value_size) at = s.value_size;
+    add(r, s.value + at, count < s.value_size - at ? count : s.value_size - at);
+}
+
+static void write_board_file(VM *vm, Request *r)
+{
+    char what = *next_string(vm, r);
+    const char *name = next_string(vm, r), *error;
+    uint32_t size = next_number(vm, r, 10), hash = next_number(vm, r, 16), handle = next_number(vm, r, 10), at = next_number(vm, r, 10);
+    Setting s;
+    if (what != 'w' && file_get(name, strlen(name), &s) && s.value_size == size && hash_bytes(s.value, size) == hash) {
+        if (what == 'b') add_string(r, "");
+        return; /* it is like that already, perhaps because this is a repetition */
+    }
+    if (what == 'b') {
+        char text[16];
+        error = file_begin(name, strlen(name), NULL, size, &handle);
+        snprintf(text, sizeof text, "%u", (unsigned)handle);
+        if (!error) add_string(r, text);
+    } else if (what == 'w') {
+        error = file_piece(handle, at, r->in, (size_t)(r->end - r->in));
+    } else {
+        bool arrived = file_unfinished(handle, &s) && s.value_size == size && hash_bytes(s.value, size) == hash;
+        error = arrived ? file_finish(handle) : "the file did not arrive completely";
+    }
+    if (error) vm_error(vm, "%s", error);
+}
+
 const char *vm_machine = "Linux";
 
 static void carry_out(VM *vm, void *ctx)
@@ -211,6 +267,14 @@ static void carry_out(VM *vm, void *ctx)
         break;
     }
     case LINK_TYPED: typed_methods(vm, r); break;
+    case LINK_FILES: list_board_files(r); break;
+    case LINK_FILE_READ: read_board_file(vm, r); break;
+    case LINK_FILE_WRITE: write_board_file(vm, r); break;
+    case LINK_FILE_REMOVE: {
+        const char *name = next_string(vm, r), *error = file_remove(name, strlen(name));
+        if (error) vm_error(vm, "%s", error);
+        break;
+    }
     case LINK_TOO_LONG: vm_error(vm, "this is too long for the board's memory");
     default: if (!debug_request(vm, r)) vm_error(vm, "unknown request; are the board and mstlink the same version?");
     }

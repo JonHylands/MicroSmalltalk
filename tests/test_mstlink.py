@@ -74,6 +74,48 @@ def check(ok, what, got=""):
         print(f"FAIL {what}\n     got: {got}")
 
 
+def test_files(folder, port):
+    """The options for files in the flash of the board, whose program goes on"""
+    here = folder / "files"
+    (here / "sub").mkdir(parents=True)
+
+    def link(*options, cwd=here):
+        r = subprocess.run([ROOT / "build/mstlink", "-d", "localhost:" + port, *options], cwd=cwd, capture_output=True, text=True, timeout=30)
+        return r.returncode, r.stdout + r.stderr
+
+    big = bytes(i * i // 7 % 256 for i in range(40000))
+    (here / "big.bin").write_bytes(big)
+    (here / "empty").write_bytes(b"")
+    (here / "config.json").write_text('{"speed": 40}\n')
+    (here / "bad.json").write_text('{"speed": 40\n "id": 3}\n')
+    (here / "notes").write_text("no json, so {")
+    check(link("--files") == (0, "there are no files\n"), "no files", link("--files"))
+    result = link("--put", "config.json", "--put", "big.bin", "--put", "empty", "--put", "notes", "--files")
+    check(result == (0, "put config.json, 14 bytes\nput big.bin, 40000 bytes\nput empty, 0 bytes\nput notes, 13 bytes\n"
+                        "     14  config.json\n  40000  big.bin\n      0  empty\n     13  notes\n"), "files to the board", result)
+    result = link("--put", "../config.json", cwd=here / "sub")
+    check(result == (0, "the board has the same config.json\n"), "the same again", result)
+    result = link("--put", "bad.json", "--put", "config.json")
+    check(result == (1, "bad.json is not proper JSON: line 2, column 2: expected , or }\n"), "a mistake is not sent, nor what follows", result)
+    result = link("--get", "big.bin", "--get", "empty", "--get", "config.json", cwd=here / "sub")
+    check(result[0] == 0 and (here / "sub/big.bin").read_bytes() == big and (here / "sub/empty").read_bytes() == b"", "files from the board", result)
+    (here / "config.json").write_text("mine")
+    result = link("--get", "config.json")
+    check(result[0] == 1 and "differs" in result[1] and (here / "config.json").read_text() == "mine", "another file is not replaced", result)
+    result = link("-f", "--get", "config.json")
+    check(result[0] == 0 and (here / "config.json").read_text() == '{"speed": 40}\n', "unless it should be", result)
+    check(link("--get", "zork") == (1, "there is no file zork\n"), "no such file")
+    (here / ("n" * 70)).write_text("x")
+    result = link("--put", "n" * 70)
+    check(result[0] == 1 and "1 to 63" in result[1], "a long name", result)
+    (here / "huge").write_bytes(bytes(70000))
+    result = link("--put", "huge")
+    check(result[0] == 1 and "65535" in result[1], "too large", result)
+    result = link("--remove", "big.bin", "--remove", "empty", "--remove", "notes", "--files")
+    check(result[0] == 0 and result[1].endswith("     14  config.json\n") and result[1].count("bin") == 1, "removing", result)
+    check(link("--files", "../code/Ticker.st")[0] == 2 and link("--files", "-1")[0] == 2, "options that do not go together")
+
+
 def test_web(folder, code, ticker, port):
     """The requests of the web page; tests/test_page.mjs uses the page itself."""
     with socket.socket() as s:
@@ -254,6 +296,7 @@ def main():
         link.process.kill()
 
         test_web(folder, code, ticker, port)
+        test_files(folder, port)
 
         # Everything is in the changes file.
         changes = (folder / "changes.st").read_text()

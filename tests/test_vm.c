@@ -798,8 +798,8 @@ static const char *const json_snippets[][2] = {
     {"Json write: {1. #(2 3). Dictionary new. #()}", "'[\n    1,\n    [2, 3],\n    {},\n    []\n]\n'"},
     {"Json write: 'q\"\\/', (String with: 10 asCharacter) , (String with: 1 asCharacter)", "'\"q\\\"\\\\/\\n\\u0001\"\n'"},
     {"(Json read: '\"\\u0041\\u00e9\\u20ac\\ud83d\\ude00\"') = 'A\303\251\342\202\254\360\237\230\200'", "true"},
-    {"Json read: '{\"a\": 1,\n  \"b\" 2}'", "!line 2, column 7: expected :"},
-    {"Json read: '{\"a\": 1\n \"b\": 2}'", "!line 2, column 2: expected , or }"},
+    {"Json read: '{\"a\": 1,' , (String with: 10 asCharacter) , '  \"b\" 2}'", "!line 2, column 7: expected :"},
+    {"Json read: '{\"a\": 1' , (String with: 10 asCharacter) , ' \"b\": 2}'", "!line 2, column 2: expected , or }"},
     {"Json read: '[1, 2'", "!line 1, column 6: expected , or ]"},
     {"Json read: '{\"a\": 1, \"b\": 2, \"a\": 3}'", "!line 1, column 18: the key 'a' is there already"},
     {"Json read: '[1, 1073741824]'", "!line 1, column 5: this number is too large"},
@@ -1933,6 +1933,43 @@ static void expect_served(VM *vm, uint8_t op, const char *data, size_t n, const 
 }
 #define SERVED(op, data, src, want) expect_served(vm, op, data, sizeof(data) - 1, src, want)
 
+/* Files: every request can come twice, or not at all. */
+static const char *file_request(VM *vm, const char *what, const char *handle, int at, const char *bytes)
+{
+    char data[80], hash[16];
+    snprintf(hash, sizeof hash, "%08x", (unsigned)hash_bytes((const uint8_t *)"new on", 6)); /* 6 bytes */
+    int n = snprintf(data, sizeof data, "%s%ca%c6%c%s%c%s%c%d%c%s", what, 0, 0, 0, hash, 0, handle, 0, at, 0, bytes);
+    return ask(vm, LINK_FILE_WRITE, data, (size_t)n);
+}
+static void test_link_files(void)
+{
+    VM *vm = new_vm(64 * 1024, 8192);
+    char handle[16];
+    run(vm, "f := File named: 'a'. f contents: 'old'");
+    file_request(vm, "b", "", 0, ""); /* say that this answer got lost */
+    snprintf(handle, sizeof handle, "%d", atoi(file_request(vm, "b", "", 0, "")));
+    check(atoi(handle) > 0, "begun");
+    for (int i = 0; i < 2; i++) check(!*file_request(vm, "w", handle, 3, " on"), "the second part, twice");
+    check(strstr(file_request(vm, "f", handle, 0, ""), "!the file did not arrive") != NULL, "a part is missing");
+    expect(vm, "f contents", "'old'");
+    expect(vm, "(File named: 'b') contents: 'other'. Settings at: #z put: 1", "1");
+    check(!*file_request(vm, "w", handle, 0, "new"), "the first part");
+    check(strstr(file_request(vm, "w", handle, 4, "new"), "!there is no such file") != NULL, "beyond the end");
+    for (int i = 0; i < 2; i++) check(!*file_request(vm, "f", handle, 0, ""), "finished, twice");
+    expect(vm, "{f contents. File names}", "('new on' ('a' 'b'))");
+    check(!strcmp(file_request(vm, "b", "", 0, ""), "|"), "it is like that already");
+    check(strstr(file_request(vm, "w", handle, 0, "new"), "!there is no such file") != NULL, "too late");
+    ASK(LINK_FILES, "", "a|6|b|5|");
+    ASK(LINK_FILE_READ, "a\0" "4\0" "9\0", "6||on");
+    ASK(LINK_FILE_READ, "a\0" "9\0" "9\0", "6||");
+    ASK(LINK_FILE_READ, "zork\0" "0\0" "9\0", "!there is no file zork");
+    ASK(LINK_FILE_WRITE, "w\0", "!bad request");
+    ASK(LINK_FILE_REMOVE, "a\0", "");
+    ASK(LINK_FILE_REMOVE, "a\0", "");
+    expect(vm, "(File named: 'b') remove. Settings remove: #z. File names", "()");
+    vm_delete(vm);
+}
+
 static void test_link_requests(void)
 {
     test_link = (Link){.buf = link_buf, .cap = sizeof link_buf};
@@ -2618,6 +2655,7 @@ int main(int argc, char **argv)
         if (!stress && !copied && !flat) test_floats();
     } else if (strcmp(section, "link") == 0) {
         test_link_requests();
+        test_link_files();
     } else if (strcmp(section, "debugger") == 0) {
         test_debugger();
     } else if (strcmp(section, "processes") == 0) {

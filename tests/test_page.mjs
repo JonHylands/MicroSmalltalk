@@ -51,7 +51,8 @@ start
     [true] whileTrue: [Smalltalk wait: 50]! !
 `);
 
-let ws, id = 0;
+let ws, id = 0, typed = ''; /* what to answer when the page asks for a name */
+const asked = [];
 const waiting = new Map(), problems = [];
 function cdp(method, params = {}) { return new Promise((ok, no) => { waiting.set(++id, {ok, no}); ws.send(JSON.stringify({id, method, params})); }); }
 async function js(expression) {
@@ -64,7 +65,7 @@ async function until(expression, what = expression) {
   const begun = Date.now();
   for (const end = begun + 8000; Date.now() < end; await sleep(40)) if (await js(expression)) { if (process.env.TIMES) console.log(Date.now() - begun, what); return true; }
   failures++;
-  console.log(`FAIL ${what}\n     why: ${await js(`document.getElementById('why').textContent + ' / ' + [...document.querySelectorAll('.message')].map(e => e.textContent).join(' / ') + ' / ' + document.getElementById('frames').textContent`)}`);
+  console.log(`FAIL ${what}\n     why: ${await js(`document.getElementById('why').textContent + ' / ' + [...document.querySelectorAll('.message')].map(e => e.textContent).join(' / ') + ' / ' + document.getElementById('frames').textContent + ' / asked: ' + ${JSON.stringify(asked.at(-1) ?? '')}`)}`);
   return false;
 }
 const click = name => js(`document.getElementById('${name}').click()`);
@@ -103,7 +104,7 @@ try {
     const m = JSON.parse(e.data);
     if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); m.error ? w.no(new Error(m.error.message)) : w.ok(m.result); }
     if (m.method === 'Runtime.exceptionThrown') problems.push(m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text);
-    if (m.method === 'Page.javascriptDialogOpening') cdp('Page.handleJavaScriptDialog', {accept: true});
+    if (m.method === 'Page.javascriptDialogOpening') { asked.push(m.params.message); cdp('Page.handleJavaScriptDialog', {accept: true, promptText: typed}); }
   };
   await cdp('Runtime.enable');
   await cdp('Page.enable');
@@ -247,6 +248,66 @@ try {
   if (pump !== "Object subclass: #Pump instanceVariableNames: 'rate'!\n\n!Pump methodsFor: 'private'!\nrate\n    ^rate! !\n") { failures++; console.log('FAIL Pump.st\n' + pump); }
   await click('remove');
   await until(has('code-message', 'removed Pump>>rate'));
+
+  /* Files on the board */
+  const evaluated = async (text, want, what) => { await type('workspace-text', text); await click('print-it'); await until(`document.getElementById('workspace-text').value.endsWith(${JSON.stringify(' ' + want)})`, what); };
+  const file = text => `document.getElementById('file-text').value === ${JSON.stringify(text)}`;
+  await click('tab-files');
+  await until(has('file-list', 'There are no files.'));
+  await until(`document.getElementById('file-text').readOnly && document.getElementById('file-save').disabled && !document.getElementById('file-new').disabled`, 'nothing is open');
+  typed = 'config.json';
+  await click('file-new');
+  await until(has('file-name', 'config.json, not saved yet'));
+  await type('file-text', '{\n    "name": "é", "speed": 40\n    "id": 3\n}\n');
+  await click('file-save');
+  await until(has('file-message', 'line 3, column 5: expected , or }'), 'a mistake is not saved');
+  await until(`document.activeElement.id === 'file-text' && document.activeElement.selectionStart === 35`, 'and the cursor is there');
+  await shot('file-mistake');
+  await evaluated('File names size', '0', 'the board has nothing yet');
+  const good = '{\n    "name": "é", "speed": 40,\n    "id": 3\n}\n';
+  await type('file-text', good);
+  await click('file-save');
+  await until(`${has('file-message', 'Saved.')} && ${has('file-list', 'config.json')} && document.getElementById('file-name').textContent === 'config.json'`, 'saved');
+  await shot('files');
+  await evaluated("(Json read: (File named: 'config.json') contents) at: 'speed'", '40', 'the program can read it');
+  await type('file-text', 'something else');
+  await click('file-cancel');
+  await until(file(good), 'cancel');
+  /* The program changes it as well */
+  await evaluated("(File named: 'config.json') contents: '[1]'. 7", '7', 'the program saves the file');
+  await type('file-text', '[2]');
+  await click('file-save');
+  await until(has('file-message', 'Saved.'));
+  checks++;
+  if (!asked.at(-1).includes('has changed on the board')) { failures++; console.log('FAIL it did not ask: ' + asked.at(-1)); }
+  await click('file-restart');
+  await until(has('file-message', 'cannot be restarted from here'), 'no restart on Linux');
+  typed = 'other.json';
+  await click('file-rename');
+  await until(`${has('file-name', 'other.json')} && ${has('file-list', 'other.json')} && !${has('file-list', 'config.json')}`, 'renamed');
+  await evaluated("(File named: 'other.json') contents size", '3', 'with its contents');
+  /* From this computer and back, bytes that are no text too */
+  const upload = async (name, contents) => {
+    fs.writeFileSync(path.join(folder, name), contents);
+    const {root: top} = await cdp('DOM.getDocument'), {nodeId} = await cdp('DOM.querySelector', {nodeId: top.nodeId, selector: '#file-chosen'});
+    await cdp('DOM.setFileInputFiles', {nodeId, files: [path.join(folder, name)]});
+  };
+  const wild = Buffer.from([...Array(3000).keys()].map(i => i * 7 % 256));
+  await upload('wild.bin', wild);
+  await until(`${has('file-name', 'wild.bin')} && ${has('file-message', 'not plain text')} && document.getElementById('file-text').readOnly`, 'uploaded');
+  await upload('bad.json', '{"a" 1}');
+  await until(has('file-message', 'bad.json is not proper JSON: line 1, column 6'), 'a mistake is not uploaded either');
+  const downloads = path.join(folder, 'downloads');
+  await cdp('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: downloads});
+  await click('file-download');
+  checks++;
+  let back = null;
+  for (let i = 0; i < 100 && back?.length !== wild.length; i++) { await sleep(50); try { back = fs.readFileSync(path.join(downloads, 'wild.bin')); } catch { /* not yet */ } }
+  if (!back?.equals(wild)) { failures++; console.log('FAIL the download differs: ' + back?.length); }
+  await click('file-remove');
+  await until(`!${has('file-list', 'wild.bin')} && ${has('file-list', 'other.json')} && document.getElementById('file-name').textContent === ''`, 'deleted');
+  await evaluated("(File named: 'new.txt') contents: 'x'. 8", '8', 'a file of the program');
+  await until(has('file-list', 'new.txt1 byte'), 'the list follows');
 
   /* When the page goes, so does the debugger. */
   await type('workspace-text', "p := [[M zork] ensure: [M speed: 77]] newProcess. p name: 'last'; resume");

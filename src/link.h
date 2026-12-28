@@ -41,6 +41,12 @@ enum {
     LINK_EVALUATE = 'E',  /* new number, process or "", frame, code: start this -> process */
     LINK_RESULT = 'V',    /* that number -> running, or done, handle, text; or error, text */
     LINK_FORGET = 'H',    /* all handles */
+    /* For files, see lib/File.st. Hashes are those of hash_bytes, in hexadecimal. */
+    LINK_FILES = 'D',       /* -> per file: name, size */
+    LINK_FILE_READ = 'Y',   /* name, position from 0, count -> size, hash of all ("" unless position is 0), then the bytes */
+    LINK_FILE_WRITE = 'W',  /* what, name, size, hash, handle, position, then bytes. what: b begin -> handle, or ""
+                             * if the file is like that already; w write these bytes; f finish: now it counts */
+    LINK_FILE_REMOVE = 'X', /* name, which need not be there */
     LINK_TOO_LONG = 0,    /* never sent: this was one, but larger than cap */
     LINK_OK = 'k', LINK_ERROR = 'e'
 };

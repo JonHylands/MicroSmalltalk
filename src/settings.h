@@ -28,5 +28,10 @@ const char *settings_put(const void *name, size_t n, uint8_t type, const void *v
 const char *file_begin(const void *name, size_t n, const void *data, size_t size, uint32_t *handle);
 const char *file_continue(uint32_t handle, const void *data, size_t size, uint32_t *at);
 const char *file_remove(const void *name, size_t n);
+/* The same for contents that come from elsewhere, bit by bit: file_begin with
+ * data NULL, each piece, and then the end. All but the first can be repeated. */
+bool file_unfinished(uint32_t handle, Setting *s); /* is this one being written? */
+const char *file_piece(uint32_t handle, uint32_t at, const void *data, size_t n);
+const char *file_finish(uint32_t handle);
 
 #endif

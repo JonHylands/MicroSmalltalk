@@ -434,6 +434,18 @@ The same works with a program running on Linux:
 
 A change is taken in at the next send or loop, or at once if everything is waiting.
 
+These options are for the files in the board's flash (see Settings and files). `mstlink` then does only that, and exits:
+
+    ./build/mstlink --files
+    ./build/mstlink --put config.json
+    ./build/mstlink --get config.json
+    ./build/mstlink --remove config.json
+
+They can be combined, and are carried out in order; `-d`, a device or a project chooses the board. The program on the board goes on
+meanwhile, and has the new contents when it reads the file again. A `.json` file is checked first, by the same
+classes as on the board. If there is a mistake, nothing is sent. `--get` does not replace a different file here, unless there is
+an `-f` too.
+
 ## The class browser and debugger
 
     ./build/mstlink -w 8001 examples/blink
@@ -454,6 +466,11 @@ code of that one only: its own classes, then those it shares, under the name of 
 shared class says which other devices of the project use it; if a change breaks one of those, you are told. A new
 class is for this device, unless you choose a shared folder. The connection changes too, to the board
 that is this device. Everything but running code also works without the board.
+
+**Files.** The files in the board's flash. Text can be edited; a `.json` file with a mistake is not saved, and the cursor goes to the
+mistake. If the program has saved the file since you opened it, you are asked first. "Save and restart" is for
+programs that only read their files when they start; it also stops everything that moves. What you change here is only on this
+board: Download it if it belongs with the code.
 
 **Workspace.** Do it, print it or inspect it: the selection, or the line of the cursor.
 Each runs in a process of its own, so an error in it can be debugged. Only one runs at a

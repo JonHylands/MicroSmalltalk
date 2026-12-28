@@ -55,7 +55,9 @@ tr[data-go]{cursor:pointer}tr[data-go]:hover{background:var(--faint)}
 .value{font-family:var(--mono);font-size:13px;overflow-wrap:anywhere}
 tr[aria-selected=true]{background:var(--ink)!important;color:var(--paper)}tr[aria-selected=true] .bad{color:inherit}
 h2 span{display:flex;gap:6px}h2 button{background:none;border-color:var(--paper);padding:0 8px;font-size:13px;font-weight:400}h2 button:hover:enabled{background:var(--paper);color:var(--ink)}
-main.expanded>#browser,main.expanded>#debugger{display:none}main.expanded>#side{grid-template-rows:minmax(110px,1fr) minmax(150px,1.3fr)}
+main.expanded>#browser,main.expanded>#debugger,main.expanded>#files{display:none}
+#files-body{display:grid;grid-template-columns:minmax(150px,1fr) 3fr;grid-template-rows:minmax(0,1fr);flex:1;min-height:0}#files-body>div{display:flex;flex-direction:column;min-height:0}#files-body>div+div{border-left:1px solid var(--rule)}
+#files-body td:last-child{text-align:right;white-space:nowrap}#files-body td:first-child{white-space:normal;overflow-wrap:anywhere;text-align:left}main.expanded>#side{grid-template-rows:minmax(110px,1fr) minmax(150px,1.3fr)}
 #transcript{margin:0;padding:7px 10px;font:13px/1.45 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;flex:1}
 #debug-body{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(100px,30%) minmax(0,1fr) minmax(110px,34%);flex:1;min-height:0}
 #debug-body>div{display:flex;flex-direction:column;min-height:0;border-top:1px solid var(--rule)}
@@ -64,14 +66,14 @@ main.expanded>#browser,main.expanded>#debugger{display:none}main.expanded>#side{
 .crumbs{display:flex;flex-wrap:wrap;gap:0 4px;padding:4px 9px;border-bottom:1px solid var(--faint)}
 .crumbs button{border:0;padding:0 3px;text-decoration:underline}
 .empty{padding:12px;color:var(--soft)}
-@media(max-width:820px){html,body{height:auto}body{display:block}main{grid-template-columns:minmax(0,1fr)}#side{grid-template-rows:none}#side .pane{height:240px}#browser,#debugger{height:max(640px,86vh)}#board{margin-left:0}}
+@media(max-width:820px){html,body{height:auto}body{display:block}main{grid-template-columns:minmax(0,1fr)}#side{grid-template-rows:none}#side .pane{height:240px}#browser,#debugger,#files{height:max(640px,86vh)}#board{margin-left:0}}
 </style>
 </head>
 <body>
 <header>
 <h1>Micro Smalltalk</h1>
 <label id="device-label" hidden>Device <select id="device"></select></label>
-<div class="tabs" role="tablist"><button role="tab" id="tab-browser" aria-controls="browser">Browser</button><button role="tab" id="tab-debugger" aria-controls="debugger">Debugger</button></div>
+<div class="tabs" role="tablist"><button role="tab" id="tab-browser" aria-controls="browser">Browser</button><button role="tab" id="tab-debugger" aria-controls="debugger">Debugger</button><button role="tab" id="tab-files" aria-controls="files">Files</button></div>
 <label title="While this is on, an error or halt suspends its process on the spot, and its ensure: blocks wait"><input type="checkbox" id="stop-at-errors" checked> Stop at errors</label>
 <span id="board" role="status"></span>
 </header>
@@ -107,6 +109,19 @@ main.expanded>#browser,main.expanded>#debugger{display:none}main.expanded>#side{
 <div id="inspect"><div class="crumbs" id="crumbs"></div><div class="scroll"><table><tbody id="parts"></tbody></table></div></div>
 </div>
 </section>
+<section class="pane" id="files" role="tabpanel" aria-label="Files" hidden>
+<h2>Files on the board <small id="file-name"></small></h2>
+<div id="files-body">
+<div><div class="scroll"><table><tbody id="file-list"></tbody></table></div></div>
+<div><div class="edit" id="file"></div></div>
+</div>
+<div class="message" id="file-message" role="status" hidden></div>
+<div class="row" style="border-top:1px solid var(--rule)">
+<button id="file-save" title="Ctrl-S">Save</button><button id="file-restart" title="The program reads its files again when it starts">Save and restart</button><button id="file-cancel">Cancel</button>
+<button id="file-new">New file</button><button id="file-rename">Rename</button><button id="file-remove">Delete</button>
+<button id="file-download">Download</button><button id="file-upload">Upload</button><input type="file" id="file-chosen" multiple hidden>
+</div>
+</section>
 <div id="side">
 <section class="pane"><h2>Processes</h2><div class="scroll"><table><tbody id="processes"></tbody></table></div></section>
 <section class="pane"><h2>Workspace</h2><div class="edit" id="workspace"></div><div class="message" id="workspace-message" role="status" hidden></div>
@@ -131,10 +146,18 @@ async function post(path, ...strings) {
   if (!r.ok) throw Object.assign(new Error(text), {offline: r.status === 503});
   return text;
 }
+/* A name, and bytes as they are */
+async function postFile(what, name, contents = '') {
+  const r = await fetch('/file/' + what, {method: 'POST', body: new Blob([name + '\0', contents])});
+  if (!r.ok) throw Object.assign(new Error(await r.text()), {offline: r.status === 503});
+  return new Uint8Array(await r.arrayBuffer());
+}
 async function link(op, ...strings) { return (await post('/link/' + op, ...strings)).split('\0').slice(0, -1); }
 
 /* ---- An editor: a text field on top of its colored copy ---- */
-function editor(id, onSave) {
+const smalltalk = {token: /"[^"]*"?|'(?:[^']|'')*'?|\$[^]|#[\w:]+|\b\d+\b/g, look: m => m[0][0] === '"' ? 'c' : 'l'};
+const json = {token: /"(?:[^"\\\n]|\\.)*"?(\s*:)?|\b(?:true|false|null)\b|-?\b\d[\w.+-]*/g, look: m => m[1] ? 'n' : 'l'}; /* a key is bold */
+function editor(id, onSave, language = smalltalk) {
   const pre = el('pre', {ariaHidden: 'true'}), area = el('textarea', {spellcheck: false, ariaLabel: 'Code', id: id + '-text'});
   $(id).append(pre, area);
   const ed = {area, saved: '', from: -1, to: -1, method: true,
@@ -144,7 +167,7 @@ function editor(id, onSave) {
     draw};
   const reveal = () => { const m = pre.querySelector('mark'); if (m) area.scrollTop = Math.max(0, m.offsetTop - area.clientHeight / 3); pre.scrollTop = area.scrollTop; };
   function draw() {
-    const text = area.value, out = [], token = /"[^"]*"?|'(?:[^']|'')*'?|\$[^]|#[\w:]+|\b\d+\b/g;
+    const text = area.value, out = [];
     const mark = ed.from >= 0 && !ed.dirty;
     const piece = (a, b, cls) => {
       const cuts = mark ? [a, ed.from, ed.to, b].filter(x => x >= a && x <= b).sort((x, y) => x - y) : [a, b];
@@ -157,7 +180,7 @@ function editor(id, onSave) {
       }
     };
     let at = 0;
-    for (const m of text.matchAll(token)) { piece(at, m.index); at = m.index + m[0].length; piece(m.index, at, m[0][0] === '"' ? 'c' : 'l'); }
+    for (const m of text.matchAll(language.token)) { piece(at, m.index); at = m.index + m[0].length; piece(m.index, at, language.look(m)); }
     piece(at, text.length);
     fill(pre, [...out, '\n']);
     pre.scrollTop = area.scrollTop;
@@ -170,7 +193,7 @@ function editor(id, onSave) {
   });
   return ed;
 }
-const code = editor('code', () => accept()), frameCode = editor('frame-code', () => fixAndRestart()), space = editor('workspace');
+const code = editor('code', () => accept()), frameCode = editor('frame-code', () => fixAndRestart()), space = editor('workspace'), fileText = editor('file', () => saveFile(false), json);
 
 /* ---- Lists that also work with the arrow keys ---- */
 function list(id, items, selected, choose) { /* items: {key, text, title, cls, head} */
@@ -236,12 +259,13 @@ function origin(file) {
 }
 $('device').onchange = () => run(async () => {
   const folder = $('device').value;
-  if (!leave() || (frameCode.dirty && !confirm('Discard the changes in the debugger?'))) { $('device').value = device.folder; return; }
+  if (!leave() || (frameCode.dirty && !confirm('Discard the changes in the debugger?')) || !leaveFile()) { $('device').value = device.folder; return; }
   await post('/device', folder);
   code.saved = code.value;
   frameCode.saved = frameCode.value;
   now.results = null;
   Object.assign(debug, {handle: null, seen: '', frame: null, inspect: null});
+  closeFile();
   tab('browser');
   message('code-message', '');
   await loadCode();
@@ -408,8 +432,8 @@ $('clear').onclick = () => { $('transcript').textContent = ''; };
 /* ---- The debugger ---- */
 function tab(name) {
   expand(false);
-  for (const t of ['browser', 'debugger']) { $(t).hidden = t !== name; $('tab-' + t).ariaSelected = String(t === name); }
-  (name === 'browser' ? code : frameCode).draw();
+  for (const t of ['browser', 'debugger', 'files']) { $(t).hidden = t !== name; $('tab-' + t).ariaSelected = String(t === name); }
+  ({browser: code, debugger: frameCode, files: fileText})[name].draw();
 }
 $('tab-browser').onclick = () => tab('browser');
 $('tab-debugger').onclick = () => { if (!debug.handle) debug.handle = (processes.find(p => p.state === 'halted') || {handle: null}).handle; tab('debugger'); run(refreshDebugger); };
@@ -573,6 +597,143 @@ function fixAndRestart() {
 }
 $('frame-accept').onclick = fixAndRestart;
 
+/* ---- Files in the flash of the board ---- */
+const disk = {list: null, name: null, contents: null, isNew: false, isText: true, looked: 0}; /* contents: the bytes that were on the board when it was opened */
+const leaveFile = () => !fileText.dirty && !disk.isNew || confirm('Discard the changes in ' + disk.name + '?');
+const sameBytes = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
+function showFile(name, contents, isNew = false) {
+  let text = '';
+  disk.isText = true;
+  if (contents) try { text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(contents); } catch { disk.isText = false; }
+  if (/\r|\0/.test(text)) disk.isText = false; /* a text field would change these */
+  Object.assign(disk, {name, contents, isNew});
+  fileText.set(disk.isText ? text : '');
+  message('file-message', disk.isText ? '' : 'This is not plain text, so it cannot be edited here. Download has it as it is.');
+  drawFiles();
+}
+const closeFile = () => { showFile(null, null); disk.list = null; };
+function drawFiles() {
+  const rows = disk.list || [], open = disk.name !== null;
+  fill($('file-list'), rows.length ? rows.map(f => {
+    const row = el('tr', {}, el('td', {textContent: f.name}), el('td', {textContent: f.size + (f.size === 1 ? ' byte' : ' bytes')}));
+    row.dataset.go = '';
+    row.tabIndex = 0;
+    row.ariaSelected = String(f.name === disk.name);
+    row.onclick = () => { if (f.name !== disk.name && leaveFile()) run(() => openFile(f.name)); };
+    row.onkeydown = e => { if (e.key === 'Enter') row.onclick(); };
+    return row;
+  }) : [el('tr', {}, el('td', {textContent: !online ? 'No board.' : disk.list ? 'There are no files.' : '', className: 'empty'}))]);
+  $('file-name').textContent = open ? disk.name + (disk.isNew ? ', not saved yet' : '') : '';
+  fileText.area.readOnly = !open || !disk.isText;
+  $('file-save').disabled = $('file-restart').disabled = !online || !open || !disk.isText;
+  $('file-cancel').disabled = !open;
+  $('file-rename').disabled = $('file-remove').disabled = $('file-download').disabled = !online || !open || disk.isNew;
+  $('file-new').disabled = $('file-upload').disabled = !online;
+}
+async function loadFiles() {
+  const f = chars.decode(await postFile('list', '')).split('\0');
+  disk.looked = Date.now();
+  disk.list = [];
+  for (let i = 0; i + 1 < f.length; i += 2) disk.list.push({name: f[i], size: +f[i + 1]});
+  disk.list.sort((a, b) => a.name < b.name ? -1 : 1);
+  drawFiles();
+}
+/* What goes wrong is said right here. */
+const fileRun = f => run(async () => {
+  try { await f(); } catch (e) { message('file-message', e.message, true); }
+});
+async function openFile(name) {
+  try { showFile(name, await postFile('read', name)); } catch (e) { message('file-message', e.message, true); }
+}
+/* Mistakes in JSON come with their place; columns count bytes. */
+function selectMistake(text) {
+  const [, line, column] = /line (\d+), column (\d+)/.exec(text) || [];
+  if (!line) return;
+  const lines = fileText.value.split('\n'), start = lines.slice(0, line - 1).reduce((n, l) => n + l.length + 1, 0), here = lines[line - 1] ?? '';
+  const at = start + chars.decode(bytes.encode(here).slice(0, column - 1)).length;
+  fileText.area.focus();
+  fileText.area.setSelectionRange(at, Math.min(at + 1, fileText.value.length));
+}
+const isThere = name => disk.list?.some(f => f.name === name);
+function saveFile(andRestart) {
+  fileRun(async () => {
+    if (disk.name === null || !disk.isText || !online) return;
+    const text = fileText.value, name = disk.name, contents = bytes.encode(text);
+    await loadFiles();
+    if (disk.isNew ? isThere(name) : isThere(name) && !sameBytes(await postFile('read', name), disk.contents))
+      if (!confirm(disk.isNew ? 'There is a file ' + name + ' on the board already. Replace it?' : name + ' has changed on the board since you opened it. Replace it?')) return;
+    try { await postFile('write', name, contents); } catch (e) { selectMistake(e.message); throw e; }
+    Object.assign(disk, {contents, isNew: false});
+    fileText.saved = text; /* more may have been typed meanwhile */
+    fileText.draw();
+    await loadFiles();
+    message('file-message', andRestart ? 'Saved. The board is restarting.' : 'Saved. The program has the new contents when it reads the file again.');
+    if (andRestart) await post('/restart');
+  });
+}
+$('tab-files').onclick = () => { tab('files'); drawFiles(); fileRun(loadFiles); };
+$('file-save').onclick = () => saveFile(false);
+$('file-restart').onclick = () => { if (confirm('This stops the program on the board, and starts it again. Is everything that moves safe?')) saveFile(true); };
+$('file-cancel').onclick = () => {
+  if (disk.isNew) { if (leaveFile()) showFile(null, null); }
+  else showFile(disk.name, disk.contents);
+};
+function askName(question, name) {
+  const answer = prompt(question, name)?.trim();
+  if (!answer || answer === disk.name) return null;
+  if (bytes.encode(answer).length > 63) { message('file-message', 'A name can have at most 63 characters.', true); return null; }
+  if (isThere(answer)) { message('file-message', 'There is a file ' + answer + ' already.', true); return null; }
+  return answer;
+}
+$('file-new').onclick = () => {
+  if (!leaveFile()) return;
+  const name = askName('Name of the new file', 'config.json');
+  if (!name) return;
+  showFile(name, bytes.encode(/\.json$/i.test(name) ? '{\n    \n}\n' : ''), true);
+  fileText.area.focus();
+};
+/* The old one goes when the new one is safe. */
+$('file-rename').onclick = () => {
+  const old = disk.name, name = askName('New name for ' + old, old);
+  if (name) fileRun(async () => {
+    await postFile('write', name, await postFile('read', old));
+    await postFile('remove', old);
+    disk.name = name;
+    await loadFiles();
+    message('file-message', '');
+  });
+};
+$('file-remove').onclick = () => {
+  const name = disk.name;
+  if (confirm('Delete ' + name + ' from the board?')) fileRun(async () => {
+    await postFile('remove', name);
+    showFile(null, null);
+    await loadFiles();
+  });
+};
+$('file-download').onclick = () => fileRun(async () => {
+  const url = URL.createObjectURL(new Blob([await postFile('read', disk.name)]));
+  el('a', {href: url, download: disk.name.split('/').pop()}).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  message('file-message', fileText.dirty ? 'This is what is on the board, without your changes.' : '');
+});
+$('file-upload').onclick = () => $('file-chosen').click();
+$('file-chosen').onchange = () => {
+  const chosen = [...$('file-chosen').files];
+  $('file-chosen').value = '';
+  fileRun(async () => {
+    await loadFiles();
+    for (const f of chosen) {
+      if (isThere(f.name) && !confirm('There is a file ' + f.name + ' on the board already. Replace it?')) continue;
+      if (f.name === disk.name && !leaveFile()) continue;
+      const contents = new Uint8Array(await f.arrayBuffer());
+      await postFile('write', f.name, contents);
+      showFile(f.name, contents);
+    }
+    await loadFiles();
+  });
+};
+
 /* ---- Evaluating ---- */
 let evaluation = Math.floor(Math.random() * 1e8), stopping = false;
 async function evaluate(text, process = '', frame = 0) {
@@ -639,7 +800,7 @@ addEventListener('keydown', e => {
   e.preventDefault();
   if (!$(id).disabled) $(id).onclick();
 });
-addEventListener('beforeunload', e => { if (code.dirty || frameCode.dirty) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (code.dirty || frameCode.dirty || fileText.dirty || disk.isNew) e.preventDefault(); });
 addEventListener('pagehide', () => navigator.sendBeacon('/link/P', '0\0'));
 $('stop-at-errors').onchange = () => run(loadProcesses);
 
@@ -647,7 +808,7 @@ $('stop-at-errors').onchange = () => run(loadProcesses);
 let next = 0, stops = new Map();
 async function look() {
   let events;
-  try { events = await fetch('/events?' + next); } catch { online = false; processes = []; status('mstlink is not running'); drawProcesses(); return; }
+  try { events = await fetch('/events?' + next); } catch { online = false; processes = []; status('mstlink is not running'); drawProcesses(); drawFiles(); return; }
   next = +events.headers.get('X-Next');
   const text = await events.text(), out = $('transcript');
   if (text) {
@@ -660,17 +821,18 @@ async function look() {
   status(online ? 'Connected to ' + (about('Machine') || 'the board') + ' on ' + about('Port') : about('Trouble') || 'Waiting for ' + (about('Port') || 'the board'),
     online, online ? [about('Port-Title'), about('Version') && 'Micro Smalltalk ' + about('Version')].filter(Boolean).join('\n') : '');
   if (events.headers.get('X-Code') !== codeVersion) await loadCode();
-  if (!online) { processes = []; drawProcesses(); return; }
+  if (!online) { processes = []; disk.looked = 0; drawProcesses(); drawFiles(); return; }
   await loadProcesses();
   /* Whatever has just stopped is shown, unless something else is being looked at. */
   const fresh = processes.find(p => p.state === 'halted' && stops.get(p.handle) !== p.stops);
   stops = new Map(processes.map(p => [p.handle, p.stops]));
-  if (fresh && fresh.handle !== debug.handle && !code.dirty && !frameCode.dirty && !stopped(current())) {
+  if (fresh && fresh.handle !== debug.handle && !code.dirty && !frameCode.dirty && !fileText.dirty && !disk.isNew && !stopped(current())) {
     Object.assign(debug, {handle: fresh.handle, seen: '', frame: null, inspect: null});
     tab('debugger');
     drawProcesses();
   }
   if (!$('debugger').hidden) await refreshDebugger();
+  if (!$('files').hidden && Date.now() - disk.looked > 5000) await loadFiles();
 }
 function status(text, good = false, title = '') { Object.assign($('board'), {textContent: text, title}); $('board').classList.toggle('off', !good); }
 

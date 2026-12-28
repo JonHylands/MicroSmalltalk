@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <glob.h>
 #include <limits.h>
 #include <netdb.h>
@@ -597,7 +598,7 @@ static const char *side_name(bool meta) { return meta ? " class" : ""; }
 static bool send_method(const char *cls, bool meta, int line, const char *src, size_t n, const char *file, bool *refused)
 {
     static Data d;
-    char number[16];
+    char number[24];
     d = (Data){0};
     snprintf(number, sizeof number, "%d", line);
     put_string(&d, cls);
@@ -1353,6 +1354,55 @@ static void keep_debugging(void)
     request(LINK_PROCESSES, &d, NULL);
 }
 
+static bool put_board_file(const char *name, const char *data, size_t n, bool *same);
+static char *get_board_file(const char *name, size_t *n);
+static bool remove_board_file(const char *name), is_proper(const char *name, const char *text, size_t n), restart_board(void);
+static bool ask_file(uint8_t op, const Data *d, Reader *r);
+
+/* Files of the board. If it is not there, that is no mistake of the page. */
+static void web_file_problem(const WebRequest *r)
+{
+    if (fd < 0) web_reply(r, 503, "text/plain", "", "The board is not connected.", 27);
+    else web_error(r, problem);
+}
+static void web_file(const WebRequest *r, const char *what)
+{
+    Reader in = {r->body, r->body + r->size}, files;
+    size_t n;
+    bool same;
+    problem[0] = 0;
+    if (!strcmp(what, "list")) {
+        if (!ask_file(LINK_FILES, NULL, &files)) { web_file_problem(r); return; }
+        web_reply(r, 200, "application/octet-stream", "", files.p, (size_t)(files.end - files.p));
+        return;
+    }
+    const char *name = next(&in);
+    if (!strcmp(what, "read")) {
+        char *data = get_board_file(name, &n);
+        if (data) web_reply(r, 200, "application/octet-stream", "", data, n);
+        else web_file_problem(r);
+        free(data);
+        return;
+    }
+    if (!strcmp(what, "write")) { /* the contents are the rest */
+        n = (size_t)(in.end - in.p);
+        if (!is_proper(name, in.p, n) || !put_board_file(name, in.p, n, &same)) { web_file_problem(r); return; }
+        if (!same) note("%s saved on the board", name);
+    } else if (!strcmp(what, "remove")) {
+        if (!remove_board_file(name)) { web_file_problem(r); return; }
+        note("%s removed from the board", name);
+    } else {
+        web_error(r, "There is no such request.");
+        return;
+    }
+    web_reply(r, 200, "text/plain", "", "", 0);
+}
+static void web_restart(const WebRequest *r)
+{
+    if (restart_board()) web_reply(r, 200, "text/plain", "", "", 0);
+    else web_file_problem(r);
+}
+
 /* The page has chosen another device, by its folder. */
 static bool switched;
 static uint32_t looked; /* when we last looked for its board, or 0 */
@@ -1431,6 +1481,8 @@ static void serve_page(void)
         else if (!post && !strcmp(r.path, "/events")) web_events(&r);
         else if (post && !strncmp(r.path, "/link/", 6)) web_link(&r, r.path[6]);
         else if (post && !strcmp(r.path, "/device")) web_device(&r);
+        else if (post && !strncmp(r.path, "/file/", 6)) web_file(&r, r.path + 6);
+        else if (post && !strcmp(r.path, "/restart")) web_restart(&r);
         else if (post && !nargs) web_error(&r, "Start mstlink with class files or a folder to change code.");
         else if (post && !strcmp(r.path, "/method")) web_method(&r);
         else if (post && !strcmp(r.path, "/remove")) web_remove(&r);
@@ -1528,6 +1580,192 @@ static bool open_device(void)
     return found;
 }
 
+/* ---- Files on the board -------------------------------------------------- */
+
+/* Like request(); what is wrong ends up in `problem`. */
+static bool ask_file(uint8_t op, const Data *d, Reader *r)
+{
+    Outcome o = request(op, d, r);
+    if (o == LOST) snprintf(problem, sizeof problem, "The board is not connected.");
+    if (o == REFUSED) snprintf(problem, sizeof problem, "%.300s", (const char *)answer);
+    return o == ANSWERED;
+}
+
+/* The contents, or NULL. If the program saves the file meanwhile, begin again. */
+static char *get_board_file(const char *name, size_t *n)
+{
+    static Data d;
+    char number[24];
+    for (int attempt = 0; attempt < 5; attempt++) {
+        Text t = {0};
+        uint32_t hash = 0;
+        size_t size = 0;
+        do {
+            Reader r;
+            d = (Data){0};
+            put_string(&d, name);
+            snprintf(number, sizeof number, "%zu", t.n);
+            put_string(&d, number);
+            put_string(&d, "1024");
+            if (!ask_file(LINK_FILE_READ, &d, &r)) { clear(&t); return NULL; }
+            size_t now = strtoul(next(&r), NULL, 10);
+            const char *all = next(&r);
+            if (!t.n) { size = now; hash = (uint32_t)strtoul(all, NULL, 16); }
+            if (now != size || (r.p == r.end && t.n < size)) break;
+            append(&t, r.p, (size_t)(r.end - r.p));
+        } while (t.n < size);
+        if (t.n == size && hash_bytes((const uint8_t *)t.s, (uint32_t)size) == hash) {
+            *n = size;
+            return t.s ? t.s : must(strdup(""));
+        }
+        clear(&t);
+    }
+    snprintf(problem, sizeof problem, "%.63s changes all the time", name);
+    return NULL;
+}
+
+/* The board has the old contents until all of the new ones are there. *same:
+ * it had them already. */
+static bool put_board_file(const char *name, const char *data, size_t n, bool *same)
+{
+    static Data d;
+    char size[24], hash[16], handle[16] = "", position[24];
+    snprintf(size, sizeof size, "%zu", n);
+    snprintf(hash, sizeof hash, "%08x", (unsigned)hash_bytes((const uint8_t *)data, (uint32_t)n));
+    size_t at = 0;
+    *same = false;
+    for (const char *what = "b"; *what; what = *what == 'f' ? "" : at < n ? "w" : "f") {
+        snprintf(position, sizeof position, "%zu", at);
+        d = (Data){0};
+        const char *const strings[] = {what, name, size, hash, handle, position};
+        for (int i = 0; i < 6; i++) put_string(&d, strings[i]);
+        if (*what == 'w') {
+            size_t piece = n - at < 256 ? n - at : 256; /* the program waits while a piece is written */
+            memcpy(d.data + d.n, data + at, piece);
+            d.n += (uint32_t)piece;
+            at += piece;
+        }
+        Reader r;
+        if (!ask_file(LINK_FILE_WRITE, &d, &r)) return false;
+        if (*what == 'b') {
+            snprintf(handle, sizeof handle, "%s", next(&r));
+            if (!*handle) { *same = true; return true; }
+        }
+    }
+    return true;
+}
+static bool remove_board_file(const char *name)
+{
+    static Data d;
+    d = (Data){0};
+    put_string(&d, name);
+    return ask_file(LINK_FILE_REMOVE, &d, NULL);
+}
+
+/* What the board would say to a .json file, before it gets it. */
+typedef struct { const char *text; size_t n; } Contents;
+static void define_contents(VM *vm, void *ctx)
+{
+    const Contents *c = ctx;
+    define_global(vm, intern_z(vm, "FileContents"), OOP_NIL);
+    oop s = new_string(vm, C_String, c->text, (uint32_t)c->n);
+    push(vm, s);
+    define_global(vm, intern_z(vm, "FileContents"), s);
+    vm->sp--;
+}
+static Text judgement;
+static void judge(void *ctx, const char *s, size_t n) { (void)ctx; append(&judgement, s, n); }
+static bool is_proper(const char *name, const char *text, size_t n)
+{
+    static const char code[] = "[Json read: FileContents. 'ok'] on: Error do: [:e | e description]";
+    size_t length = strlen(name);
+    if (length < 5 || strcasecmp(name + length - 5, ".json")) return true;
+    VMConfig cfg = {.heap_bytes = 16 << 20, .ot_entries = 1 << 20, .write = judge};
+    VM *vm = must(vm_new(&cfg));
+    Contents c = {text, n};
+    clear(&judgement);
+    bool ok = vm_load(vm, mst_base_image, mst_base_image_size) && vm_try(vm, define_contents, &c);
+    if (ok) vm_repl(vm, code, sizeof code - 1, true);
+    ok = ok && judgement.n == 5 && !memcmp(judgement.s, "'ok'\n", 5);
+    if (!ok) {
+        /* It is printed as a String: 'line 1, ...' */
+        size_t from = judgement.n && judgement.s[0] == '\'', end = judgement.n > from + 2 ? judgement.n - 1 - from : judgement.n;
+        snprintf(problem, sizeof problem, "%.63s is not proper JSON: %.*s", name, (int)(end - from), judgement.n ? judgement.s + from : vm->error);
+    }
+    clear(&judgement);
+    vm_delete(vm);
+    return ok;
+}
+
+/* A break restarts an STM32, whatever its program does. */
+static bool restart_board(void)
+{
+    if (fd < 0) snprintf(problem, sizeof problem, "The board is not connected.");
+    else if (!isatty(fd) || !strstr(machine, "STM32")) snprintf(problem, sizeof problem, "This board cannot be restarted from here.");
+    else {
+        note("restarting the board");
+        tcsendbreak(fd, 0);
+        return true;
+    }
+    return false;
+}
+
+/* What the options say, once and in their order */
+typedef struct { char what; const char *name; } FileAction;
+static FileAction *file_actions;
+static size_t nfile_actions;
+static bool carry_out_file_action(const FileAction *a)
+{
+    const char *slash = strrchr(a->name ? a->name : "", '/'), *name = slash ? slash + 1 : a->name;
+    size_t n, old;
+    Reader r;
+    bool ok = false, same;
+    char *data = NULL;
+    if (a->what == 'l') {
+        if (!ask_file(LINK_FILES, NULL, &r)) return false;
+        if (r.p == r.end) puts("there are no files");
+        while (r.p < r.end) {
+            const char *each = next(&r);
+            printf("%7s  %s\n", next(&r), each);
+        }
+        return true;
+    }
+    if (a->what == 'g') {
+        /* On the board a name can have slashes. Here it goes into this folder. */
+        data = get_board_file(a->name, &n);
+        char *here = data ? read_file(name, &old) : NULL;
+        if (here && !force && (old != n || memcmp(here, data, n)))
+            snprintf(problem, sizeof problem, "%s is here already, and differs; -f replaces it", name);
+        else if (data && write_file(name, data, n)) {
+            printf("got %s, %zu bytes\n", name, n);
+            ok = true;
+        }
+        free(here);
+    } else if (a->what == 'p') {
+        data = read_file(a->name, &n);
+        if (!data) snprintf(problem, sizeof problem, "%s: %s", a->name, strerror(errno));
+        else if (is_proper(name, data, n) && put_board_file(name, data, n, &same)) {
+            printf(same ? "the board has the same %s\n" : "put %s, %zu bytes\n", name, n);
+            ok = true;
+        }
+    } else if (remove_board_file(a->name)) {
+        printf("removed %s\n", a->name);
+        ok = true;
+    }
+    free(data);
+    return ok;
+}
+static int carry_out_file_actions(void)
+{
+    for (size_t i = 0; i < nfile_actions; i++) {
+        problem[0] = 0;
+        if (carry_out_file_action(&file_actions[i])) continue;
+        if (problem[0]) fprintf(stderr, "%s\n", problem);
+        return 1;
+    }
+    return 0;
+}
+
 static bool sync_files(bool *lost)
 {
     Project p;
@@ -1575,6 +1813,7 @@ static int session(void)
         uint32_t asked = 0, uptime_before = 0;
         bool changed = false, ok = true;
         if (greet(typed)) {
+            if (nfile_actions) return carry_out_file_actions();
             if (told || !once) note("connected to %s%s%s", project ? devices[current].name : "", project ? " on " : "", device && is_place(device) ? device : strrchr(board, '/') + 1);
             told = false;
             uptime_before = uptime;
@@ -1639,13 +1878,16 @@ static int session(void)
 int main(int argc, char **argv)
 {
     int opt, port = 0;
-    while ((opt = getopt(argc, argv, "d:l:w:1pf")) != -1) {
+    static const struct option long_options[] = {{"files", no_argument, NULL, 'L'}, {"get", required_argument, NULL, 'G'}, {"put", required_argument, NULL, 'P'}, {"remove", required_argument, NULL, 'R'}, {0}};
+    file_actions = must(calloc((size_t)argc, sizeof *file_actions));
+    while ((opt = getopt_long(argc, argv, "d:l:w:1pf", long_options, NULL)) != -1) {
         if (opt == 'd') device = optarg;
         else if (opt == 'l') changes_path = optarg;
         else if (opt == 'w') port = atoi(optarg) > 0 && atoi(optarg) < 65536 ? atoi(optarg) : -1;
         else if (opt == '1') once = true;
         else if (opt == 'p') pull = true;
         else if (opt == 'f') force = true;
+        else if (strchr("LGPR", opt)) file_actions[nfile_actions++] = (FileAction){(char)(opt + 'a' - 'A'), optarg};
         else {
             fprintf(stderr, "usage: %s [options] [class files or folders... | a device | a project]\n"
                             "Sends changed methods to a running board, again whenever a file is saved, and is\n"
@@ -1658,7 +1900,12 @@ int main(int argc, char **argv)
                             "  -f         discard such edits when they differ from the files\n"
                             "  -l FILE    where to log every change (default changes.st)\n"
                             "  -d DEVICE  serial device, part of the name of a board on USB, or host:port of\n"
-                            "             \"mst -l port\"; not needed if there is only one board\n", argv[0]);
+                            "             \"mst -l port\"; not needed if there is only one board\n"
+                            "Files in the flash of the board; with these, nothing else is done:\n"
+                            "  --files        list them\n"
+                            "  --get NAME     copy one into this folder; -f replaces what is there\n"
+                            "  --put FILE     copy one to the board. A .json file is checked first\n"
+                            "  --remove NAME  remove one from the board\n", argv[0]);
             return 2;
         }
     }
@@ -1666,6 +1913,7 @@ int main(int argc, char **argv)
     nargs = (size_t)(argc - optind);
     if (pull && force) { fputs("-p and -f contradict each other\n", stderr); return 2; }
     if (once && !nargs) { fputs("-1 needs class files\n", stderr); return 2; }
+    if (nfile_actions && (once || port || pull)) { fputs("--files, --get, --put and --remove do not go together with -1, -p or -w\n", stderr); return 2; }
     if (nargs == 1 && is_folder(args[0])) {
         Strings found = {0};
         if (!is_device(args[0])) found = find_devices(args[0]);
@@ -1678,6 +1926,8 @@ int main(int argc, char **argv)
         free_strings(&found);
         load_devices();
     }
+    if (nfile_actions && nargs && !project) { fputs("--files, --get, --put and --remove take a device or project, but no class files\n", stderr); return 2; }
+    once |= nfile_actions > 0;
     for (size_t i = 0; nargs > 1 && i < nargs; i++)
         if (is_folder(args[i]) && is_device(args[i])) { fprintf(stderr, "%s is a device, and has to be the only argument\n", args[i]); return 2; }
     bool several = false;

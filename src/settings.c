@@ -261,7 +261,7 @@ const char *file_begin(const void *name, size_t n, const void *data, size_t size
     if (!start_of(0, &bytes)) return "this board cannot save files yet";
     if (!n || n > SETTINGS_NAME) return "the name must have 1 to 63 characters";
     if (size > FILE_LIMIT) return "a file can have at most 65535 bytes";
-    if (file_get(name, n, &old) && old.value_size == size && !memcmp(old.value, data, size)) return NULL;
+    if (data && file_get(name, n, &old) && old.value_size == size && !memcmp(old.value, data, size)) return NULL;
     const char *error = make_ready(n, size, false);
     if (error) return error;
     Setting s = {.name = name, .name_size = (uint32_t)n, .value_size = (uint32_t)size, .type = IS_FILE | 1};
@@ -271,19 +271,37 @@ const char *file_begin(const void *name, size_t n, const void *data, size_t size
     return NULL;
 }
 
+bool file_unfinished(uint32_t handle, Setting *s)
+{
+    if (area < 0) return false;
+    uint32_t here = sizeof(Header);
+    while (here < handle && next_entry(area, &here, s)) {}
+    return here == handle && next_entry(area, &here, s) && s->type & IS_FILE && word_at(s->name - 4) == FREE;
+}
+#define NOT_BEGUN "there is no such file being written"
+
+const char *file_piece(uint32_t handle, uint32_t at, const void *data, size_t n)
+{
+    Setting s;
+    if (!file_unfinished(handle, &s) || at > s.value_size || n > s.value_size - at) return NOT_BEGUN;
+    return write_bytes(area, handle + (uint32_t)sizeof(Entry) + s.name_size + at, data, (uint32_t)n) ? NULL : NOT_TAKEN;
+}
+const char *file_finish(uint32_t handle)
+{
+    Setting s;
+    if (!file_unfinished(handle, &s)) return NOT_BEGUN;
+    return finish(area, handle, s.value) ? NULL : NOT_TAKEN;
+}
+
 const char *file_continue(uint32_t handle, const void *data, size_t size, uint32_t *at)
 {
-    uint32_t here = sizeof(Header);
     Setting s;
-    if (area < 0) return "there is no such file being written";
-    while (here < handle && next_entry(area, &here, &s)) {}
-    uint32_t start = here;
-    if (start != handle || !next_entry(area, &here, &s) || !(s.type & IS_FILE) || word_at(s.name - 4) != FREE || s.value_size != size || *at > size)
-        return "there is no such file being written";
-    uint32_t piece = (uint32_t)size - *at < FILE_PIECE ? (uint32_t)size - *at : FILE_PIECE;
-    if (!write_bytes(area, start + (uint32_t)sizeof(Entry) + s.name_size + *at, (const uint8_t *)data + *at, piece)) return NOT_TAKEN;
-    *at += piece;
-    return *at < size || finish(area, start, data) ? NULL : NOT_TAKEN;
+    if (!file_unfinished(handle, &s) || s.value_size != size || *at > size) return NOT_BEGUN;
+    size_t piece = size - *at < FILE_PIECE ? size - *at : FILE_PIECE;
+    const char *error = file_piece(handle, *at, (const uint8_t *)data + *at, piece);
+    if (error) return error;
+    *at += (uint32_t)piece;
+    return *at < size || finish(area, handle, data) ? NULL : NOT_TAKEN;
 }
 
 const char *file_remove(const void *name, size_t n)
