@@ -2174,6 +2174,7 @@ static void test_debugger(void)
     s = see(vm, "e");
     STATE(s, "halted");
     AT("e", 1, "self halt; self=a Calc");
+    check(hal_linux_watchdog_paused, "the watchdog is paused at a halt");
     s = act(vm, "e", 'o', 1);
     AT("e", 0, "t stop; self=nil");
     s = act(vm, "e", 'v', 0);
@@ -2212,6 +2213,7 @@ static void test_debugger(void)
     s = act(vm, "e", 'r', 0);
     STATE(s, "none");
     expect(vm, "t casc", "(3 4)");
+    same(hal_linux_watchdog_paused ? "paused" : "watching", "watching", "the watchdog, when nothing is held");
 
     /* An inlined loop with its own variables */
     start(vm, "f", "Object new halt. t loop: 3");

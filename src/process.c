@@ -280,6 +280,16 @@ static void take_events(VM *vm)
     }
 }
 
+/* Does the debugger keep a process from running? It may be the one that feeds the watchdog. */
+static bool debugger_holds(VM *vm)
+{
+    oop p;
+    if (!vm->debug_until) return false;
+    for (EACH(p))
+        if (om_get(vm, p, PROCESS_HOLD) != OOP_NIL) return true;
+    return false;
+}
+
 /* Call this when vm->attention is set and the state of the running process
  * is all on vm->stack and vm->frames. Afterwards the right process is there,
  * even if that took waiting. False: that is the prompt, which has something to
@@ -299,6 +309,7 @@ static bool reschedule(VM *vm)
         if (vm->interrupt) take_interrupt(vm, now);
         if (vm->input && vm->idle && !vm->until_quiet && state(vm, vm->prompt) == P_IDLE) enter(vm, vm->prompt, P_READY);
         if (vm->events) take_events(vm);
+        hal_watchdog_pause(debugger_holds(vm));
         wake_sleepers(vm, now);
         oop best = choose(vm);
         if (!best) {

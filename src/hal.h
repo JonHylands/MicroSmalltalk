@@ -63,6 +63,7 @@ size_t hal_uart_available(uint32_t port);
  * Answers what is wrong, or NULL. */
 const char *hal_watchdog(uint32_t milliseconds);
 void hal_watchdog_feed(void);
+void hal_watchdog_pause(bool paused); /* afterwards it has all of its time again */
 /* What made the board restart by itself, in words, the oldest first. It is kept
  * without power. False if there were not so many. */
 bool hal_crash(uint32_t index, char *text, size_t size);

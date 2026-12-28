@@ -235,7 +235,9 @@ back, and there is one pretend I2C device, at 16r68 on SCL 8 and SDA 9.
 
 From the first line on, the board restarts if it is not fed for that long: because the process that does it
 has stopped at an error or does not get its turn, or because the firmware hangs. Without that line there is
-no watchdog. `Watchdog stop` ends it. Stop it before using the debugger on the process that feeds it.
+no watchdog. `Watchdog stop` ends it.
+While the debugger holds up any process, at a `halt` or an error, the watchdog is paused, unless the firmware
+hangs so badly that not even interrupts work. After that it has all of its time again.
 STM32F405 only so far; on the ESP32 it is a `DeviceError`, and `CrashLog` is always empty.
 
 ## Boards

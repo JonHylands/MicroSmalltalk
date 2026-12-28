@@ -140,11 +140,12 @@ __attribute__((used)) static void crashed(const uint32_t *frame) { give_up(LOG_C
  * So it can tell what was running. It feeds the hardware's, which is for when
  * even SysTick does not run. */
 static volatile uint32_t watch_ms, watch_left; /* watch_ms 0: not watching */
+static volatile bool watch_paused;
 
 __attribute__((used)) static void tick(const uint32_t *frame)
 {
     IWDG->KR = 0xAAAA;
-    if (!watch_ms) return;
+    if (!watch_ms || watch_paused) return;
     if (watch_left <= 10) give_up(LOG_WATCHDOG, frame, watch_ms);
     watch_left -= 10;
 }
@@ -166,6 +167,11 @@ const char *hal_watchdog(uint32_t milliseconds)
     return NULL;
 }
 void hal_watchdog_feed(void) { watch_left = watch_ms + 10; }
+void hal_watchdog_pause(bool paused)
+{
+    if (watch_paused && !paused) hal_watchdog_feed();
+    watch_paused = paused;
+}
 
 bool hal_crash(uint32_t index, char *text, size_t size)
 {

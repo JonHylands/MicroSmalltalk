@@ -5,8 +5,7 @@ starts it, and from then on has to feed it in time, from the place that shows th
     Timer every: 100 ms do: [self updateEverything. Watchdog feed].
 
 After such a restart the program does not start again by itself, and all pins are inputs. What
-happened is in the CrashLog. While the debugger holds up the process that feeds it, nobody does, so
-stop it first."!
+happened is in the CrashLog. While the debugger holds up a process, the watchdog is paused."!
 
 Object subclass: #Watchdog
     instanceVariableNames: ''!

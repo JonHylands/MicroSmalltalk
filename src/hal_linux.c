@@ -245,6 +245,8 @@ const char *hal_watchdog(uint32_t milliseconds)
     return NULL;
 }
 void hal_watchdog_feed(void) { report_text("watchdog fed"); }
+bool hal_linux_watchdog_paused;
+void hal_watchdog_pause(bool paused) { hal_linux_watchdog_paused = paused; }
 const char *hal_linux_crash;
 bool hal_crash(uint32_t index, char *text, size_t size)
 {
