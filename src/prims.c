@@ -3,6 +3,7 @@
  * A primitive gets the receiver and arguments, and either sets *result and
  * returns true, or returns FAIL("why"). It must check every argument.
  */
+#include "settings.h"
 #include "hal.h"
 #include "i2c.h"
 #include "vm.h"
@@ -936,6 +937,66 @@ PRIM(p_crashAt)
     ANSWER(new_string(vm, C_String, text, (uint32_t)strlen(text)));
 }
 
+/* Settings: what can be saved, and its type in flash */
+enum { SAVED_INTEGER = 1, SAVED_FLOAT, SAVED_STRING, SAVED_SYMBOL, SAVED_BYTES, SAVED_TRUE, SAVED_FALSE };
+static bool setting_name(const VM *vm, oop name) { return is_obj(name) && om_format(vm, name) == FMT_BYTES && om_header(vm, name)->cls != vm->cls[C_ByteArray]; }
+PRIM(p_settingAt)
+{
+    Setting s;
+    int32_t i;
+    float f;
+    if (!setting_name(vm, args[1])) FAIL("expected a name");
+    if (!settings_get(om_bytes(vm, args[1]), om_size(vm, args[1]), &s)) ANSWER(OOP_NIL);
+    if (s.type == SAVED_INTEGER && s.value_size == 4) {
+        memcpy(&i, s.value, 4);
+        ANSWER(int_oop(i));
+    }
+    if (s.type == SAVED_FLOAT && s.value_size == 4) {
+        memcpy(&f, s.value, 4);
+        if (float_oop(f, result)) return true;
+    }
+    if (s.type == SAVED_SYMBOL) ANSWER(intern(vm, (const char *)s.value, s.value_size));
+    if (s.type == SAVED_STRING || s.type == SAVED_BYTES) ANSWER(new_string(vm, s.type == SAVED_STRING ? C_String : C_ByteArray, (const char *)s.value, s.value_size));
+    if (s.type == SAVED_TRUE || s.type == SAVED_FALSE) ANSWER(bool_oop(s.type == SAVED_TRUE));
+    FAIL("this setting is damaged");
+}
+PRIM(p_settingAtPut)
+{
+    uint8_t name[SETTINGS_NAME + 1], type = 0, value[SETTINGS_VALUE];
+    size_t n, size = 0;
+    if (!setting_name(vm, args[1])) FAIL("expected a name");
+    n = om_size(vm, args[1]);
+    memcpy(name, om_bytes(vm, args[1]), n < sizeof name ? n : sizeof name);
+    oop v = args[2];
+    if (is_int(v)) {
+        int32_t i = oop_int(v);
+        type = SAVED_INTEGER;
+        memcpy(value, &i, size = 4);
+    } else if (is_float(v)) {
+        float f = float_value(v);
+        type = SAVED_FLOAT;
+        memcpy(value, &f, size = 4);
+    } else if (v == OOP_TRUE || v == OOP_FALSE) {
+        type = v == OOP_TRUE ? SAVED_TRUE : SAVED_FALSE;
+    } else if (is_obj(v) && v != OOP_NIL) {
+        oop cls = om_header(vm, v)->cls;
+        type = cls == vm->cls[C_String] ? SAVED_STRING : cls == vm->cls[C_Symbol] ? SAVED_SYMBOL : cls == vm->cls[C_ByteArray] ? SAVED_BYTES : 0;
+        if (!type) FAIL("only numbers, Strings, Symbols, ByteArrays and Booleans can be saved");
+        size = om_size(vm, v);
+        memcpy(value, om_bytes(vm, v), size < sizeof value ? size : sizeof value);
+    } else if (v != OOP_NIL) FAIL("only numbers, Strings, Symbols, ByteArrays and Booleans can be saved");
+    const char *error = settings_put(name, n, type, value, size);
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(v);
+}
+PRIM(p_settingName)
+{
+    Setting s;
+    if (!is_int(args[1])) FAIL("the number must be an integer");
+    if (oop_int(args[1]) < 1 || !settings_at((uint32_t)oop_int(args[1]) - 1, &s)) ANSWER(OOP_NIL);
+    ANSWER(intern(vm, (const char *)s.name, s.name_size));
+}
+
 /* ---- Table -------------------------------------------------------------
  * A method's primitive number is its position here plus one. */
 
@@ -1087,6 +1148,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "watchdog:", p_watchdog},
     {C_SystemDictionary, "feedWatchdog", p_feedWatchdog},
     {C_SystemDictionary, "crashAt:", p_crashAt},
+    {C_SystemDictionary, "settingAt:", p_settingAt},
+    {C_SystemDictionary, "settingAt:put:", p_settingAtPut},
+    {C_SystemDictionary, "settingName:", p_settingName},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 

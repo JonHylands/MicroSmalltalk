@@ -68,6 +68,13 @@ void hal_watchdog_pause(bool paused); /* afterwards it has all of its time again
  * without power. False if there were not so many. */
 bool hal_crash(uint32_t index, char *text, size_t size);
 
+/* Two areas of flash of the same size, 0 and 1, for settings.c. NULL if there are
+ * none. Writing takes whole words, to where it is erased; nothing runs while
+ * an area is erased, which can take seconds. */
+const uint8_t *hal_saved(int area, size_t *size);
+bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes);
+bool hal_saved_erase(int area);
+
 uint64_t hal_microseconds(void); /* since boot */
 /* Have ring(ctx) called at that time, from anywhere, instead of at the one set
  * before. 0: do not. */

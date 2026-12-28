@@ -133,3 +133,6 @@ const char *hal_watchdog(uint32_t milliseconds) { return milliseconds ? "this bo
 void hal_watchdog_feed(void) {}
 void hal_watchdog_pause(bool paused) { (void)paused; }
 bool hal_crash(uint32_t index, char *text, size_t size) { (void)index; (void)text; (void)size; return false; }
+const uint8_t *hal_saved(int area, size_t *size) { (void)area; *size = 0; return NULL; }
+bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes) { (void)area; (void)offset; (void)words; (void)bytes; return false; }
+bool hal_saved_erase(int area) { (void)area; return false; }

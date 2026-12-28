@@ -262,6 +262,21 @@ cannot change them. `Board show` prints the table, and `Led new` is the light of
 - Without a table everything works but these names.
 - `mst -t` uses a table on Linux. `mstc -t -o file tables...` makes one.
 
+## Settings
+
+A program can save small values in the flash of its board, and has them again after the power was off:
+
+    Settings at: #busId put: 132.
+    Settings at: #busId ifAbsent: [140].
+    Settings show.
+
+A value is a number, a String, a Symbol, a ByteArray of up to 512 bytes, or a Boolean. Another firmware,
+application or board table does not change them. STM32F405 only so far.
+
+Saving stops everything else for a moment, usually less than a millisecond. Flash can only be erased in large
+pieces, which takes a second or more, so that happens only at power-up, when half of the space (128 KB) is
+used and an eighth is old. If the power fails while a value is being saved, the one from before is still there.
+
 ## Devices and projects
 
 A device is one board with one job: a folder with its class files and a `device.txt`.
@@ -360,7 +375,7 @@ There is no RTOS. Smalltalk is the main program, and everything about USB happen
 interrupts. The 64 KB of memory that only the processor can reach (CCM) hold the C stack,
 the VM and the young objects. The C stack is at the bottom, where overflowing it causes a
 fault, and 28 KB large; the deepest nesting the compiler accepts, coming from the
-debugger, takes 27. Applications start at 512 KB in flash. A method can have up to 8 KB of
+debugger, takes 27. Applications start at 512 KB in flash, and can have 256 KB. A method can have up to 8 KB of
 source when it comes from `mstlink`.
 
 ## Working on a running board: mstlink

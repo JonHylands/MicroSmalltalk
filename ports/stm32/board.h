@@ -7,8 +7,10 @@
 #include "port.h"
 #include "stm32f4xx.h"
 
-#define BUNDLE ((const uint32_t *)0x08080000) /* sectors 8 to 11, see the linker script */
-#define BUNDLE_SIZE (512 * 1024)
+#define BUNDLE ((const uint32_t *)0x08080000) /* sectors 8 and 9, see the linker script */
+#define BUNDLE_SIZE (256 * 1024)
+#define SAVED 0x080C0000 /* sectors 10 and 11, one for each area */
+#define SAVED_SIZE (128 * 1024)
 #define BOARD_TABLE ((const void *)0x08060000) /* sector 7 */
 #define CRASH_LOG 0x08070000 /* its second half, so writing another table erases that too */
 #define CRASH_LOG_SIZE (64 * 1024)

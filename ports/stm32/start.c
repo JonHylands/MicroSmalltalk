@@ -87,6 +87,47 @@ static void write_flash(const void *to, const void *from, size_t bytes)
     FLASH->CR = FLASH_CR_LOCK;
 }
 
+/* What the processor has read before may be old now. */
+static void forget_reads(void)
+{
+    FLASH->ACR &= ~FLASH_ACR_DCEN;
+    FLASH->ACR |= FLASH_ACR_DCRST;
+    FLASH->ACR &= ~FLASH_ACR_DCRST;
+    FLASH->ACR |= FLASH_ACR_DCEN;
+}
+
+const uint8_t *hal_saved(int area, size_t *size)
+{
+    *size = SAVED_SIZE;
+    return (const uint8_t *)SAVED + area * SAVED_SIZE;
+}
+bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes)
+{
+    size_t size;
+    const uint8_t *to = hal_saved(area, &size) + offset;
+    if (offset % 4 || bytes % 4 || offset > size || bytes > size - offset) return false;
+    write_flash(to, words, bytes);
+    forget_reads();
+    return !memcmp(to, words, bytes);
+}
+bool hal_saved_erase(int area)
+{
+    while (FLASH->SR & FLASH_SR_BSY) {}
+    if (FLASH->CR & FLASH_CR_LOCK) {
+        FLASH->KEYR = 0x45670123;
+        FLASH->KEYR = 0xCDEF89AB;
+    }
+    FLASH->SR = 0xF2;
+    FLASH->CR = FLASH_CR_PSIZE_1 | FLASH_CR_SER | (uint32_t)(10 + area) << FLASH_CR_SNB_Pos;
+    FLASH->CR |= FLASH_CR_STRT;
+    __DSB();
+    while (FLASH->SR & FLASH_SR_BSY) {}
+    bool good = !(FLASH->SR & 0xF2);
+    FLASH->CR = FLASH_CR_LOCK;
+    forget_reads();
+    return good;
+}
+
 static bool readable(const void *p, size_t n)
 {
     static const struct { uint32_t start, size; } memory[] = {{0x08000000, 1024 * 1024}, {0x10000000, 64 * 1024}, {0x20000000, 128 * 1024}};

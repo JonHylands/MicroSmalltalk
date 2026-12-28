@@ -384,7 +384,17 @@ feedWatchdog
 
 crashAt: number
     "Answer a String about one of the times that the board restarted because of a crash or the
-    watchdog, or nil if there were not so many. 1 is the oldest. See CrashLog."! !
+    watchdog, or nil if there were not so many. 1 is the oldest. See CrashLog."!
+
+settingAt: aName
+    "Answer the value that was saved in flash under aName, or nil if there is none. See Settings."!
+
+settingAt: aName put: aValue
+    "Save aValue in flash under aName, or remove what is there if it is nil. See Settings."!
+
+settingName: number
+    "Answer the name of a saved setting as a Symbol, or nil if there are not so many. The first is
+    1."! !
 
 !SystemDictionary methodsFor: 'pins'!
 pin: aPin mode: mode

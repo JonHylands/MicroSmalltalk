@@ -1,6 +1,7 @@
 /* Micro Smalltalk on the STM32F405: 1 MB of flash, 192 KB of RAM. */
 #include "board.h"
 #include "hal.h"
+#include "settings.h"
 
 #include <string.h>
 
@@ -34,6 +35,7 @@ int main(void)
     port_packets.buf = packet;
     port_packets.cap = sizeof packet;
     hal_init();
+    settings_start(); /* before USB, which cannot wait while flash is erased */
     console_init();
     VMConfig cfg = {
         .heap_bytes = (size_t)(slow_end - slow_start) - OBJECTS * 4 - OBJECTS / 8 - 64,

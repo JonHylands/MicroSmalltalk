@@ -15,6 +15,7 @@ import termios
 import time
 
 FIRMWARE = "0x08000000"
+SAVED = 0x080C0000  # see board.h
 
 
 def in_bootloader():
@@ -62,6 +63,9 @@ def ask_for_bootloader(port):
 
 def main():
     files = list(zip(sys.argv[1::2], sys.argv[2::2]))
+    for address, path in files:
+        if int(address, 16) + os.path.getsize(path) > SAVED:
+            return f"{path} is too large: it would overwrite what programs have saved"
     if not in_bootloader() and len(serial_ports()) > 1:
         return "there are several boards; choose one with PORT=, a part of its name:\n" + "\n".join(serial_ports())
     # Now and then a Feather restarts into its firmware instead. Then ask again.

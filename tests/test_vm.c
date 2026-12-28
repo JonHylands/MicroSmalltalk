@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 /* Evaluates snippets and compares what the REPL would print.
  * An expected string starting with ! matches part of an error message. */
+#include "../src/settings.h"
 #include "../src/hal.h"
 #include "../src/hal_linux.h"
 #include "../src/link.h"
@@ -871,7 +872,7 @@ static void test_changes(int steps, uint32_t seed)
 /* Too little memory to convert the instances: refused, nothing changed. */
 static void test_change_without_room(void)
 {
-    VM *vm = new_vm((copied ? 49 : 46) * 1024, 8192);
+    VM *vm = new_vm((copied ? 56 : 46) * 1024, 8192);
     run(vm, "Object subclass: #Big instanceVariableNames: 'a b c d e f'");
     run(vm, "Big compile: 'a: x a := x'. Big compile: 'a ^a'");
     run(vm, "all := Array new: 900. 1 to: 900 do: [:i | all at: i put: (Big new a: i; yourself)]");
@@ -1299,6 +1300,18 @@ static void test_hardware(void)
     expect(vm, "{CrashLog size. CrashLog last}", "(1 'the firmware crashed')");
     expect(vm, "CrashLog show. 3", "1: the firmware crashed\n3");
     hal_linux_crash = NULL;
+    expect(vm, "Settings at: #id ifAbsent: [140]", "140");
+    expect(vm, "Settings at: #id put: -7. Settings at: 'id'", "-7");
+    expect(vm, "#(1.5 'x y' #sym #[0 1 255] true false) collect: [:e | Settings at: #v put: e. (Settings at: #v) = e and: [(Settings at: #v) class == e class]]", "(true true true true true true)");
+    expect(vm, "Settings show. 0", "id = -7\nv = false\n0");
+    expect(vm, "Settings remove: #v; remove: #v. {Settings includes: #v. Settings includes: #id}", "(false true)");
+    expect(vm, "Settings at: #v", "!there is no setting v");
+    expect(vm, "Settings at: #v put: #(1)", "!can be saved");
+    expect(vm, "Settings at: #v put: nil", "!nil cannot be saved");
+    expect(vm, "Settings at: '' put: 1", "!1 to 63");
+    expect(vm, "Settings at: #v put: (ByteArray new: 513)", "!at most 512");
+    expect(vm, "Settings at: 3 put: 3", "!expected a name");
+    expect(vm, "Settings remove: #id. Settings show. 0", "0");
 
     expect(vm, "{#[255 254] shortAt: 1 bigEndian: true. #[255 254] unsignedShortAt: 1 bigEndian: false. #[1 2] shortAt: 1 bigEndian: true}", "(-2 65279 258)");
     expect(vm, "(ByteArray new: 2) unsignedShortAt: 1 put: 258 bigEndian: false; yourself", "#[2 1]");
@@ -2382,6 +2395,77 @@ static void test_floats(void)
     check(!bad_kind && !bad_text && !bad_result && !bad_order, "random floats");
 }
 
+/* Save at random, and let the power fail at random. Each name must have its
+ * value of before, and only the one being saved may have the new one instead. */
+static bool setting_is(const char *name, uint8_t type, const uint8_t *value, size_t size)
+{
+    Setting s;
+    if (!settings_get(name, strlen(name), &s)) return !type;
+    return s.type == type && s.value_size == size && !memcmp(s.value, value, size);
+}
+static void test_settings(void)
+{
+    enum { SETTINGS = 9 };
+    static const char *const names[SETTINGS] = {"id", "a", "b", "ab", "speed", "a much longer name than the others have", "x", "y", "z"};
+    static struct { uint8_t type, value[60]; size_t size; } is[SETTINGS];
+    size_t area_bytes;
+    uint32_t failures_of_power = 0, moves = 0, full = 0;
+    hal_saved(0, &area_bytes);
+    memset(hal_linux_saved, 0x5A, sizeof hal_linux_saved); /* something else was there */
+    settings_start();
+    for (int step = 0; step < 60000 && failures < 5; step++) {
+        int k = rand() % SETTINGS;
+        uint8_t value[60], type = rand() % 8 ? (uint8_t)(1 + rand() % 7) : 0;
+        size_t size = type ? (size_t)rand() % sizeof value : 0;
+        for (size_t i = 0; i < size; i++) value[i] = (uint8_t)rand();
+        bool fails = rand() % 8 == 0;
+        hal_linux_power = fails ? rand() % 12 : -1;
+        const char *error = settings_put(names[k], strlen(names[k]), type, value, size);
+        bool cut = fails && hal_linux_power == 0, saved = !error;
+        if (error && strstr(error, "no room")) full++;
+        hal_linux_power = -1;
+        if (cut || error || rand() % 2000 == 0) {
+            uint32_t before = hal_linux_saved[0][0] ^ hal_linux_saved[1][0];
+            if (cut) failures_of_power++;
+            while (rand() % 3 == 0) { /* and again while it starts */
+                hal_linux_power = rand() % 400;
+                settings_start();
+            }
+            hal_linux_power = -1;
+            settings_start();
+            moves += before != (hal_linux_saved[0][0] ^ hal_linux_saved[1][0]);
+        }
+        if (saved || (cut && setting_is(names[k], type, value, size))) {
+            is[k].type = type;
+            is[k].size = size;
+            memcpy(is[k].value, value, size);
+        }
+        uint32_t there = 0;
+        for (int i = 0; i < SETTINGS; i++) {
+            there += is[i].type != 0;
+            check(setting_is(names[i], is[i].type, is[i].value, is[i].size), names[i]);
+        }
+        Setting s;
+        check(!settings_at(there, &s) && (!there || settings_at(there - 1, &s)), "how many there are");
+    }
+    check(failures_of_power > 3000 && moves > 200 && full > 5, "it did not test enough");
+    printf("settings: the power failed %u times, moved %u times, full %u times\n", (unsigned)failures_of_power, (unsigned)moves, (unsigned)full);
+
+    /* Without failures, it is only erased when that makes room. */
+    hal_linux_power = 0; /* so that would fail */
+    uint32_t copy[2][1024];
+    memset(hal_linux_saved, 0xFF, sizeof hal_linux_saved);
+    hal_linux_power = -1;
+    settings_start();
+    char name[] = "n0";
+    uint8_t big[SETTINGS_VALUE] = {1, 2, 3};
+    for (int i = 0; i < 5; i++, name[1]++) check(!settings_put(name, 2, 5, big, sizeof big), "five large ones");
+    memcpy(copy, hal_linux_saved, sizeof copy);
+    settings_start();
+    check(!settings_put("n1", 2, 5, big, sizeof big), "the same again");
+    check(!memcmp(copy, hal_linux_saved, sizeof copy), "nothing was written");
+}
+
 int main(int argc, char **argv)
 {
     const char *section = argc > 1 ? argv[1] : "";
@@ -2400,7 +2484,9 @@ int main(int argc, char **argv)
         LIST(exception_snippets);
         return 0;
     }
-    if (strcmp(section, "snippets") == 0) {
+    if (strcmp(section, "settings") == 0) {
+        test_settings();
+    } else if (strcmp(section, "snippets") == 0) {
         test_snippets();
         if (!stress && !copied && !flat) test_floats();
     } else if (strcmp(section, "link") == 0) {

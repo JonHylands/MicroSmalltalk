@@ -255,6 +255,41 @@ bool hal_crash(uint32_t index, char *text, size_t size)
     return true;
 }
 
+/* Small, to be full soon. As in flash, writing only turns ones into zeros. */
+uint32_t hal_linux_saved[2][1024];
+int hal_linux_power = -1; /* words that can be written until it fails; -1: it does not */
+static bool saved_ready;
+const uint8_t *hal_saved(int area, size_t *size)
+{
+    if (!saved_ready) memset(hal_linux_saved, 0xFF, sizeof hal_linux_saved);
+    saved_ready = true;
+    *size = sizeof hal_linux_saved[0];
+    return (const uint8_t *)hal_linux_saved[area];
+}
+static bool power_lasts(void) { return hal_linux_power < 0 || (hal_linux_power > 0 && hal_linux_power--); }
+bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes)
+{
+    const uint8_t *from = words;
+    for (size_t i = 0; i < bytes; i += 4) {
+        uint32_t w;
+        memcpy(&w, from + i, 4);
+        bool whole = power_lasts();
+        if (!whole) w |= (uint32_t)rand() ^ (uint32_t)rand() << 16; /* some of the bits still got there */
+        hal_linux_saved[area][(offset + i) / 4] &= w;
+        if (!whole) return false;
+    }
+    return true;
+}
+bool hal_saved_erase(int area)
+{
+    report("saved area %u erased", (unsigned)area, 0);
+    for (size_t i = 0; i < 1024; i += 128) { /* a failure leaves some of it */
+        if (!power_lasts()) return false;
+        memset(&hal_linux_saved[area][i], 0xFF, 128 * 4);
+    }
+    return true;
+}
+
 /* Everything that is sent comes back. */
 const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n)
 {

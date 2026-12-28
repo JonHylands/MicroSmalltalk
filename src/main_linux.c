@@ -1,5 +1,6 @@
 /* Linux front end: a REPL on stdin and stdout. */
 #define _POSIX_C_SOURCE 200809L
+#include "settings.h"
 #include "table.h"
 #include "hal.h"
 #include "hal_linux.h"
@@ -199,6 +200,7 @@ int main(int argc, char **argv)
                         "  -v          show what the pretend hardware does\n", argv[0]);
         return 2;
     }
+    settings_start();
     VM *vm = vm_new(&cfg);
     if (!vm) {
         fprintf(stderr, "not enough memory to start\n");

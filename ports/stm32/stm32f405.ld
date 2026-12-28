@@ -1,5 +1,5 @@
 /* 1 MB of flash: the firmware, from 384 KB on the table of the board, and from
- * 512 KB on the application.
+ * 512 KB on the application, and in the last 256 KB what programs save.
  * CCM is the 64 KB that only the processor can reach. The stack is at the
  * bottom, so that if it overflows that is a fault, not a riddle. */
 ENTRY(Reset_Handler)

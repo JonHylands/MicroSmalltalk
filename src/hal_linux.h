@@ -4,6 +4,8 @@
 
 extern void (*hal_log)(const char *line); /* called for everything that happens */
 void hal_linux_analog(uint32_t pin, int32_t value); /* what hal_analog reads, in millivolts */
+extern uint32_t hal_linux_saved[2][1024]; /* the areas for settings */
+extern int hal_linux_power;
 extern bool hal_linux_watchdog_paused;
 extern const char *hal_linux_crash; /* the only one there was, or NULL */
 void hal_linux_pulse(uint32_t pin, uint32_t width, uint32_t period); /* one that ends now */
