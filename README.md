@@ -279,6 +279,15 @@ Longer texts go in files, which have names of their own:
     (File named: 'config.txt') contents.
     File show.
 
+`Json` reads and writes such texts. An object is a `Dictionary` with Strings as keys, and a list is an Array:
+
+    config := Json read: (File named: 'config.json') contents.
+    config at: 'speed' put: 40.
+    (File named: 'config.json') contents: (Json write: config).
+
+What is not proper JSON is an error that says in which line and column. Whole numbers go up to 1073741823, and
+larger ones are an error too. Others keep about 6 digits.
+
 A file is always saved as a whole, in pieces of 256 bytes, so that other processes can run in between. It can
 have up to 64 KB, but all files and settings share 128 KB, and what is replaced takes room until the board
 starts again. About 60 KB in all is a good limit.

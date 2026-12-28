@@ -792,6 +792,26 @@ static const char *const dictionary_snippets[][2] = {
     {"(1 to: 60 do: [:i | (d at: (key value: i) ifAbsent: [nil]) = ((ks at: i) isNil ifTrue: [nil] ifFalse: [vs at: i]) ifFalse: [bad := bad + 1]]). bad", "0"},
 };
 
+static const char *const json_snippets[][2] = {
+    {"Json read: ' {\"speed\": 40, \"on\": [true, false, null], \"x\": {\"y\": -2.5e1}} '", "a Dictionary('speed'->40 'on'->(true false nil) 'x'->a Dictionary('y'->-25.0))"},
+    {"Json write: (Dictionary new at: 'a' put: 1; at: #b put: #(1 2.5 #c nil); yourself)", "'{\n    \"a\": 1,\n    \"b\": [1, 2.5, \"c\", null]\n}\n'"},
+    {"Json write: {1. #(2 3). Dictionary new. #()}", "'[\n    1,\n    [2, 3],\n    {},\n    []\n]\n'"},
+    {"Json write: 'q\"\\/', (String with: 10 asCharacter) , (String with: 1 asCharacter)", "'\"q\\\"\\\\/\\n\\u0001\"\n'"},
+    {"(Json read: '\"\\u0041\\u00e9\\u20ac\\ud83d\\ude00\"') = 'A\303\251\342\202\254\360\237\230\200'", "true"},
+    {"Json read: '{\"a\": 1,\n  \"b\" 2}'", "!line 2, column 7: expected :"},
+    {"Json read: '{\"a\": 1\n \"b\": 2}'", "!line 2, column 2: expected , or }"},
+    {"Json read: '[1, 2'", "!line 1, column 6: expected , or ]"},
+    {"Json read: '{\"a\": 1, \"b\": 2, \"a\": 3}'", "!line 1, column 18: the key 'a' is there already"},
+    {"Json read: '[1, 1073741824]'", "!line 1, column 5: this number is too large"},
+    {"Json read: '[1] 2'", "!line 1, column 5: expected the end"},
+    {"Json read: ''", "!line 1, column 1: expected a value"},
+    {"Json write: (Dictionary new at: 1 put: 2; yourself)", "!the key 1 is not a String"},
+    {"Json write: {3. Object new}", "!an Object cannot be written as JSON"},
+    {"d := Dictionary new. d at: 'me' put: d. Json write: d", "!nested too deeply"},
+    {"a := #(). 19 timesRepeat: [a := {a. 'x'}]. (Json read: (Json write: a)) = a", "true"},
+    {"[Json read: (Json write: {a})] on: Error do: [:e | e description]", "'nested too deeply for JSON'"},
+};
+
 static const char *const change_snippets[][2] = {
     /* { } arrays */
     {"{}", "()"}, {"{1+1. #a. 'x'}", "(2 #a 'x')"}, {"{1. 2. }", "(1 2)"}, {"{{1}. {}}", "((1) ())"}, {"{[:x | x] value: 3} size", "1"},
@@ -1809,6 +1829,8 @@ static void test_snippets(void)
         expect(vm, block_snippets[i][0], block_snippets[i][1]);
     for (size_t i = 0; i < sizeof dictionary_snippets / sizeof dictionary_snippets[0]; i++)
         expect(vm, dictionary_snippets[i][0], dictionary_snippets[i][1]);
+    for (size_t i = 0; i < sizeof json_snippets / sizeof json_snippets[0]; i++)
+        expect(vm, json_snippets[i][0], json_snippets[i][1]);
     test_hierarchy(vm);
     vm_delete(vm);
     vm = new_vm(256 * 1024, 8192);
@@ -2580,6 +2602,7 @@ int main(int argc, char **argv)
         LIST(snippets);
         LIST(block_snippets);
         LIST(dictionary_snippets);
+        LIST(json_snippets);
         printf("RESET%c%c", 0, 0); /* these want a fresh system */
         LIST(change_snippets);
         printf("RESET%c%c", 0, 0);

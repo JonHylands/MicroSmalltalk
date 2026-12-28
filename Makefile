@@ -56,7 +56,7 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@ -lm
 
 # Independent sections, run side by side by "make test".
-SECTIONS = settings gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink devices range table page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = settings gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink devices range table json page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress exceptions-1 exceptions-2 exceptions-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -74,6 +74,8 @@ run-devices: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_devices.py
 run-range: build/mst build/range_test.img
 	@python3 tests/test_range.py
+run-json: build/mst
+	@python3 tests/test_json.py
 run-table: build/mst build/mstc
 	@python3 tests/test_table.py
 run-page: build/mst build/mstlink build/base.img build/mstc
