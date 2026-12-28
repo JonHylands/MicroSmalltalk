@@ -65,6 +65,17 @@ static bool plain_symbol(const uint8_t *s, uint32_t n)
     return true;
 }
 
+/* How many entries this Dictionary has, or -1 if it is not in order. */
+static int32_t dictionary_count(const VM *vm, oop o)
+{
+    if (om_size(vm, o) <= DICTIONARY_COUNT) return -1;
+    oop keys = om_get(vm, o, DICTIONARY_KEYS), values = om_get(vm, o, DICTIONARY_VALUES), count = om_get(vm, o, DICTIONARY_COUNT);
+    if (!is_obj(keys) || !is_obj(values) || !is_int(count)) return -1;
+    if (class_of(vm, keys) != vm->cls[C_Array] || class_of(vm, values) != vm->cls[C_Array]) return -1;
+    int32_t n = oop_int(count);
+    return n < 0 || (uint32_t)n > om_size(vm, keys) || (uint32_t)n > om_size(vm, values) ? -1 : n;
+}
+
 static void print_at(Printer *p, oop o, int depth)
 {
     const VM *vm = p->vm;
@@ -105,6 +116,17 @@ static void print_at(Printer *p, oop o, int depth)
         for (uint32_t i = 0; i < om_size(vm, o) && p->left; i++) {
             if (i) put(p, " ", 1);
             print_at(p, om_get(vm, o, i), depth + 1);
+        }
+        put(p, ")", 1);
+    } else if (cls == vm->cls[C_Dictionary] && dictionary_count(vm, o) >= 0) {
+        if (depth >= MAX_DEPTH) { puts_to(p, "a Dictionary(...)"); return; }
+        oop keys = om_get(vm, o, DICTIONARY_KEYS), values = om_get(vm, o, DICTIONARY_VALUES);
+        puts_to(p, "a Dictionary(");
+        for (int32_t i = 0; i < dictionary_count(vm, o) && p->left; i++) {
+            if (i) put(p, " ", 1);
+            print_at(p, om_get(vm, keys, (uint32_t)i), depth + 1);
+            puts_to(p, "->");
+            print_at(p, om_get(vm, values, (uint32_t)i), depth + 1);
         }
         put(p, ")", 1);
     } else if (cls == vm->cls[C_ByteArray]) {

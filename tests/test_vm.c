@@ -555,8 +555,8 @@ static void test_pinning(void)
             tight += vm->gc_count > 10;
         } else {
             check(strstr(out, "out of memory") != NULL, "the only failure is running out of memory");
-            /* About 9 KB is live at the peak, and 1 KB is held back. An eighth is only for small objects. */
-            check(heap < (flat ? 14000 : 16000), "memory is not reported full while there is room");
+            /* About 11 KB is live at the peak, 4 of them the table of symbols, and 1 KB is held back. An eighth is only for small objects. */
+            check(heap < (flat ? 16000 : 18000), "memory is not reported full while there is room");
         }
         if (getenv("SHOW")) printf("heap %u: %u collections, %s", heap, vm->gc_count, out);
         vm_delete(vm);
@@ -756,6 +756,41 @@ static void test_fuzz(int rounds, uint32_t seed)
     check(good > rounds / 200, "some of the fuzz input is valid");
     printf("fuzz: %d of %d lines evaluated without error\n", good, rounds);
 }
+
+/* These build on each other. */
+static const char *const dictionary_snippets[][2] = {
+    {"d := Dictionary new. {d size. d isEmpty. d}", "(0 true a Dictionary())"},
+    {"d at: 'speed' put: 40", "40"},
+    {"d at: #speed put: nil; at: 3 put: #(1 2). d", "a Dictionary('speed'->40 #speed->nil 3->(1 2))"},
+    {"{d at: 'speed'. d at: #speed. d at: 3.0. d size. d notEmpty}", "(40 nil (1 2) 3 true)"},
+    {"{d includesKey: #speed. d includesKey: 'x'. d includes: 40. d includes: 41}", "(true false true false)"},
+    {"d at: 'x'", "!there is no key 'x'"},
+    {"{d at: 'x' ifAbsent: [7]. d at: #speed ifAbsent: [7]. d size}", "(7 nil 3)"},
+    {"{d at: 'x' ifAbsentPut: [8]. d at: 'x' ifAbsentPut: [9]}", "(8 8)"},
+    {"d at: 'speed' put: 41. {d keys. d values}", "(('speed' #speed 3 'x') (41 nil (1 2) 8))"},
+    {"{d removeKey: #speed. d removeKey: 'zork' ifAbsent: [0]. d}", "(nil 0 a Dictionary('speed'->41 3->(1 2) 'x'->8))"},
+    {"d removeKey: 'zork'", "!there is no key 'zork'"},
+    {"e := d copy. e at: 'x' put: 0; at: 'y' put: 1. {d at: 'x'. d includesKey: 'y'}", "(8 false)"},
+    {"(d select: [:v | v isInteger]) collect: [:v | v + 1]", "a Dictionary('speed'->42 'x'->9)"},
+    {"d reject: [:v | v isInteger]", "a Dictionary(3->(1 2))"},
+    {"a := Dictionary new at: 1 put: 2; at: 'k' put: #(3); yourself. b := (Dictionary new: 50) at: 'k' put: #(3); at: 1 put: 2; yourself. {a = b. a hash = b hash. a = d. a = 3}", "(true true false false)"},
+    {"b at: 1 put: 3. a = b", "false"},
+    {"b removeKey: 1; at: 2 put: 2. a = b", "false"},
+    {"(Dictionary new at: a put: 5; yourself) at: a copy", "5"},
+    {"a at: 'me' put: a. (a printString size) < 400", "true"},
+    {"n := 0. d keysAndValuesDo: [:k :v | n := n + 1. d at: k put: n]. d values", "(1 2 3)"},
+    {"x := 0. d keysDo: [:k | x := x + k printString size]. {x. d inject: 0 into: [:p :q | p + q]}", "(11 6)"},
+    /* At random, against a list */
+    {"ks := Array new: 60. vs := Array new: 60. r := 1. d := Dictionary new. bad := 0. "
+     "random := [:m | r := r * 171 \\\\ 30269. r \\\\ m]. "
+     "key := [:i | i \\\\ 3 = 0 ifTrue: [i] ifFalse: [i \\\\ 3 = 1 ifTrue: [i printString] ifFalse: [0 - i * 61]]]. "
+     "1500 timesRepeat: [| i | i := (random value: 60) + 1. "
+     "(random value: 5) < 2 ifTrue: [ks at: i put: nil. d removeKey: (key value: i) ifAbsent: [nil]] "
+     "ifFalse: [ks at: i put: i. vs at: i put: r. d at: (key value: i) put: r]. "
+     "i := (random value: 60) + 1. (d at: (key value: i) ifAbsent: [nil]) = ((ks at: i) isNil ifTrue: [nil] ifFalse: [vs at: i]) ifFalse: [bad := bad + 1]. "
+     "d size = (ks reject: [:k | k isNil]) size ifFalse: [bad := bad + 1]]. {bad. d size > 20}", "(0 true)"},
+    {"(1 to: 60 do: [:i | (d at: (key value: i) ifAbsent: [nil]) = ((ks at: i) isNil ifTrue: [nil] ifFalse: [vs at: i]) ifFalse: [bad := bad + 1]]). bad", "0"},
+};
 
 static const char *const change_snippets[][2] = {
     /* { } arrays */
@@ -1313,6 +1348,32 @@ static void test_hardware(void)
     expect(vm, "Settings at: 3 put: 3", "!expected a name");
     expect(vm, "Settings remove: #id. Settings show. 0", "0");
 
+    expect(vm, "f := File named: 'config.json'. {f exists. f contentsIfAbsent: ['none']. File names}", "(false 'none' ())");
+    expect(vm, "f contents", "!there is no file config.json");
+    expect(vm, "f size", "!there is no file config.json");
+    expect(vm, "f contents: 'speed'. {f exists. f size. f contents. (File named: #'config.json') contents}", "(true 5 'speed' 'speed')");
+    expect(vm, "f contents: ''. {f exists. f size. f contents}", "(true 0 '')");
+    expect(vm, "s := String new: 3000. 1 to: 3000 do: [:i | s at: i put: (i \\\\ 90 + 33) asCharacter]. f contents: s. f contents = s", "true");
+    expect(vm, "(File named: 'b') contents: #[1 0 255]. (File named: 'b') contents size", "3");
+    expect(vm, "Settings at: 'b' put: 7. {(File named: 'b') size. Settings at: 'b'}", "(3 7)");
+    expect(vm, "File show. 0", "config.json  3000\nb  3\n0");
+    expect(vm, "(File named: 'b') remove; remove; exists", "false");
+    expect(vm, "Settings at: 'b'. Settings remove: 'b'. File names", "('config.json')");
+    expect(vm, "f contents: 3", "!only a String or a ByteArray");
+    expect(vm, "f contents: nil", "!only a String or a ByteArray");
+    expect(vm, "(File named: '') contents: 'x'", "!1 to 63");
+    expect(vm, "Smalltalk continueFile: 12 with: 'abc' from: 1", "!no such file");
+    expect(vm, "Smalltalk continueFile: 13 with: 'abc' from: 1", "!no such file");
+    /* Something else is saved before all of it is there; what was begun last counts. */
+    run(vm, "f contents: 'old'. h := Smalltalk beginFile: 'config.json' with: s. n := Smalltalk continueFile: h with: s from: 1");
+    expect(vm, "{n. f contents}", "(257 'old')");
+    expect(vm, "Settings at: 'b' put: 8. [n isNil] whileFalse: [n := Smalltalk continueFile: h with: s from: n]. {f contents = s. Settings at: 'b'}", "(true 8)");
+    run(vm, "h := Smalltalk beginFile: 'config.json' with: 'abc'. f contents: 'mine'. Smalltalk continueFile: h with: 'abc' from: 1");
+    expect(vm, "f contents", "'mine'");
+    expect(vm, "Smalltalk continueFile: h with: 'abc' from: 1", "!no such file");
+    run(vm, "Settings remove: 'b'");
+    run(vm, "f remove");
+
     expect(vm, "{#[255 254] shortAt: 1 bigEndian: true. #[255 254] unsignedShortAt: 1 bigEndian: false. #[1 2] shortAt: 1 bigEndian: true}", "(-2 65279 258)");
     expect(vm, "(ByteArray new: 2) unsignedShortAt: 1 put: 258 bigEndian: false; yourself", "#[2 1]");
     expect(vm, "{Array with: 3. String with: 65 asCharacter}", "((3) 'A')");
@@ -1746,6 +1807,8 @@ static void test_snippets(void)
     test_hierarchy(vm);
     for (size_t i = 0; i < sizeof block_snippets / sizeof block_snippets[0]; i++)
         expect(vm, block_snippets[i][0], block_snippets[i][1]);
+    for (size_t i = 0; i < sizeof dictionary_snippets / sizeof dictionary_snippets[0]; i++)
+        expect(vm, dictionary_snippets[i][0], dictionary_snippets[i][1]);
     test_hierarchy(vm);
     vm_delete(vm);
     vm = new_vm(256 * 1024, 8192);
@@ -1934,7 +1997,7 @@ static void test_link_requests(void)
     vm_delete(vm);
 
     /* Not much memory: requests may fail, but nothing breaks. */
-    vm = new_vm(9000, BASE_OBJECTS + 85);
+    vm = new_vm(11000, BASE_OBJECTS + 85);
     vm->serve = serve_test;
     int refused = 0;
     ask(vm, LINK_CLASS, "Big\0Object\0\0", 13);
@@ -2397,63 +2460,84 @@ static void test_floats(void)
 
 /* Save at random, and let the power fail at random. Each name must have its
  * value of before, and only the one being saved may have the new one instead. */
-static bool setting_is(const char *name, uint8_t type, const uint8_t *value, size_t size)
+enum { SETTINGS = 9, FILES = 3, SAVED_MAX = 600 };
+typedef struct { uint8_t type, value[SAVED_MAX]; size_t size; } Saved;
+static const char *const saved_names[SETTINGS + FILES] = {"id", "a", "b", "ab", "speed", "a much longer name than the others have", "x", "y", "z", "a", "x", "a.json"};
+static bool setting_is(int k, const Saved *v)
 {
     Setting s;
-    if (!settings_get(name, strlen(name), &s)) return !type;
-    return s.type == type && s.value_size == size && !memcmp(s.value, value, size);
+    const char *name = saved_names[k];
+    if (!(k < SETTINGS ? settings_get : file_get)(name, strlen(name), &s)) return !v->type;
+    return (k >= SETTINGS || s.type == v->type) && s.value_size == v->size && !memcmp(s.value, v->value, v->size);
+}
+static const char *save(int k, const Saved *v)
+{
+    const char *name = saved_names[k], *error;
+    size_t n = strlen(name);
+    if (k < SETTINGS) return settings_put(name, n, v->type, v->value, v->size);
+    if (!v->type) return file_remove(name, n);
+    uint32_t handle, at = 0;
+    error = file_begin(name, n, v->value, v->size, &handle);
+    if (error || !handle) return error;
+    do {
+        if (rand() % 16 == 0) return "given up";
+        if (rand() % 4 == 0) settings_put("between", 7, 5, &at, 4); /* that another process saves */
+        error = file_continue(handle, v->value, v->size, &at);
+    } while (!error && at < v->size);
+    if (!error) check(file_continue(handle, v->value, v->size, &at) != NULL, "it is finished");
+    return error;
 }
 static void test_settings(void)
 {
-    enum { SETTINGS = 9 };
-    static const char *const names[SETTINGS] = {"id", "a", "b", "ab", "speed", "a much longer name than the others have", "x", "y", "z"};
-    static struct { uint8_t type, value[60]; size_t size; } is[SETTINGS];
+    static Saved is[SETTINGS + FILES], new;
+    uint32_t failures_of_power = 0, moves = 0, full = 0, cut_files = 0, given_up = 0;
     size_t area_bytes;
-    uint32_t failures_of_power = 0, moves = 0, full = 0;
+    hal_linux_saved_size = 4096;
     hal_saved(0, &area_bytes);
     memset(hal_linux_saved, 0x5A, sizeof hal_linux_saved); /* something else was there */
     settings_start();
     for (int step = 0; step < 60000 && failures < 5; step++) {
-        int k = rand() % SETTINGS;
-        uint8_t value[60], type = rand() % 8 ? (uint8_t)(1 + rand() % 7) : 0;
-        size_t size = type ? (size_t)rand() % sizeof value : 0;
-        for (size_t i = 0; i < size; i++) value[i] = (uint8_t)rand();
+        int k = rand() % (SETTINGS + FILES);
+        bool file = k >= SETTINGS;
+        new.type = rand() % 8 ? (uint8_t)(1 + rand() % 7) : 0;
+        new.size = new.type ? (size_t)rand() % (file ? SAVED_MAX : 60) : 0;
+        for (size_t i = 0; i < new.size; i++) new.value[i] = (uint8_t)rand();
         bool fails = rand() % 8 == 0;
-        hal_linux_power = fails ? rand() % 12 : -1;
-        const char *error = settings_put(names[k], strlen(names[k]), type, value, size);
-        bool cut = fails && hal_linux_power == 0, saved = !error;
+        hal_linux_power = fails ? rand() % (file ? 160 : 12) : -1;
+        const char *error = save(k, &new);
+        bool cut = fails && hal_linux_power == 0;
         if (error && strstr(error, "no room")) full++;
+        if (error && strstr(error, "given up")) given_up++;
         hal_linux_power = -1;
-        if (cut || error || rand() % 2000 == 0) {
+        if (cut || (error && strcmp(error, "given up")) || rand() % 2000 == 0) {
             uint32_t before = hal_linux_saved[0][0] ^ hal_linux_saved[1][0];
-            if (cut) failures_of_power++;
+            failures_of_power += cut;
+            cut_files += cut && file;
             while (rand() % 3 == 0) { /* and again while it starts */
-                hal_linux_power = rand() % 400;
+                hal_linux_power = rand() % 1000;
                 settings_start();
             }
             hal_linux_power = -1;
             settings_start();
             moves += before != (hal_linux_saved[0][0] ^ hal_linux_saved[1][0]);
         }
-        if (saved || (cut && setting_is(names[k], type, value, size))) {
-            is[k].type = type;
-            is[k].size = size;
-            memcpy(is[k].value, value, size);
-        }
-        uint32_t there = 0;
-        for (int i = 0; i < SETTINGS; i++) {
-            there += is[i].type != 0;
-            check(setting_is(names[i], is[i].type, is[i].value, is[i].size), names[i]);
+        if (!error || (cut && setting_is(k, &new))) is[k] = new;
+        uint32_t settings = 0, files = 0;
+        for (int i = 0; i < SETTINGS + FILES; i++) {
+            if (i < SETTINGS) settings += is[i].type != 0; else files += is[i].type != 0;
+            check(setting_is(i, &is[i]), saved_names[i]);
         }
         Setting s;
-        check(!settings_at(there, &s) && (!there || settings_at(there - 1, &s)), "how many there are");
+        settings += settings_get("between", 7, &s);
+        check(!settings_at(settings, &s) && (!settings || settings_at(settings - 1, &s)), "how many settings there are");
+        check(!file_at(files, &s) && (!files || file_at(files - 1, &s)), "how many files there are");
     }
-    check(failures_of_power > 3000 && moves > 200 && full > 5, "it did not test enough");
-    printf("settings: the power failed %u times, moved %u times, full %u times\n", (unsigned)failures_of_power, (unsigned)moves, (unsigned)full);
+    check(failures_of_power > 3000 && cut_files > 500 && given_up > 500 && moves > 200 && full > 5, "it did not test enough");
+    printf("settings: the power failed %u times (files: %u), given up %u, moved %u, full %u times\n", (unsigned)failures_of_power, (unsigned)cut_files, (unsigned)given_up, (unsigned)moves, (unsigned)full);
 
     /* Without failures, it is only erased when that makes room. */
     hal_linux_power = 0; /* so that would fail */
-    uint32_t copy[2][1024];
+    static uint32_t copy[2][32768];
     memset(hal_linux_saved, 0xFF, sizeof hal_linux_saved);
     hal_linux_power = -1;
     settings_start();
@@ -2464,6 +2548,25 @@ static void test_settings(void)
     settings_start();
     check(!settings_put("n1", 2, 5, big, sizeof big), "the same again");
     check(!memcmp(copy, hal_linux_saved, sizeof copy), "nothing was written");
+
+    /* When it is full, something can still be removed, and that helps. */
+    const char *error = NULL;
+    memset(hal_linux_saved, 0xFF, sizeof hal_linux_saved);
+    settings_start();
+    char file[] = "f0";
+    for (; file[1] <= '9' && !error; file[1]++) {
+        Saved v = {.type = 1, .size = SAVED_MAX};
+        uint32_t handle, at = 0;
+        v.value[0] = (uint8_t)file[1];
+        error = file_begin(file, 2, v.value, v.size, &handle);
+        while (!error && at < v.size) error = file_continue(handle, v.value, v.size, &at);
+    }
+    check(error && strstr(error, "remove something"), "it is full");
+    check(!file_remove("f0", 2) && !file_remove("f1", 2), "removed");
+    settings_start();
+    check(!settings_put("n1", 2, 5, big, sizeof big) && !settings_put("n2", 2, 5, big, sizeof big), "there is room again");
+    Setting s;
+    check(!file_get("f0", 2, &s) && file_get("f2", 2, &s) && s.value[0] == '2', "the others are still there");
 }
 
 int main(int argc, char **argv)
@@ -2476,6 +2579,7 @@ int main(int argc, char **argv)
 #define LIST(a) for (size_t i = 0; i < sizeof a / sizeof a[0]; i++) printf("%s%c%s%c", a[i][0], 0, a[i][1], 0)
         LIST(snippets);
         LIST(block_snippets);
+        LIST(dictionary_snippets);
         printf("RESET%c%c", 0, 0); /* these want a fresh system */
         LIST(change_snippets);
         printf("RESET%c%c", 0, 0);

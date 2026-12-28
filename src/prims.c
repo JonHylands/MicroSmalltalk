@@ -997,6 +997,53 @@ PRIM(p_settingName)
     ANSWER(intern(vm, (const char *)s.name, s.name_size));
 }
 
+/* Files, in the same flash */
+static bool bytes_or_string(const VM *vm, oop o) { return is_obj(o) && om_format(vm, o) == FMT_BYTES; }
+PRIM(p_fileAt)
+{
+    Setting s;
+    if (!setting_name(vm, args[1])) FAIL("expected a name");
+    ANSWER(file_get(om_bytes(vm, args[1]), om_size(vm, args[1]), &s) ? new_string(vm, C_String, (const char *)s.value, s.value_size) : OOP_NIL);
+}
+PRIM(p_fileSize)
+{
+    Setting s;
+    if (!setting_name(vm, args[1])) FAIL("expected a name");
+    ANSWER(file_get(om_bytes(vm, args[1]), om_size(vm, args[1]), &s) ? int_oop((int32_t)s.value_size) : OOP_NIL);
+}
+PRIM(p_fileName)
+{
+    Setting s;
+    if (!is_int(args[1])) FAIL("the number must be an integer");
+    if (oop_int(args[1]) < 1 || !file_at((uint32_t)oop_int(args[1]) - 1, &s)) ANSWER(OOP_NIL);
+    ANSWER(new_string(vm, C_String, (const char *)s.name, s.name_size));
+}
+PRIM(p_beginFile) /* nil if there is nothing to do */
+{
+    uint32_t handle;
+    if (!setting_name(vm, args[1])) FAIL("expected a name");
+    if (!bytes_or_string(vm, args[2])) FAIL("only a String or a ByteArray can be saved in a file");
+    const char *error = file_begin(om_bytes(vm, args[1]), om_size(vm, args[1]), om_bytes(vm, args[2]), om_size(vm, args[2]), &handle);
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(handle ? int_oop((int32_t)handle) : OOP_NIL);
+}
+PRIM(p_continueFile) /* where to go on, or nil if that was all */
+{
+    if (!is_int(args[1]) || oop_int(args[1]) < 0 || !is_int(args[3]) || oop_int(args[3]) < 1) FAIL("expected a file being written, and an index");
+    if (!bytes_or_string(vm, args[2])) FAIL("only a String or a ByteArray can be saved in a file");
+    uint32_t at = (uint32_t)oop_int(args[3]) - 1, size = om_size(vm, args[2]);
+    const char *error = file_continue((uint32_t)oop_int(args[1]), om_bytes(vm, args[2]), size, &at);
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(at < size ? int_oop((int32_t)at + 1) : OOP_NIL);
+}
+PRIM(p_removeFile)
+{
+    if (!setting_name(vm, args[1])) FAIL("expected a name");
+    const char *error = file_remove(om_bytes(vm, args[1]), om_size(vm, args[1]));
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(args[0]);
+}
+
 /* ---- Table -------------------------------------------------------------
  * A method's primitive number is its position here plus one. */
 
@@ -1151,6 +1198,12 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "settingAt:", p_settingAt},
     {C_SystemDictionary, "settingAt:put:", p_settingAtPut},
     {C_SystemDictionary, "settingName:", p_settingName},
+    {C_SystemDictionary, "fileAt:", p_fileAt},
+    {C_SystemDictionary, "fileSize:", p_fileSize},
+    {C_SystemDictionary, "fileName:", p_fileName},
+    {C_SystemDictionary, "beginFile:with:", p_beginFile},
+    {C_SystemDictionary, "continueFile:with:from:", p_continueFile},
+    {C_SystemDictionary, "removeFile:", p_removeFile},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 

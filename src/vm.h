@@ -94,6 +94,9 @@ enum { CLASS_SUPER, CLASS_METHODS, CLASS_FORMAT, CLASS_INSTVARS, CLASS_NAME, CLA
  * CLASS_FORMAT is a SmallInteger: named fields including inherited << 4 | Format
  * CLASS_INSTVARS is an Array of the names this class adds, or nil. */
 
+/* Dictionary fields, see lib/Dictionary.st */
+enum { DICTIONARY_KEYS, DICTIONARY_VALUES, DICTIONARY_COUNT };
+
 /* Association fields */
 enum { ASSOC_KEY, ASSOC_VALUE, ASSOC_SIZE };
 
@@ -165,7 +168,7 @@ typedef enum {
     C_ClassDescription, C_Class, C_Metaclass, C_TranscriptStream,
     C_SystemDictionary, C_Message, C_Process, C_Semaphore, C_ProcessorScheduler,
     C_Exception, C_Error, C_ZeroDivide, C_MessageNotUnderstood, C_DeviceError, C_ExceptionSet,
-    C_Float,
+    C_Float, C_Dictionary,
     C_COUNT
 } ClassIndex;
 

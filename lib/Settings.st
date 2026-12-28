@@ -8,7 +8,7 @@ program, board table or firmware on the board keeps them.
 
 Saving takes a moment in which nothing else runs, so do not do that all the time: it is for what
 changes now and then. When there is no room any more, that is a DeviceError until the board
-restarts, which makes room if some values are old."!
+restarts, which makes room if some values are old. For more than 512 bytes, use a File."!
 
 Object subclass: #Settings
     instanceVariableNames: ''!

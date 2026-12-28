@@ -394,7 +394,27 @@ settingAt: aName put: aValue
 
 settingName: number
     "Answer the name of a saved setting as a Symbol, or nil if there are not so many. The first is
-    1."! !
+    1."!
+
+fileAt: aName
+    "Answer the contents of a file in flash as a String, or nil if there is no such file. See File."!
+
+fileSize: aName
+    "Answer how many bytes are in a file, or nil if there is no such file."!
+
+fileName: number
+    "Answer the name of a file as a String, or nil if there are not so many. The first is 1."!
+
+beginFile: aName with: aString
+    "Begin to save aString, or a ByteArray, as the contents of a file. Answer a number for
+    continueFile:with:from:, or nil if that is in the file already. See File."!
+
+continueFile: number with: aString from: index
+    "Save the next piece of aString, which begins at index. Answer where the piece after it begins, or
+    nil if that was the last one. Only then does the file have the new contents."!
+
+removeFile: aName
+    "Remove a file, if it is there."! !
 
 !SystemDictionary methodsFor: 'pins'!
 pin: aPin mode: mode

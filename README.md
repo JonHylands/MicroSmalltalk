@@ -262,7 +262,7 @@ cannot change them. `Board show` prints the table, and `Led new` is the light of
 - Without a table everything works but these names.
 - `mst -t` uses a table on Linux. `mstc -t -o file tables...` makes one.
 
-## Settings
+## Settings and files
 
 A program can save small values in the flash of its board, and has them again after the power was off:
 
@@ -272,6 +272,16 @@ A program can save small values in the flash of its board, and has them again af
 
 A value is a number, a String, a Symbol, a ByteArray of up to 512 bytes, or a Boolean. Another firmware,
 application or board table does not change them. STM32F405 only so far.
+
+Longer texts go in files, which have names of their own:
+
+    (File named: 'config.txt') contents: 'speed=40'.
+    (File named: 'config.txt') contents.
+    File show.
+
+A file is always saved as a whole, in pieces of 256 bytes, so that other processes can run in between. It can
+have up to 64 KB, but all files and settings share 128 KB, and what is replaced takes room until the board
+starts again. About 60 KB in all is a good limit.
 
 Saving stops everything else for a moment, usually less than a millisecond. Flash can only be erased in large
 pieces, which takes a second or more, so that happens only at power-up, when half of the space (128 KB) is

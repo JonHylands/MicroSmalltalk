@@ -43,6 +43,7 @@ static const struct { const char *name; int super; uint8_t format; const char *i
     [C_MessageNotUnderstood] = {"MessageNotUnderstood", C_Error, FMT_FIXED, "message receiver"},
     [C_DeviceError] = {"DeviceError", C_Error, FMT_FIXED, ""},
     [C_Float] = {"Float", C_Number, FMT_NONE, ""},
+    [C_Dictionary] = {"Dictionary", C_Collection, FMT_FIXED, "keys values count slots"},
     [C_ExceptionSet] = {"ExceptionSet", C_Object, FMT_FIXED, "exceptions"},
 };
 
