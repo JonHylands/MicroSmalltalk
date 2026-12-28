@@ -2,7 +2,7 @@
 control table of bytes. Addresses begin at 0, and the numbers in the table are little-endian."!
 
 Object subclass: #BioloidDevice
-    instanceVariableNames: 'uart id table writable readers writers written process packets errors'!
+    instanceVariableNames: 'uart id table writable readers writers written reading process packets errors'!
 
 !BioloidDevice class methodsFor: 'instance creation'!
 on: aUART id: anInteger size: bytes
@@ -21,6 +21,10 @@ setUART: aUART id: anInteger size: bytes
 allowWriting: address to: last
     "The bus can only read the others."
     address to: last do: [:i | writable at: i + 1 put: 1]!
+
+beforeRead: aBlock
+    "To put something into the table that has to be up to date"
+    reading := aBlock!
 
 onWrite: aBlock
     "After the bus has changed the table: aBlock value: address value: count"
@@ -118,6 +122,7 @@ readWith: parameters
     address := parameters at: 1.
     count := parameters at: 2.
     count = 0 ifTrue: [^self outOfRange].
+    reading isNil ifFalse: [reading value].
     block := self blockAt: address in: readers.
     bytes := block isNil
         ifTrue: [address + count > table size ifFalse: [table copyFrom: address + 1 to: address + count]]

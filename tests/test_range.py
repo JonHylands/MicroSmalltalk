@@ -9,7 +9,7 @@ tests = [
     ("Main far: (Bus registers: 1); far: (Bus registers: 2); near: (Bus registers: 3). 0", "0"),
     ("a := VL53L1X on: Bus address: 16r31 shutdown: 1. b := VL53L1X on: Bus address: 16r32 shutdown: 2. c := VL6180X on: Bus address: 16r30 shutdown: 3. 0", "0"),
     ("{Bus isThere: 16r29. a distance. a isWorking}", "(false nil false)"),
-    ("a update. a errors", "1"),  # it is switched off
+    ("a update. a errors", "0"),  # it has not been started
     ("a start. b start. c start. {Bus addressOf: 1. Bus addressOf: 2. Bus addressOf: 3}", "(49 50 48)"),
     ("{a. b. c} do: [:each | each update]. {a distance. b distance. c distance. a isWorking}", "(700 700 45 true)"),
     ("a start. b start. c start. {Bus addressOf: 1. Bus addressOf: 2. Bus addressOf: 3}", "(49 50 48)"),  # again
@@ -26,6 +26,7 @@ tests = [
     ("a long; budget: 50 period: 10. a start. (Bus registers: 1) copyFrom: 16r5F to: 16r64", "#[0 173 15 0 198 13]"),
     ("(VL6180X on: Bus address: 16r31 shutdown: 1) start", "!this is not a VL6180X"),
     ("(VL53L1X on: Bus address: 16r40 shutdown: 9) start", "!no answer"),
+    ("(Bus registers: 3) at: 1 put: 0. [c start] on: DeviceError do: [:e | nil]. {Bus isThere: 16r30. Bus isThere: 16r29. c isWorking}", "(false false false)"),  # out of the way
 ]
 
 if __name__ == "__main__":

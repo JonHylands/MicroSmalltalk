@@ -187,6 +187,9 @@ magnetic field.
 `examples/range` is for two sensors that measure distances, the VL53L1X and the VL6180X.
 Several can share a bus, if each has a pin for its shutdown input. The VL6180X has not been
 tried yet with a real one.
+`examples/crawler` is a whole robot: what the STM32F405 of Crawler does, with most of the
+above. It decides 50 times a second whether the receiver, the Pi or nobody drives. It is
+tested against the MicroPython version, but has not driven the robot yet.
 
 `examples/bioloid` puts a board on a Bioloid bus (Dynamixel protocol 1.0) over an ordinary
 serial port. `BioloidDevice` answers pings, reads and writes from a control table, in a process

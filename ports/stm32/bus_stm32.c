@@ -517,7 +517,7 @@ const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
 /* ---- Serial ports --------------------------------------------------------- */
 
 #define SLOTS 3
-#define RX 512 /* powers of two */
+#define RX 2048 /* powers of two. At 1 Mbaud this is 20 ms, for a garbage collection or so */
 #define TX 256
 typedef struct {
     volatile uint32_t in, out, tx_in, tx_out;

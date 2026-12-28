@@ -55,6 +55,16 @@ pitch
 yaw
     ^self attitude ifNotNil: [:a | a at: 3]!
 
+centidegrees
+    "Yaw, pitch and roll as the sensor sends them, or nil"
+    | r |
+    ^(r := self record) ifNotNil: [
+        {r shortAt: 2 bigEndian: false. r shortAt: 4 bigEndian: false. r shortAt: 6 bigEndian: false}]!
+
+age
+    "Milliseconds since the last record, or nil"
+    ^arrived ifNotNil: [Smalltalk millisecondsSince: arrived]!
+
 acceleration
     "x y z in g; nil if there is no signal"
     | r |
@@ -91,19 +101,17 @@ record
     "The last one, unless it is too old"
     | r |
     r := record.
-    ^(r isNil or: [(Smalltalk milliseconds - arrived) abs > timeout]) ifFalse: [r]!
+    ^(r isNil or: [(Smalltalk millisecondsSince: arrived) > timeout]) ifFalse: [r]!
 
 readRecord
     "Two bytes 16rAA, then a counter, yaw, pitch, roll and x, y, z, three bytes for nothing,
     and the sum of all that. record is replaced, not changed, so whoever has it can go on."
-    | bytes sum |
+    | bytes |
     [uart next = 16rAA and: [uart next = 16rAA]] whileFalse.
     Smalltalk wait: 2 ms. "it takes 1.5; so there is no need to wake up for each byte"
     bytes := uart next: 17.
-    sum := 0.
-    1 to: 16 do: [:i | sum := sum + (bytes at: i)].
     records := records + 1.
-    (sum bitAnd: 255) = (bytes at: 17)
+    ((bytes sumFrom: 1 to: 16) bitAnd: 255) = (bytes at: 17)
         ifTrue: [
             arrived := Smalltalk milliseconds.
             record := bytes]

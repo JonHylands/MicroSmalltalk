@@ -115,6 +115,9 @@ static const char *const snippets[][2] = {
     {"Transcript show: 'x'; cr. 2", "x\n2"},
     /* Copying and adding up */
     {"#[1 2 3 4 5] sumFrom: 2 to: 4", "9"},
+    {"{#[5 6 5] indexOf: 5 from: 1. #[5 6 5] indexOf: 5 from: 2. #[5 6 5] indexOf: 5 from: 4. #[] indexOf: 5 from: 1. #[5] indexOf: 261 from: 1}", "(1 3 0 0 0)"},
+    {"#[1] indexOf: 1 from: 0", "!out of bounds"},
+    {"{Smalltalk millisecondsSince: Smalltalk milliseconds - 5. Smalltalk millisecondsSince: (Smalltalk milliseconds - 1073741000 bitAnd: 1073741823)}", "(5 1073741000)"},
     {"#[1 2] sumFrom: 1 to: 0", "0"},
     {"#[1 2] sumFrom: 1 to: 3", "!out of bounds"},
     {"(ByteArray new: 5) replaceFrom: 2 to: 4 with: #[7 8 9 10] startingAt: 2", "#[0 8 9 10 0]"},

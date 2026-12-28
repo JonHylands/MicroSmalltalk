@@ -119,6 +119,14 @@ PRIM(p_sumFrom)
     if (!int_fits(sum)) FAIL("result too large (no LargeIntegers yet)");
     ANSWER(int_oop((int32_t)sum));
 }
+PRIM(p_indexOfFrom)
+{
+    if (!is_int(args[1]) || !is_int(args[2]) || oop_int(args[2]) < 1) FAIL("index out of bounds");
+    uint32_t n = om_size(vm, args[0]), start = (uint32_t)oop_int(args[2]) - 1;
+    const uint8_t *b = om_bytes(vm, args[0]), *at = NULL;
+    if (start < n && oop_int(args[1]) >= 0 && oop_int(args[1]) <= 255) at = memchr(b + start, oop_int(args[1]), n - start);
+    ANSWER(int_oop(at ? (int32_t)(at - b) + 1 : 0));
+}
 
 /* Swap what two references mean, everywhere, by swapping table entries. */
 PRIM(p_become)
@@ -969,6 +977,7 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_ArrayedCollection, ",", p_concat},
     {C_ArrayedCollection, "replaceFrom:to:with:startingAt:", p_replaceFrom},
     {C_ByteArray, "sumFrom:to:", p_sumFrom},
+    {C_ByteArray, "indexOf:from:", p_indexOfFrom},
     {C_ByteArray, "=", p_bytesEqual},
     {C_ByteArray, "hash", p_bytesHash},
     {C_String, "=", p_bytesEqual},

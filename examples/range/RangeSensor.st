@@ -5,7 +5,7 @@ them all, and only then send start to one after the other: each moves to its own
 Send update often, from one process. It never waits, and distance is what came last."!
 
 Object subclass: #RangeSensor
-    instanceVariableNames: 'i2c address current shutdown reading status readAt errors'!
+    instanceVariableNames: 'i2c address current shutdown isStarted reading status readAt errors'!
 
 !RangeSensor class methodsFor: 'instance creation'!
 on: anI2C
@@ -25,28 +25,34 @@ setI2C: anI2C address: anInteger shutdown: aPin
 
 switchOff
     shutdown isNil ifFalse: [shutdown low].
+    isStarted := false.
     readAt := reading := nil! !
 
 !RangeSensor methodsFor: 'running'!
 start
-    "This waits, up to a second. A DeviceError if the sensor does not answer."
-    shutdown isNil ifFalse: [shutdown low. Smalltalk wait: 10. shutdown high. Smalltalk wait: 50].
-    readAt := reading := nil.
+    "This waits, up to a second. A DeviceError if the sensor does not answer; then it is
+    switched off, not to be in the way of the next one. To start it once more does no harm."
+    [self startNow] ifCurtailed: [self switchOff]!
+
+startNow
+    self switchOff.
+    shutdown isNil ifFalse: [Smalltalk wait: 10. shutdown high. Smalltalk wait: 50].
     current := (i2c isThere: address) ifTrue: [address] ifFalse: [16r29].
     self isRightModel ifFalse: [^DeviceError signal: 'this is not a ' , self class name].
     self setUp.
     current = address ifFalse: [
         self at: self addressRegister put: address.
         current := address].
-    self startMeasuring!
+    self startMeasuring.
+    isStarted := true!
 
 update
     "See if there is a new measurement. A sensor that does not answer is counted in errors."
-    [self isReady ifTrue: [
+    isStarted ifTrue: [[self isReady ifTrue: [
         self takeReading.
         readAt := Smalltalk milliseconds]]
         on: DeviceError
-        do: [:e | errors := errors + 1]! !
+        do: [:e | errors := errors + 1]]! !
 
 !RangeSensor methodsFor: 'reading'!
 distance
@@ -58,8 +64,8 @@ isWorking
     ^readAt notNil and: [self age < 250]!
 
 age
-    "Milliseconds since the last measurement"
-    ^Smalltalk milliseconds - readAt!
+    "Milliseconds since the last measurement, or nil"
+    ^readAt ifNotNil: [Smalltalk millisecondsSince: readAt]!
 
 status
     "What the sensor says about its last measurement, as in its data sheet"
