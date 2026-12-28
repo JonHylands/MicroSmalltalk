@@ -130,13 +130,15 @@ def test_web(folder, code, ticker, port):
     ask("/remove", "Odd", "i", "three")
     ask("/remove", "Odd", "i", "one")
     file_is('"A comment!!"!\nObject subclass: #Odd!\n\n"between"!\n!Odd methodsFor: \'b\'!two ^2!   !\n', "removing methods and an empty section")
-    ask("/class", "\"A better comment!\"\n\nObject subclass: #Odd instanceVariableNames: 'x'.")
+    ask("/class", "\"In front\" Object subclass: #Odd instanceVariableNames: 'x'")
+    check(odd.read_text().startswith("\"In front\"!\n\nObject subclass: #Odd instanceVariableNames: 'x'!\n\n"), "a comment in front", odd.read_text())
+    ask("/class", "Object subclass: #Odd instanceVariableNames: 'x'.\n\n\"A better comment!\"")
     check(odd.read_text().startswith("\"A better comment!!\"!\n\nObject subclass: #Odd instanceVariableNames: 'x'!\n\n"), "changing a class and its comment", odd.read_text())
     shown = json.loads(ask("/code")[1])
     check([c["comment"] for c in shown["classes"] if c["name"] == "Odd"] == ["A better comment!"], "the comment of a class")
     comments = {c["name"]: c["comment"] for c in shown["baseClasses"]}
     check("selectPin" in comments["SPI"] and comments["Semaphore"].startswith("Lets processes"), "comments of base classes")
-    for bad in ("Object subclass: #Odd!", "3 + 4", "", "Nope subclass: #Odd", "Object subclass: #String"):
+    for bad in ("Object subclass: #Odd!", '"Only a comment"', 'Object subclass: #Odd "not closed', 'Object subclass: #Odd "one" "two" 3', "3 + 4", "", "Nope subclass: #Odd", "Object subclass: #String"):
         check(ask("/class", bad)[0] == 422, "bad definition: " + bad)
     check(ask("/remove", "Odd", "i", "nope")[0] == 422, "removing what is not there")
     check(ask("/method", "String", "i", "extra", "twice ^self, self")[0] == 200 and "twice" in (code / "StringExtensions.st").read_text(), "extending a base class")

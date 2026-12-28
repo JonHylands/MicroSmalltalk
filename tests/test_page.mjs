@@ -136,7 +136,7 @@ try {
 
   /* The comment of a class is above its definition */
   await choose('classes', 'SPI');
-  await until(`/^"A device on an SPI bus[^"]*isSelected[^"]*"\\n\\nObject subclass: #SPI/.test(document.getElementById('code-text').value)`, 'a class comment');
+  await until(`/^Object subclass: #SPI[^"]*'\\n\\n"A device on an SPI bus[^"]*isSelected[^"]*"$/.test(document.getElementById('code-text').value)`, 'a class comment');
   await shot('class-comment');
   await choose('classes', 'Motor');
   await choose('selectors', 'ramp:');

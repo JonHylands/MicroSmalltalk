@@ -394,7 +394,7 @@ Accept (Ctrl-S) compiles the method. If that works, it goes into its class file 
 the board, and otherwise nothing changes. Class definitions are edited the same way, and
 a new class gets its own file. Methods written in C show what they do, from
 `tools/primitives.st`, and `<primitive>`. A class
-shows its comment, which is the `"comment"!` right in front of its definition in the file. Methods added to base classes go to a file such as
+shows its comment below its definition; in the file it is the `"comment"!` right in front of that. Methods added to base classes go to a file such as
 `StringExtensions.st`. Senders are found by the look of the text. Files can still be
 edited elsewhere; the page follows. A class can only be deleted by deleting its file.
 

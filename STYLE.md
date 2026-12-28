@@ -37,7 +37,7 @@ this yet.
   happens. Its comment says what the arguments are and in which units, what is answered, and what can
   go wrong. The primitives themselves are described in `tools/primitives.st`, for the browser.
 - The comment at the top begins with a verb: "Answer the count", "Set the pulse", "Switch the light off".
-- A class has a comment, right in front of its definition: what it is for, how to use it, and then
+- A class has a comment, in the file right in front of its definition: what it is for, how to use it, and then
   what each instance variable holds, with its unit, and when it is nil. Leave that out only if the
   names say it all.
 - If a comment has to explain each line, better names can usually replace it.

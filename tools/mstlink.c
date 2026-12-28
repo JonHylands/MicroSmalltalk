@@ -1263,15 +1263,20 @@ static void web_class(const WebRequest *r)
     Edit e = {0};
     size_t n = strlen(r->body);
     while (n && (blank(r->body[n - 1]) || r->body[n - 1] == '.')) n--;
-    /* A comment in front is a chunk of its own in the file. */
-    const char *body = r->body, *end = r->body + n, *rest;
-    while (body < end && blank(*body)) body++;
-    const char *close = *body == '"' ? strchr(body + 1, '"') : NULL;
-    rest = close && close < end ? close + 1 : body;
-    char *quoted, *text, *about = must(chunk_quote(body, (size_t)(rest - body)));
-    bool comment = rest > body;
-    while (rest < end && blank(*rest)) rest++;
-    char *definition = must(chunk_quote(rest, (size_t)(end - rest)));
+    /* The page has the comment after the definition. In the file it is a chunk of its own, in front. */
+    const char *body = r->body, *end = body + n, *open = body, *close = NULL;
+    for (bool in_string = false; open < end && (in_string || *open != '"'); open++) in_string ^= *open == '\'';
+    if (open < end) close = memchr(open + 1, '"', (size_t)(end - open - 1));
+    bool comment = close != NULL;
+    if (!comment) open = close = end;
+    char *quoted, *text, *about = must(chunk_quote(open, (size_t)(close - open) + comment)), *definition, *both;
+    if (asprintf(&both, "%.*s%.*s", (int)(open - body), body, comment ? (int)(end - close - 1) : 0, close + comment) < 0) must(NULL);
+    const char *from = both;
+    n = strlen(both);
+    while (n && (blank(both[n - 1]) || both[n - 1] == '.')) n--;
+    while (n && blank(*from)) from++, n--;
+    definition = must(chunk_quote(from, n));
+    free(both);
     if (asprintf(&text, "%s%s%s", about, comment ? "!\n\n" : "", definition) < 0) must(NULL);
     if (asprintf(&quoted, "%s!", text) < 0) must(NULL);
     free(about);
