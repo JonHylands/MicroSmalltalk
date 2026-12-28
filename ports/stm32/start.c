@@ -29,6 +29,12 @@ void USART2_IRQHandler(void);
 void USART3_IRQHandler(void);
 void UART4_IRQHandler(void);
 void USART6_IRQHandler(void);
+void I2C1_EV_IRQHandler(void);
+void I2C1_ER_IRQHandler(void);
+void I2C2_EV_IRQHandler(void);
+void I2C2_ER_IRQHandler(void);
+void TIM6_DAC_IRQHandler(void);
+void TIM7_IRQHandler(void);
 
 typedef void (*Handler)(void);
 extern const Handler vectors[];
@@ -335,4 +341,10 @@ __attribute__((section(".vectors"), used)) const Handler vectors[16 + 82] = {
     [16 + USART3_IRQn] = USART3_IRQHandler,
     [16 + UART4_IRQn] = UART4_IRQHandler,
     [16 + USART6_IRQn] = USART6_IRQHandler,
+    [16 + I2C1_EV_IRQn] = I2C1_EV_IRQHandler,
+    [16 + I2C1_ER_IRQn] = I2C1_ER_IRQHandler,
+    [16 + I2C2_EV_IRQn] = I2C2_EV_IRQHandler,
+    [16 + I2C2_ER_IRQn] = I2C2_ER_IRQHandler,
+    [16 + TIM6_DAC_IRQn] = TIM6_DAC_IRQHandler,
+    [16 + TIM7_IRQn] = TIM7_IRQHandler,
 };

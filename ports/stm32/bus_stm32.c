@@ -1,6 +1,7 @@
-/* PWM, analog inputs, SPI, serial ports, and the lines for i2c.c. */
+/* PWM, analog inputs, SPI, serial ports, I2C, and the lines for i2c.c. */
 #include "board.h"
 #include "hal.h"
+#include "i2c.h"
 
 #include <string.h>
 
@@ -9,14 +10,18 @@
 #define P(port, bit) ((#port[0] - 'A') * 16u + (bit))
 
 /* Give a pin to a peripheral. */
-static void connect(uint32_t pin, uint32_t function, bool pull_up)
+static void connect_as(uint32_t pin, uint32_t function)
 {
     GPIO_TypeDef *port = pin_port(pin);
     uint32_t bit = pin % 16;
-    hal_pin_mode(pin, pull_up ? HAL_INPUT_PULLUP : HAL_INPUT);
     port->AFR[bit / 8] = (port->AFR[bit / 8] & ~(15u << bit % 8 * 4)) | function << bit % 8 * 4;
     port->OSPEEDR |= 2u << bit * 2;
     port->MODER |= 2u << bit * 2;
+}
+static void connect(uint32_t pin, uint32_t function, bool pull_up)
+{
+    hal_pin_mode(pin, pull_up ? HAL_INPUT_PULLUP : HAL_INPUT);
+    connect_as(pin, function);
 }
 static bool connected(uint32_t pin, uint32_t function)
 {
@@ -672,17 +677,248 @@ size_t hal_uart_read(uint32_t unit, uint8_t *bytes, size_t n)
     return done;
 }
 
-/* I2C: src/i2c.c does it. */
+/* ---- I2C ---------------------------------------------------------------------------
+ * An interrupt for each byte. The clock waits for it, so being late does no harm, if the
+ * last three bytes that arrive are taken in the way that ST's manual (RM0090) describes. */
+
+/* Not tried on a board yet, so src/i2c.c still does it all: make HARDWARE_I2C=1 to try. */
+#ifndef HARDWARE_I2C
+#define HARDWARE_I2C 0
+#endif
+#define I2C_LATE 25 /* milliseconds that a device may hold the clock, all together */
+#define I2C_INTERRUPTS (I2C_CR2_ITEVTEN | I2C_CR2_ITERREN | I2C_CR2_ITBUFEN)
+typedef enum { I2C_START, I2C_ADDRESS, I2C_SEND, I2C_RECEIVE } I2cStep; /* what it waits for */
+typedef struct {
+    volatile bool busy, over; /* over: it has ended, but nobody has asked */
+    bool reading, used;       /* used: scl and sda are its pins */
+    I2cStep step;
+    uint32_t scl, sda, address;
+    const char *error;
+    size_t nout, nin, sent, received;
+    uint8_t out[1 + HAL_I2C_MAX], in[HAL_I2C_MAX];
+    void (*done)(void *ctx, uint32_t bus);
+    void *ctx;
+} I2cBus;
+static I2cBus i2c_buses[HAL_I2CS];
+static const struct { I2C_TypeDef *unit; TIM_TypeDef *timer; uint8_t event_irq, error_irq, timer_irq; } i2c_units[HAL_I2CS] = {
+    {I2C1, TIM6, I2C1_EV_IRQn, I2C1_ER_IRQn, TIM6_DAC_IRQn}, {I2C2, TIM7, I2C2_EV_IRQn, I2C2_ER_IRQn, TIM7_IRQn},
+};
+static const struct { uint8_t scl, sda, bus; } i2c_pins[] = {
+    {P(B, 6), P(B, 7), 0}, {P(B, 8), P(B, 9), 0}, {P(B, 6), P(B, 9), 0}, {P(B, 8), P(B, 7), 0}, {P(B, 10), P(B, 11), 1},
+};
+#define I2C_FUNCTION 4
+
+static void i2c_end(uint32_t bus)
+{
+    i2c_units[bus].unit->CR2 &= ~I2C_INTERRUPTS;
+    i2c_units[bus].timer->CR1 = 0;
+    i2c_units[bus].timer->SR = 0;
+    i2c_buses[bus].over = true;
+    i2c_buses[bus].done(i2c_buses[bus].ctx, bus);
+}
+/* Let go of the lines, whatever goes on. */
+static void i2c_reset(I2C_TypeDef *u)
+{
+    u->CR1 = I2C_CR1_SWRST;
+    u->CR1 = 0;
+}
+/* The end of the last transfer may still be on its way. */
+static void i2c_settle(uint32_t bus)
+{
+    uint32_t from = DWT->CYCCNT;
+    while (i2c_units[bus].unit->CR1 & I2C_CR1_STOP && DWT->CYCCNT - from < SystemCoreClock / 1000) {}
+}
+
+static void i2c_begin(I2C_TypeDef *u, I2cBus *b, bool reading)
+{
+    b->reading = reading;
+    b->step = I2C_START;
+    /* What is acknowledged has to be settled before the address goes out. */
+    if (reading && b->nin > 1) u->CR1 |= I2C_CR1_ACK;
+    if (reading && b->nin == 2) u->CR1 |= I2C_CR1_POS;
+    u->CR1 |= I2C_CR1_START;
+}
+
+static void i2c_serve(uint32_t bus)
+{
+    I2C_TypeDef *u = i2c_units[bus].unit;
+    I2cBus *b = &i2c_buses[bus];
+    if (!b->busy || b->over) {
+        u->CR2 &= ~I2C_INTERRUPTS;
+        __DSB();
+        return;
+    }
+    uint32_t status = u->SR1, errors = status & (I2C_SR1_AF | I2C_SR1_ARLO | I2C_SR1_BERR | I2C_SR1_OVR);
+    if (errors) {
+        u->SR1 = (uint16_t)~errors;
+        if (errors & (I2C_SR1_ARLO | I2C_SR1_AF)) {
+            b->error = errors & I2C_SR1_ARLO ? i2c_stuck : b->step == I2C_ADDRESS ? i2c_no_answer : i2c_refused;
+            if (!(errors & I2C_SR1_ARLO)) u->CR1 |= I2C_CR1_STOP;
+            i2c_end(bus);
+            __DSB();
+            return;
+        }
+        /* The chip reports bus errors that are none. The errata say to go on. */
+    }
+    size_t left = b->nin - b->received;
+    switch (b->step) {
+    case I2C_START:
+        if (!(status & I2C_SR1_SB)) break;
+        b->step = I2C_ADDRESS;
+        u->DR = b->address << 1 | b->reading;
+        break;
+    case I2C_ADDRESS:
+        if (!(status & I2C_SR1_ADDR)) break;
+        b->step = b->reading ? I2C_RECEIVE : I2C_SEND;
+        if (b->reading && b->nin == 1) u->CR1 &= ~I2C_CR1_ACK;
+        __disable_irq(); /* one byte or two begin to arrive at once */
+        (void)u->SR2;
+        if (b->reading && b->nin == 1) u->CR1 |= I2C_CR1_STOP;
+        if (b->reading && b->nin == 2) u->CR1 &= ~I2C_CR1_ACK;
+        __enable_irq();
+        if (!b->reading || b->nin == 1 || b->nin > 3) u->CR2 |= I2C_CR2_ITBUFEN;
+        break;
+    case I2C_SEND:
+        if (b->sent < b->nout) {
+            if (!(status & I2C_SR1_TXE)) break;
+            u->DR = b->out[b->sent++];
+            if (b->sent == b->nout) u->CR2 &= ~I2C_CR2_ITBUFEN; /* the next is when it has gone */
+        } else if (status & I2C_SR1_BTF) {
+            if (b->nin) i2c_begin(u, b, true);
+            else {
+                u->CR1 |= I2C_CR1_STOP;
+                i2c_end(bus);
+            }
+        }
+        break;
+    case I2C_RECEIVE:
+        if (b->nin == 1 || left > 3) {
+            if (!(status & I2C_SR1_RXNE)) break;
+            b->in[b->received++] = (uint8_t)u->DR;
+            if (b->nin == 1) i2c_end(bus);
+            else if (left - 1 == 3) u->CR2 &= ~I2C_CR2_ITBUFEN;
+        } else if (status & I2C_SR1_BTF) { /* two have arrived, and the clock waits */
+            u->CR1 &= ~I2C_CR1_ACK;
+            if (left == 2) u->CR1 |= I2C_CR1_STOP;
+            b->in[b->received++] = (uint8_t)u->DR;
+            if (left == 2) {
+                b->in[b->received++] = (uint8_t)u->DR;
+                i2c_end(bus);
+            }
+        }
+        break;
+    }
+    __DSB();
+}
+void I2C1_EV_IRQHandler(void) { i2c_serve(0); }
+void I2C1_ER_IRQHandler(void) { i2c_serve(0); }
+void I2C2_EV_IRQHandler(void) { i2c_serve(1); }
+void I2C2_ER_IRQHandler(void) { i2c_serve(1); }
+
+/* It takes too long. */
+static void i2c_late(uint32_t bus)
+{
+    i2c_units[bus].timer->SR = 0;
+    if (i2c_buses[bus].busy && !i2c_buses[bus].over) {
+        i2c_reset(i2c_units[bus].unit);
+        i2c_buses[bus].error = i2c_stuck;
+        i2c_end(bus);
+    }
+    __DSB();
+}
+void TIM6_DAC_IRQHandler(void) { i2c_late(0); }
+void TIM7_IRQHandler(void) { i2c_late(1); }
+
+bool hal_i2c_busy(uint32_t pin)
+{
+    for (uint32_t i = 0; i < HAL_I2CS; i++) {
+        if (!i2c_buses[i].used || (i2c_buses[i].scl != pin && i2c_buses[i].sda != pin)) continue;
+        if (i2c_buses[i].busy && !i2c_buses[i].over) return true;
+        i2c_settle(i);
+    }
+    return false;
+}
+
 HalI2cStart hal_i2c_start(const HalI2c *i2c, const uint8_t *out, size_t nout, size_t nin,
                           void (*done)(void *ctx, uint32_t bus), void *ctx, uint32_t *bus)
 {
-    (void)i2c; (void)out; (void)nout; (void)nin; (void)done; (void)ctx; (void)bus;
-    return HAL_I2C_NOT;
+    if (!HARDWARE_I2C) return HAL_I2C_NOT;
+    uint32_t k = 0, npins = sizeof i2c_pins / sizeof i2c_pins[0];
+    while (k < npins && (i2c_pins[k].scl != i2c->scl || i2c_pins[k].sda != i2c->sda)) k++;
+    if (k == npins) return HAL_I2C_NOT;
+    /* Its clock at 42 MHz, low for half of the time, or 2/3 above 100 kHz. It cannot do more than 400. */
+    bool fast = i2c->hz > 100000;
+    uint32_t parts = (fast ? 3 : 2) * i2c->hz, rate = (APB1 + parts - 1) / parts;
+    if (i2c->hz > 400000 || rate > 4095) return HAL_I2C_NOT;
+    if (i2c->address < 8 || i2c->address > 0x77 || nout > sizeof i2c_buses[0].out || nin > HAL_I2C_MAX) return HAL_I2C_NOT;
+    uint32_t n = i2c_pins[k].bus;
+    I2cBus *b = &i2c_buses[n];
+    I2C_TypeDef *u = i2c_units[n].unit;
+    TIM_TypeDef *timer = i2c_units[n].timer;
+    if (b->busy && !b->over) return HAL_I2C_BUSY; /* if it is over, whoever wanted it is gone */
+    b->busy = false;
+    RCC->APB1ENR |= RCC_APB1ENR_I2C1EN | RCC_APB1ENR_I2C2EN | RCC_APB1ENR_TIM6EN | RCC_APB1ENR_TIM7EN;
+    (void)RCC->APB1ENR;
+    i2c_settle(n);
+    i2c_reset(u);
+
+    const uint32_t pins[2] = {i2c->scl, i2c->sda}, before[2] = {b->scl, b->sda};
+    bool changed = false;
+    for (int i = 0; i < 2; i++) /* let go of other pins */
+        if (b->used && before[i] != pins[i] && connected(before[i], I2C_FUNCTION)) hal_pin_mode(before[i], HAL_INPUT_PULLUP);
+    for (int i = 0; i < 2; i++)
+        if (!connected(pins[i], I2C_FUNCTION)) changed = hal_pin_mode(pins[i], HAL_INPUT_PULLUP);
+    b->used = false;
+    if (changed) hal_pace(0), hal_pace(10000); /* the resistors need a moment */
+    if (!hal_line_read(i2c->scl) || !hal_line_read(i2c->sda)) return HAL_I2C_NOT;
+    for (int i = 0; i < 2; i++) {
+        if (connected(pins[i], I2C_FUNCTION)) continue;
+        pin_port(pins[i])->OTYPER |= 1u << pins[i] % 16;
+        connect_as(pins[i], I2C_FUNCTION);
+    }
+
+    b->used = true;
+    b->scl = i2c->scl;
+    b->sda = i2c->sda;
+    b->address = i2c->address;
+    b->error = NULL;
+    b->nout = nout;
+    b->nin = nin;
+    b->sent = b->received = 0;
+    memcpy(b->out, out, nout);
+    b->done = done;
+    b->ctx = ctx;
+    *bus = n;
+
+    u->CR2 = APB1 / 1000000;
+    u->CCR = rate | (fast ? I2C_CCR_FS : 0);
+    u->TRISE = fast ? APB1 / 1000000 * 3 / 10 + 1 : APB1 / 1000000 + 1;
+    u->CR1 = I2C_CR1_PE;
+    timer->CR1 = TIM_CR1_OPM | TIM_CR1_URS;
+    timer->PSC = 2 * APB1 / 10000 - 1; /* 10 per millisecond */
+    timer->ARR = I2C_LATE * 10 + (nout + nin + 2) * 100000 / i2c->hz + 1;
+    timer->EGR = TIM_EGR_UG;
+    timer->SR = 0;
+    timer->DIER = TIM_DIER_UIE;
+    const uint8_t irqs[] = {i2c_units[n].event_irq, i2c_units[n].error_irq, i2c_units[n].timer_irq};
+    for (int i = 0; i < 3; i++) {
+        NVIC_SetPriority((IRQn_Type)irqs[i], 1);
+        NVIC_EnableIRQ((IRQn_Type)irqs[i]);
+    }
+    b->over = false;
+    b->busy = true;
+    timer->CR1 |= TIM_CR1_CEN;
+    i2c_begin(u, b, nout == 0);
+    u->CR2 |= I2C_CR2_ITEVTEN | I2C_CR2_ITERREN;
+    return HAL_I2C_STARTED;
 }
+
 bool hal_i2c_finish(uint32_t bus, uint8_t *in, size_t nin, const char **error)
 {
-    (void)bus; (void)in; (void)nin;
-    *error = "there is no such bus";
+    I2cBus *b = &i2c_buses[bus];
+    if (b->busy && !b->over) return false;
+    *error = b->busy ? b->error : "there is no transfer on this bus";
+    b->busy = false;
+    memcpy(in, b->in, nin);
     return true;
 }
-bool hal_i2c_busy(uint32_t pin) { (void)pin; return false; }

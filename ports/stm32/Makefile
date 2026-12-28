@@ -21,7 +21,9 @@ VPATH = $(sort $(dir $(SRC)))
 CPU = -mcpu=cortex-m4 -mthumb -mfloat-abi=hard -mfpu=fpv4-sp-d16
 # The asserts are for the tests on Linux.
 # uint32_t is unsigned long here, the same size as the unsigned %u expects.
-CFLAGS = $(CPU) -std=gnu11 -O2 -g -Wall -Wextra -Wno-format -Wno-unused -Wno-override-init -DNDEBUG -ffunction-sections -fdata-sections -fno-common \
+# 1: I2C by the hardware. Run make clean after changing it.
+HARDWARE_I2C ?= 0
+CFLAGS = $(CPU) -DHARDWARE_I2C=$(HARDWARE_I2C) -std=gnu11 -O2 -g -Wall -Wextra -Wno-format -Wno-unused -Wno-override-init -DNDEBUG -ffunction-sections -fdata-sections -fno-common \
          -DSTM32F405xx -DHSE_MHZ=$(HSE_MHZ) -I. -I$(ROOT)/src -I$(ROOT)/ports -isystem third_party/cmsis -isystem $(USB)
 LDFLAGS = $(CPU) -T stm32f405.ld -nostartfiles --specs=nano.specs -Wl,--gc-sections -Wl,-Map=$(BUILD)/firmware.map -Wl,--no-warn-rwx-segments
 
