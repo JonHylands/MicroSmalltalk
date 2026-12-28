@@ -48,7 +48,7 @@ def main():
             check(code == 0 and f"name=Roz {device}\n" in said and "uses" not in said and "chip" not in said, device + ": its table", said)
             code, said = run(ROOT / "build/mstc", "-b", ROOT / "build/base.img", "-o", top / (device + ".img"), "roz/" + device)
             check(code == 0, device + ": its application", said)
-        asked = subprocess.run([ROOT / "build/mst", "-t", top / "head.tab", top / "head.img"], input="{P name. Board at: #id. Board at: #led}\nNear new\nNeck new\nFar new\n", capture_output=True, text=True, timeout=10).stdout
+        asked = subprocess.run([ROOT / "build/mst", "-t", top / "head.tab", top / "head.img"], input="[P isNil] whileTrue: [Smalltalk wait: 1]. {P name. Board at: #id. Board at: #led}\nNear new\nNeck new\nFar new\n", capture_output=True, text=True, timeout=10).stdout
         check(asked.startswith("('packet' 131 'B2')\na Near\na Neck\n") and "undeclared variable Far" in asked, "the head has just what it uses", asked)
 
         def broken(text, why, folder="roz/bad"):

@@ -10,7 +10,7 @@ HEADERS = src/vm.h src/link.h src/hal.h src/i2c.h src/table.h src/hal_linux.h to
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst build/mstlink build/legs.img build/blink.img build/imu.img build/bno085.img build/bioloid.img build/range.img build/crawler.img
+all: build/mst build/mstlink build/lamps.img build/blink.img build/imu.img build/bno085.img build/range.img
 
 build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
@@ -39,13 +39,6 @@ build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
 build/imu.img: build/mstc build/base.img $(wildcard examples/imu/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/imu/*.st))
 
-build/bioloid.img: build/mstc build/base.img $(wildcard examples/bioloid/*.st)
-	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/bioloid/*.st))
-
-BIOLOID = $(sort $(wildcard examples/bioloid/Bioloid*.st tests/bioloid/*.st))
-build/bioloid_test.img: build/mstc build/base.img $(BIOLOID)
-	@./build/mstc -b build/base.img -o $@ $(BIOLOID) > /dev/null
-
 RANGE = $(sort $(wildcard examples/range/*ange*.st examples/range/VL*.st tests/range/*.st))
 build/range_test.img: build/mstc build/base.img $(RANGE)
 	@./build/mstc -b build/base.img -o $@ $(RANGE) > /dev/null
@@ -53,24 +46,17 @@ build/range_test.img: build/mstc build/base.img $(RANGE)
 build/range.img: build/mstc build/base.img $(wildcard examples/range/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/range/*.st))
 
-CRAWLER = $(wildcard examples/crawler/*.st examples/bioloid/BioloidDevice.st examples/bioloid/BioloidPacket.st examples/bno085/BNO085.st examples/range/RangeSensor.st examples/range/VL*.st)
-build/crawler.img: build/mstc build/base.img $(CRAWLER) examples/crawler/device.txt
-	./build/mstc -b build/base.img -o $@ examples/crawler
-CRAWLER_TEST = $(filter-out %/Main.st %/BNO085.st examples/range/%,$(CRAWLER)) tests/bioloid/Line.st $(wildcard tests/crawler/*.st)
-build/crawler_test.img: build/mstc build/base.img $(CRAWLER_TEST)
-	@./build/mstc -b build/base.img -o $@ $(CRAWLER_TEST) > /dev/null
-
 build/bno085.img: build/mstc build/base.img $(wildcard examples/bno085/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/bno085/*.st))
 
-build/legs.img: build/mstc build/base.img $(wildcard examples/legs/*.st)
-	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/legs/*.st))
+build/lamps.img: build/mstc build/base.img $(wildcard examples/lamps/*.st)
+	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/lamps/*.st))
 
 build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADERS) Makefile
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@ -lm
 
 # Independent sections, run side by side by "make test".
-SECTIONS = gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink devices bioloid range crawler table page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink devices range table page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress exceptions-1 exceptions-2 exceptions-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -86,12 +72,8 @@ run-mstlink: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_mstlink.py
 run-devices: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_devices.py
-run-bioloid: build/mst build/bioloid_test.img
-	@python3 tests/test_bioloid.py
 run-range: build/mst build/range_test.img
 	@python3 tests/test_range.py
-run-crawler: build/mst build/crawler_test.img
-	@python3 tests/test_crawler.py
 run-table: build/mst build/mstc
 	@python3 tests/test_table.py
 run-page: build/mst build/mstlink build/base.img build/mstc

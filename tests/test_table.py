@@ -68,8 +68,10 @@ with tempfile.TemporaryDirectory() as folder:
         check(ok, path, said)
         out, log = run(t, "l := Led new. l on. a := l isOn. l toggle. {a. l isOn}")
         check(out == "(true false)\n" and ("= 1]" in log or "grb 000014" in log), f"{path}: its LED", out + log)
-    run_ = subprocess.run(["build/mstc", "-t", "-o", t, "examples/crawler"], capture_output=True, text=True, timeout=10)
+    with open(folder + "/device.txt", "w") as f:
+        f.write("name = Pump\nboard = WeActF405\nbutton =    # C13 is something else here\n")
+    run_ = subprocess.run(["build/mstc", "-t", "-o", t, folder], capture_output=True, text=True, timeout=10)
     ok, said = run_.returncode == 0, run_.stdout + run_.stderr
-    check(ok and "button=" not in said and "name=Crawler" in said, "Crawler has no button", said)
+    check(ok and "button=" not in said and "name=Pump" in said and "led=B2" in said, "a device without the button of its board", said)
 print(f"table: {checks} checks, {failures} failures")
 sys.exit(failures != 0)

@@ -8,7 +8,7 @@ Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
     make                        # everything, into build/
     make test                   # tests under AddressSanitizer and UBSan, in parallel
     ./build/mst                 # the prompt, on Linux
-    ./build/mst build/legs.img  # the same, with an application
+    ./build/mst build/lamps.img # the same, with an application
 
 `mst` takes `-m` heap size in KB (default 256), `-o` object table entries (default
 8192), `-s` for a safe boot that loads the application but runs none of it, and
@@ -19,37 +19,37 @@ Design: https://claude.ai/artifact/25G3DkRfMS1RMekDxXEC1W
 An application is a set of class files in Smalltalk-80 chunk format, by convention
 one per class:
 
-    "A pretend robot leg."!
+    "A pretend lamp."!
 
-    Object subclass: #Leg
-        instanceVariableNames: 'name angle'!
+    Object subclass: #Lamp
+        instanceVariableNames: 'name level'!
 
-    !Leg class methodsFor: 'instance creation'!
+    !Lamp class methodsFor: 'instance creation'!
     named: aString
         ^self new setName: aString; yourself! !
 
-    !Leg methodsFor: 'moving'!
-    lift
-        self moveTo: 30!
+    !Lamp methodsFor: 'switching'!
+    on
+        self dimTo: 100!
 
-    lower
-        self moveTo: 0! !
+    off
+        self dimTo: 0! !
 
 A chunk ends with `!`, and a `!` that belongs to the text is doubled. Layout means
 nothing. The files are read, not executed, and can hold only class definitions,
-methods, comments, and declarations of globals: `Smalltalk at: #Legs put: nil!`.
+methods, comments, and declarations of globals: `Smalltalk at: #Lamps put: nil!`.
 Give globals their values in a class-side `initialize`. Methods can be for any
 class, so a file with just `!Integer methodsFor: 'x'!` extends a class of the
 system. Categories stay in the files; the board does not know them. Build and run
 it with
 
-    ./build/mstc -b build/base.img -o app.img Leg.st Main.st
+    ./build/mstc -b build/base.img -o app.img Lamp.st Main.st
     ./build/mst app.img
 
 At every boot, each class that has a class method `initialize` gets sent it,
 superclasses first. Then `Main start` runs in a process of its own, if there is a
 class `Main`; the prompt works meanwhile. The
-source of every method is in the bundle, compressed: `(Leg >> #angle) source`.
+source of every method is in the bundle, compressed: `(Lamp >> #level) source`.
 `mstc -x` leaves it out. `lib/` holds the base classes in the same format.
 
 ## Processes
@@ -189,14 +189,9 @@ magnetic field.
 `examples/range` is for two sensors that measure distances, the VL53L1X and the VL6180X.
 Several can share a bus, if each has a pin for its shutdown input. The VL6180X has not been
 tried yet with a real one.
-`examples/crawler` is a whole robot: what the STM32F405 of Crawler does, with most of the
-above. It decides 50 times a second whether the receiver, the Pi or nobody drives. It is
-tested against the MicroPython version, but has not driven the robot yet.
-
-`examples/bioloid` puts a board on a Bioloid bus (Dynamixel protocol 1.0) over an ordinary
-serial port. `BioloidDevice` answers pings, reads and writes from a control table, in a process
-of its own; `BioloidMaster` is the side that asks. `tests/bioloid_on_board.py` tests both on a
-board, with two wires.
+Code for robots is elsewhere: a Bioloid bus and sensors in
+[robot-common](https://github.com/JonHylands/robot-common), and a whole robot in
+[crawler](https://github.com/JonHylands/crawler), in `smalltalk/`.
 
 On the ESP32-S3 any free pin can do any of this, except that analog inputs are pins 1 to 20
 without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F405:
@@ -278,7 +273,7 @@ Shared classes stay in one place and are not copied; those folders can be anywhe
 `x.txt` next to `device.txt`, in the path, or in `boards/`. A device has the classes of all it uses, and there
 can be only one of each name. `mstlink` sends code only to a board whose table has the name of
 the device, and whose chip is the one its board file says. So a new board needs its table first.
-`examples/crawler` is a device.
+`smalltalk/stm32f405` in [crawler](https://github.com/JonHylands/crawler) is one, a whole robot.
 
 ## ESP32-S3
 
@@ -330,7 +325,7 @@ a WeAct Core Board and an Adafruit Feather. Needs `gcc-arm-none-eabi` with newli
     make flash HSE_MHZ=12                           # Adafruit Feather; pyboard 1.1, not tried
     make flash-bundle BUNDLE=../../build/blink.img  # an application (`make` in the main folder builds it)
     make flash-board BOARD=WeActF405                # the table of the board
-    make flash-device DEVICE=../../examples/crawler # the table and application of a device
+    make flash-device DEVICE=path/to/device         # the table and application of a device
     make erase-bundle
 
 The first time, get the board into its bootloader: hold BOOT0, and press RESET. A Feather has
@@ -449,8 +444,8 @@ Works: classes and metaclasses, instance variables, `super`, blocks with
 captured variables and non-local return, inlined control structures, a method
 cache, a compacting garbage collector, a small collection library, Ctrl-C, errors with a traceback.
 
-    Object subclass: #Leg instanceVariableNames: 'angle'
-    Leg compile: 'angle: a angle := a'
+    Object subclass: #Lamp instanceVariableNames: 'level'
+    Lamp compile: 'level: n level := n'
 
 Unfinished code continues on the next line. An empty line gives up, except
 inside a string; Ctrl-C always does. Defining a class again changes it, and its
@@ -498,7 +493,7 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
 | `tools/web.c`, `tools/page.html` | The web server in `mstlink`, and its page (host only) |
 | `tools/mstlink.c` | Keeping a running board up to date, and its terminal (host only) |
 | `lib/` | The base classes, in Smalltalk |
-| `examples/legs/` | A small application |
+| `examples/lamps/` | A small application |
 | `examples/blink/` | Blinks the light of a board with a table |
 | `src/i2c.c` | I2C, by switching pins |
 | `src/table.c` | The table of the board |
@@ -590,3 +585,7 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
   class walks the code of methods.
 - `vm_error` does not return. Allocate before changing shared structures, so
   running out of memory cannot leave them half updated.
+
+## License
+
+MIT, see `LICENSE`.

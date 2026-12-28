@@ -237,6 +237,7 @@ def main():
         vm.wait_for("one")
         link.wait_for("connected to")
         link.wait_for("changed Ticker>>word")
+        link.wait_for("removed Ticker>>old")  # the last of the changes
         vm.wait_for("five")
         link.process.kill()
 

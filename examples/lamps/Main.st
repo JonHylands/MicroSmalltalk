@@ -3,12 +3,12 @@
 Object subclass: #Main
     instanceVariableNames: ''!
 
-Smalltalk at: #Legs put: nil!
+Smalltalk at: #Lamps put: nil!
 
 !Main class methodsFor: 'class initialization'!
 initialize
-    Legs := #('left' 'right') collect: [:each | Leg named: each]! !
+    Lamps := #('kitchen' 'hall') collect: [:each | Lamp named: each]! !
 
 !Main class methodsFor: 'startup'!
 start
-    Legs do: [:each | each lift; lower]! !
+    Lamps do: [:each | each on; off]! !

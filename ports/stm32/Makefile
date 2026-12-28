@@ -4,7 +4,7 @@
 #   make flash-bundle BUNDLE=../../build/blink.img
 #   make erase-bundle
 #   make flash-board BOARD=WeActF405      the table with its pins, see ../../boards
-#   make flash-device DEVICE=../../examples/crawler   the table and application of a device
+#   make flash-device DEVICE=path/to/device          the table and application of a device
 # HSE_MHZ is the board's crystal: 8 for the WeAct Core Board, 12 for others.
 HSE_MHZ ?= 8
 ROOT = ../..
