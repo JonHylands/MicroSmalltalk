@@ -1,4 +1,0 @@
-# After boards/WeActF405.txt: C13 is the shutdown pin of a range sensor here. That
-# may be high, and would look like the button, which starts the board without the program.
-name = Crawler
-button =

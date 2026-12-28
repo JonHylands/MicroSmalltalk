@@ -7,12 +7,13 @@
 #define _GNU_SOURCE
 #include "../src/link.h"
 #include "build.h"
+#include "device.h"
 #include "web.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -40,6 +41,13 @@ static char **args;
 static size_t nargs;
 static bool once, pull, force, terminal, quit;
 static struct termios saved_termios;
+
+/* If the argument is a device, or a project with devices. Only the current one
+ * is worked on; the others are there to say who else uses a file. */
+static const char *project;
+static Device *devices;
+static size_t ndevices, current;
+static const char *home(void) { return project ? devices[current].folder : nargs ? args[0] : "."; } /* where new files go */
 
 /* ---- Messages and small things ------------------------------------------ */
 
@@ -238,11 +246,8 @@ static void name_port(const char *path)
     machine[0] = board_version[0] = 0; /* until it says so */
 }
 
-static bool open_line(void)
+static bool open_port(const char *path)
 {
-    bool several;
-    const char *path = device && is_place(device) ? device : find_board(false, &several);
-    if (!path) { errno = several ? ENOTUNIQ : ENOENT; return false; }
     bool ok;
     if (path[0] != '/' && strchr(path, ':')) {
         ok = open_socket(path);
@@ -266,6 +271,14 @@ static bool open_line(void)
     link_done(&incoming);
     errno = error;
     return ok;
+}
+
+static bool open_line(void)
+{
+    bool several;
+    const char *path = device && is_place(device) ? device : find_board(false, &several);
+    if (!path) { errno = several ? ENOTUNIQ : ENOENT; return false; }
+    return open_port(path);
 }
 
 static void write_line(void *ctx, const char *s, size_t n)
@@ -344,15 +357,17 @@ static const char *next(Reader *r)
 
 typedef enum { ANSWERED, REFUSED, LOST } Outcome;
 /* The answer, or the error message, is in `answer` until the next request. */
+static bool probing; /* perhaps it is something else, so do not insist */
 static Outcome request(uint8_t op, const Data *d, Reader *r)
 {
     static uint8_t seq;
+    const uint32_t patience = probing ? 700 : 1500;
     seq++;
-    for (int attempt = 0; attempt < 4 && fd >= 0 && !quit; attempt++) {
+    for (int attempt = 0; attempt < (probing ? 1 : 4) && fd >= 0 && !quit; attempt++) {
         link_done(&incoming);
         link_send(write_line, NULL, seq, op, d ? d->data : "", d ? d->n : 0);
-        for (uint32_t start = now_ms(); fd >= 0 && !quit && now_ms() - start < 1500;) {
-            pump(1500 - (now_ms() - start), false);
+        for (uint32_t start = now_ms(); fd >= 0 && !quit && now_ms() - start < patience;) {
+            pump(patience - (now_ms() - start), false);
             if (!link_ready(&incoming)) continue;
             if (incoming.seq != seq) { link_done(&incoming); continue; } /* a late one */
             answer[incoming.size] = 0;
@@ -363,7 +378,7 @@ static Outcome request(uint8_t op, const Data *d, Reader *r)
             return result == LINK_OK ? ANSWERED : REFUSED;
         }
     }
-    if (!quit && fd >= 0) note("the board does not answer. Is it running MicroSmalltalk v0.8 or later?");
+    if (!quit && fd >= 0 && !probing) note("the board does not answer. Is it running MicroSmalltalk v0.8 or later?");
     hang_up();
     return LOST;
 }
@@ -404,53 +419,56 @@ static void forget(KnownList *l)
 static KnownList in_files; /* the methods at the last sync */
 static KnownList seen_typed; /* what was typed on the board and is in the changes file */
 
-typedef struct { char **paths; size_t n; } Paths;
-static void add_path(Paths *l, const char *path)
+/* Read again what the devices are; the current one stays the same. */
+static void load_devices(void)
 {
-    l->paths = must(realloc(l->paths, (l->n + 1) * sizeof *l->paths));
-    l->paths[l->n++] = must(strdup(path));
-}
-static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-static Paths find_files(void)
-{
-    Paths l = {0};
-    for (size_t i = 0; i < nargs; i++) {
-        DIR *d = opendir(args[i]);
-        if (!d) { add_path(&l, args[i]); continue; }
-        size_t from = l.n;
-        const char *log = strrchr(changes_path, '/');
-        log = log ? log + 1 : changes_path;
-        for (struct dirent *e; (e = readdir(d));) {
-            size_t n = strlen(e->d_name);
-            if (e->d_name[0] == '.' || n < 4 || strcmp(e->d_name + n - 3, ".st") || !strcmp(e->d_name, log)) continue;
-            char *path;
-            if (asprintf(&path, "%s%s%s", args[i], args[i][strlen(args[i]) - 1] == '/' ? "" : "/", e->d_name) < 0) must(NULL);
-            add_path(&l, path);
-            free(path);
-        }
-        closedir(d);
-        qsort(l.paths + from, l.n - from, sizeof *l.paths, by_name);
+    if (!project) return;
+    Strings folders = {0};
+    if (is_device(project)) add_string_to(&folders, project);
+    else folders = find_devices(project);
+    if (!folders.n) return; /* saving a file can take a moment */
+    Device *old = devices;
+    size_t nold = ndevices, before = current;
+    devices = must(calloc(folders.n, sizeof *devices));
+    ndevices = folders.n;
+    current = 0;
+    for (size_t i = 0; i < ndevices; i++) {
+        device_read(&devices[i], folders.items[i]);
+        if (old && !strcmp(devices[i].folder, old[before].folder)) current = i;
+        for (size_t k = 0; k < i; k++)
+            if (!strcmp(devices[k].name, devices[i].name) && !devices[i].error[0])
+                snprintf(devices[i].error, sizeof devices[i].error, "%s and %s have the same name, %.40s", devices[k].folder, devices[i].folder, devices[i].name);
     }
-    return l;
-}
-static void free_paths(Paths *l)
-{
-    for (size_t i = 0; i < l->n; i++) free(l->paths[i]);
-    free(l->paths);
+    for (size_t i = 0; i < nold; i++) device_free(&old[i]);
+    free(old);
+    free_strings(&folders);
 }
 
-/* Changes whenever a file does. */
+static Strings files_of(const Device *d)
+{
+    Strings l = {0};
+    const char *log = strrchr(changes_path, '/');
+    log = log ? log + 1 : changes_path;
+    for (size_t i = 0; i < (d ? d->sources.n : nargs); i++) list_sources(&l, d ? d->sources.items[i] : args[i], log);
+    return l;
+}
+static Strings find_files(void) { return files_of(project ? &devices[current] : NULL); }
+
+/* Changes whenever a file does, or with the device. */
 static uint64_t fingerprint(void)
 {
-    Paths l = find_files();
+    load_devices();
+    Strings l = find_files();
     uint64_t h = 14695981039346656037u;
+    if (project) add_string_to(&l, devices[current].folder);
+    for (size_t i = 0; i < ndevices; i++) for (size_t k = 0; k < devices[i].texts.n; k++) add_string_to(&l, devices[i].texts.items[k]);
     for (size_t i = 0; i < l.n; i++) {
         struct stat st = {0};
-        if (stat(l.paths[i], &st) != 0) st.st_size = -1;
-        uint64_t parts[] = {(uint64_t)st.st_mtim.tv_sec, (uint64_t)st.st_mtim.tv_nsec, (uint64_t)st.st_size, st.st_ino, i};
+        if (stat(l.items[i], &st) != 0) st.st_size = -1;
+        uint64_t parts[] = {hash_bytes((const uint8_t *)l.items[i], (uint32_t)strlen(l.items[i])), (uint64_t)st.st_mtim.tv_sec, (uint64_t)st.st_mtim.tv_nsec, (uint64_t)st.st_size, st.st_ino, i};
         for (size_t k = 0; k < sizeof parts / sizeof *parts; k++) h = (h ^ parts[k]) * 1099511628211u;
     }
-    free_paths(&l);
+    free_strings(&l);
     return h;
 }
 
@@ -474,20 +492,26 @@ static bool open_project(Project *p)
 {
     *p = (Project){.vm = base_vm()};
     p->b.vm = p->vm;
-    Paths l = find_files();
+    load_devices();
+    if (project && devices[current].error[0]) {
+        snprintf(problem, sizeof problem, "%s", devices[current].error);
+        close_project(p);
+        return false;
+    }
+    Strings l = find_files();
     bool ok = true, drafted = !draft.path;
-    for (size_t i = 0; i < l.n; i++) drafted |= draft.path && !strcmp(l.paths[i], draft.path);
-    if (!drafted) add_path(&l, draft.path);
+    for (size_t i = 0; i < l.n; i++) drafted |= draft.path && !strcmp(l.items[i], draft.path);
+    if (!drafted) add_string_to(&l, draft.path);
     for (size_t i = 0; ok && i < l.n; i++) {
         size_t size;
-        bool is_draft = draft.path && !strcmp(l.paths[i], draft.path);
-        char *text = is_draft ? must(strdup(draft.text)) : read_file(l.paths[i], &size);
+        bool is_draft = draft.path && !strcmp(l.items[i], draft.path);
+        char *text = is_draft ? must(strdup(draft.text)) : read_file(l.items[i], &size);
         if (is_draft) size = strlen(text);
-        if (!text) snprintf(p->b.error, sizeof p->b.error, "%s: %s", l.paths[i], strerror(errno));
-        ok = text && build_add(&p->b, l.paths[i], text, size);
+        if (!text) snprintf(p->b.error, sizeof p->b.error, "%s: %s", l.items[i], strerror(errno));
+        ok = text && build_add(&p->b, l.items[i], text, size);
         free(text);
     }
-    free_paths(&l);
+    free_strings(&l);
     ok = ok && build_compile(&p->b);
     if (!ok) {
         snprintf(problem, sizeof problem, "%s", p->b.error);
@@ -712,15 +736,16 @@ static void free_edit(Edit *e) { free(e->path); free(e->text); *e = (Edit){0}; }
 
 static bool folder(void)
 {
-    struct stat st;
-    return nargs && stat(args[0], &st) == 0 && S_ISDIR(st.st_mode);
+    return nargs && is_folder(home());
 }
-/* Where the file for a class would be: with the others. */
+/* Where the file for a class would be: with the others, or where the page wants it. */
+static const char *chosen_folder;
 static char *new_path(const char *cls, const char *more)
 {
-    const char *dir = nargs ? args[0] : ".", *slash = strrchr(dir, '/');
+    const char *dir = home(), *slash = strrchr(dir, '/');
     bool is_dir = !nargs || folder();
     int n = is_dir ? (int)strlen(dir) : slash ? (int)(slash - dir) : 0;
+    if (chosen_folder) { dir = chosen_folder; n = (int)strlen(dir); }
     char *path;
     if (asprintf(&path, "%.*s%s%s%s.st", n, dir, n && dir[n - 1] != '/' ? "/" : "", cls, more) < 0) must(NULL);
     return path;
@@ -914,7 +939,7 @@ static void add_json(Text *t, const char *s, size_t n)
 }
 static void add_field(Text *t, const char *name, const char *s) /* the first field starts an object */
 {
-    append_string(t, !t->n || t->s[t->n - 1] == ',' ? "{" : ",");
+    append_string(t, !t->n || strchr(",[", t->s[t->n - 1]) ? "{" : ",");
     add_json(t, name, strlen(name));
     append_string(t, ":");
     add_json(t, s, strlen(s));
@@ -937,6 +962,89 @@ static void add_method_json(Text *t, const char *cls, bool meta, const char *cat
     add_field(t, "source", source);
     add_field(t, "file", file);
     append_string(t, "},");
+}
+
+/* ---- Who else uses it ------------------------------------------------------ */
+
+static bool uses_file(const Device *d, const char *path)
+{
+    Strings l = files_of(d);
+    bool uses = false;
+    for (size_t i = 0; i < l.n; i++) uses |= !strcmp(l.items[i], path);
+    free_strings(&l);
+    return uses;
+}
+
+/* After a change to a file, tell which other devices it breaks. */
+static void check_others(const char *path)
+{
+    size_t me = current;
+    for (size_t i = 0; project && i < ndevices; i++) {
+        if (i == me || devices[i].error[0] || !uses_file(&devices[i], path)) continue;
+        Project p;
+        current = i; /* reading the devices again keeps the order */
+        if (open_project(&p)) close_project(&p);
+        else note("%s also uses this, and cannot be built any more: %s", devices[i].name, problem);
+        current = me;
+    }
+}
+
+/* What the page needs to know about devices */
+static void add_devices(Text *t)
+{
+    char number[24];
+    snprintf(number, sizeof number, "%zu", current);
+    append(t, ",", 1);
+    Text part = {0};
+    add_field(&part, "current", number);
+    append(t, part.s + 1, part.n - 1);
+    clear(&part);
+    append_string(t, ",\"devices\":[");
+    for (size_t i = 0; i < ndevices; i++) {
+        add_field(t, "name", devices[i].name);
+        add_field(t, "chip", devices[i].chip ? devices[i].chip : "");
+        add_field(t, "folder", devices[i].folder);
+        append_string(t, i + 1 < ndevices ? "}," : "}");
+    }
+    append_string(t, "],\"files\":[");
+    const Device *d = project ? &devices[current] : NULL;
+    size_t n = 0;
+    Strings *theirs = must(calloc(ndevices + 1, sizeof *theirs));
+    for (size_t i = 0; i < ndevices; i++) theirs[i] = files_of(&devices[i]);
+    for (size_t i = 0; d && i < d->sources.n; i++) {
+        const char *source = d->sources.items[i];
+        char *folder = must(strdup(source));
+        if (!is_folder(source)) { char *slash = strrchr(folder, '/'); if (slash) *slash = 0; else strcpy(folder, "."); }
+        const char *last = strrchr(folder, '/');
+        Strings l = {0};
+        list_sources(&l, source, "changes.st");
+        for (size_t k = 0; k < l.n; k++) {
+            Text users = {0};
+            append(&users, "", 0);
+            for (size_t j = 0; j < ndevices; j++)
+                for (size_t m = 0; j != current && m < theirs[j].n; m++)
+                    if (!strcmp(theirs[j].items[m], l.items[k])) { if (users.n) append_string(&users, ", "); append_string(&users, devices[j].name); }
+            if (n++) append(t, ",", 1);
+            add_field(t, "file", l.items[k]);
+            add_field(t, "part", i ? last ? last + 1 : folder : "");
+            add_field(t, "users", users.s);
+            append(t, "}", 1);
+            clear(&users);
+        }
+        free_strings(&l);
+        free(folder);
+    }
+    for (size_t i = 0; i < ndevices; i++) free_strings(&theirs[i]);
+    free(theirs);
+    append_string(t, "],\"folders\":[");
+    n = 0;
+    for (size_t i = 0; d && i < d->sources.n; i++) {
+        if (!is_folder(d->sources.items[i])) continue;
+        if (n++) append(t, ",", 1);
+        add_field(t, "path", d->sources.items[i]);
+        append(t, "}", 1);
+    }
+    append(t, "]", 1);
 }
 
 /* The firmware's classes and methods. Images have no categories, so those come from the class files. */
@@ -1023,6 +1131,7 @@ static void web_code(const WebRequest *r)
         if (lists[i]->n) append(&t, lists[i]->s, lists[i]->n);
         append_string(&t, "]");
     }
+    add_devices(&t);
     append_string(&t, "}");
     web_reply(r, 200, "application/json", version, t.s, t.n);
     clear(&t);
@@ -1046,6 +1155,7 @@ static void web_commit(const WebRequest *r, Edit *e, const char *selector)
     clear(&notes);
     if (fd >= 0) sync_files(&lost);
     else note("saved; it goes to the board when that is connected");
+    check_others(e->path);
     Text t = {0};
     append(&t, selector, strlen(selector) + 1);
     if (notes.n) append(&t, notes.s, notes.n);
@@ -1134,7 +1244,12 @@ static void web_class(const WebRequest *r)
             } else if (idict_get(p.vm, p.vm->globals, intern_z(p.vm, c->cls)) != OOP_NONE) {
                 web_error(r, "There is something else with this name already.");
             } else {
+                /* After the text: which folder */
+                const char *wanted = strlen(r->body) + 1 < r->size ? r->body + strlen(r->body) + 1 : "";
+                for (size_t i = 0; project && i < devices[current].sources.n; i++)
+                    if (!strcmp(devices[current].sources.items[i], wanted) && is_folder(wanted)) chosen_folder = wanted;
                 e.path = new_path(c->cls, "");
+                chosen_folder = NULL;
                 e.is_new = true;
                 if (asprintf(&e.text, "%s\n", quoted) < 0) must(NULL);
                 web_commit(r, &e, c->cls);
@@ -1185,6 +1300,36 @@ static void keep_debugging(void)
     request(LINK_PROCESSES, &d, NULL);
 }
 
+/* The page has chosen another device, by its folder. */
+static bool switched;
+static uint32_t looked; /* when we last looked for its board, or 0 */
+static char trouble[400]; /* why there is no connection */
+static void web_device(const WebRequest *r)
+{
+    static Data d;
+    load_devices();
+    for (size_t i = 0; i < ndevices; i++) {
+        if (strcmp(devices[i].folder, r->body)) continue;
+        if (i != current) {
+            d = (Data){0};
+            put_string(&d, "0");
+            if (debugging && fd >= 0) request(LINK_PROCESSES, &d, NULL); /* goodbye */
+            debugging = false;
+            hang_up();
+            current = i;
+            switched = true;
+            looked = 0;
+            trouble[0] = 0;
+            forget(&in_files);
+            clear(&notes);
+            note("this is %s now", devices[i].name);
+        }
+        web_reply(r, 200, "text/plain", "", "", 0);
+        return;
+    }
+    web_error(r, "There is no such device.");
+}
+
 /* In a header a newline would start another one. */
 static void add_header(Text *t, const char *name, const char *value)
 {
@@ -1210,8 +1355,9 @@ static void web_events(const WebRequest *r)
         add_header(&headers, "X-Port-Title", port_title);
         add_header(&headers, "X-Machine", machine);
         add_header(&headers, "X-Version", board_version);
-    } else if (device) {
-        add_header(&headers, "X-Port", device);
+    } else {
+        if (device) add_header(&headers, "X-Port", device);
+        add_header(&headers, "X-Trouble", trouble);
     }
     append(&headers, "", 1);
     web_reply(r, 200, "text/plain; charset=utf-8", headers.s, t.s ? t.s : "", t.n);
@@ -1231,6 +1377,7 @@ static void serve_page(void)
         else if (!post && !strcmp(r.path, "/code")) web_code(&r);
         else if (!post && !strcmp(r.path, "/events")) web_events(&r);
         else if (post && !strncmp(r.path, "/link/", 6)) web_link(&r, r.path[6]);
+        else if (post && !strcmp(r.path, "/device")) web_device(&r);
         else if (post && !nargs) web_error(&r, "Start mstlink with class files or a folder to change code.");
         else if (post && !strcmp(r.path, "/method")) web_method(&r);
         else if (post && !strcmp(r.path, "/remove")) web_remove(&r);
@@ -1248,6 +1395,7 @@ static bool greet(char typed[32])
     if (request(LINK_INFO, NULL, &r) != ANSWERED) return false;
     const char *protocol = next(&r);
     if (strcmp(protocol, LINK_PROTOCOL)) {
+        if (probing) { snprintf(trouble, sizeof trouble, "the firmware on %.200s does not fit this mstlink", port_name); return false; }
         note("the firmware on the board does not fit this mstlink; flash it again");
         restore_terminal();
         exit(1);
@@ -1261,10 +1409,83 @@ static bool greet(char typed[32])
     return true;
 }
 
+/* Whether the board at the other end says it is this device. On Linux it may be a pretend one. */
+static bool board_is(const Device *d)
+{
+    const char *chip = NULL;
+    for (const char *p = machine; (p = strstr(p, " ("));) chip = p++;
+    if (!chip || (size_t)(chip - machine) != strlen(d->name) || memcmp(machine, d->name, strlen(d->name)) != 0) return false;
+    return !d->chip || !strncmp(chip + 2, d->chip, strlen(d->chip)) || !strcmp(chip + 2, "Linux)");
+}
+
+/* Find the board that is the current device; code never goes to another one.
+ * At first, with a whole project, any of its devices will do. */
+static bool open_device(void)
+{
+    static bool chosen;
+    if (looked && now_ms() - looked < 3000) return false;
+    load_devices();
+    Strings ports = {0};
+    if (device && is_place(device)) {
+        add_string_to(&ports, device);
+    } else {
+        glob_t g = {0};
+        glob("/dev/serial/by-id/usb-MicroSmalltalk_*", 0, NULL, &g);
+        glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*", GLOB_APPEND, NULL, &g);
+        for (size_t i = 0; i < g.gl_pathc; i++)
+            if (!device || strcasestr(strrchr(g.gl_pathv[i], '/') + 1, device)) add_string_to(&ports, g.gl_pathv[i]);
+        globfree(&g);
+    }
+    char typed[32], what[sizeof trouble];
+    bool found = false;
+    const char *name = devices[current].name;
+    snprintf(what, sizeof what, "%s is not connected", name);
+    for (int any = 0; any < (chosen || switched ? 1 : 2) && !found; any++) {
+        for (size_t i = 0; i < ports.n && !found && !quit; i++) {
+            if (!open_port(ports.items[i])) {
+                const char *why = errno == EBUSY ? "in use by another program" : strerror(errno);
+                snprintf(what, sizeof what, "%s is not connected; %.200s: %s", name, ports.items[i], why);
+                continue;
+            }
+            trouble[0] = 0;
+            probing = true;
+            bool answered = greet(typed);
+            probing = false;
+            if (answered) {
+                for (size_t k = 0; k < ndevices && !found; k++) {
+                    if (!(any ? board_is(&devices[k]) : k == current && board_is(&devices[k]))) continue;
+                    current = k;
+                    found = true;
+                }
+                if (!found)
+                    snprintf(what, sizeof what, "%s is not connected; %.100s is %s%s", name, port_name, strstr(machine, " (") ? "" : "a board without a table: ",
+                             machine[0] ? machine : "one with older firmware");
+            } else {
+                snprintf(what, sizeof what, "%s is not connected; %.200s", name, trouble[0] ? trouble : "a board does not answer");
+            }
+            if (found) snprintf(board, sizeof board, "%s", ports.items[i]);
+            else hang_up();
+        }
+    }
+    chosen = true;
+    looked = found ? 0 : now_ms() | 1;
+    free_strings(&ports);
+    if (found) trouble[0] = 0;
+    else snprintf(trouble, sizeof trouble, "%s", what);
+    return found;
+}
+
 static bool sync_files(bool *lost)
 {
     Project p;
     *lost = false;
+    load_devices();
+    if (project && !devices[current].error[0] && !board_is(&devices[current])) {
+        note("this board is not %s; nothing is sent", devices[current].name);
+        hang_up();
+        *lost = true;
+        return false;
+    }
     if (!open_or_note(&p)) return false;
     bool ok = sync_all(&p, lost);
     close_project(&p);
@@ -1275,8 +1496,14 @@ static int session(void)
 {
     bool told = false, lost = false;
     for (;;) {
-        while (!quit && !open_line()) {
-            if (once || !told) note("%s: %s%s", device ? device : "the board", errno == EBUSY ? "in use by another program" : errno == ENOTUNIQ ? "there are several boards; choose one with -d" : strerror(errno),
+        static char told_trouble[sizeof trouble];
+        if (switched) told = false;
+        while (!quit && !(project ? open_device() : open_line())) {
+            switched = false;
+            if (project) {
+                if (strcmp(trouble, told_trouble)) note("%s%s", trouble, once ? "" : "; waiting for it");
+                strcpy(told_trouble, trouble);
+            } else if (once || !told) note("%s: %s%s", device ? device : "the board", errno == EBUSY ? "in use by another program" : errno == ENOTUNIQ ? "there are several boards; choose one with -d" : strerror(errno),
                                     once ? "" : "; waiting for it");
             told = true;
             if (once) return 1;
@@ -1288,12 +1515,14 @@ static int session(void)
             serve_page();
         }
         if (quit) return 0;
+        switched = false;
+        told_trouble[0] = 0;
         char typed[32] = "", typed_now[32];
         uint64_t files = 0;
         uint32_t asked = 0, uptime_before = 0;
         bool changed = false, ok = true;
         if (greet(typed)) {
-            if (told || !once) note("connected to %s", device && is_place(device) ? device : strrchr(board, '/') + 1);
+            if (told || !once) note("connected to %s%s%s", project ? devices[current].name : "", project ? " on " : "", device && is_place(device) ? device : strrchr(board, '/') + 1);
             told = false;
             uptime_before = uptime;
             forget(&seen_typed);
@@ -1312,15 +1541,17 @@ static int session(void)
                 }
             }
             if (strcmp(typed, "0")) collect(&changed);
+            files = fingerprint(); /* before sending: a file saved meanwhile is news */
             if (nargs && fd >= 0) ok = sync_files(&lost);
-            files = fingerprint();
         }
         if (once) return ok && fd >= 0 && !lost ? 0 : 1;
         while (fd >= 0 && !quit) {
             pump(300, true);
             link_done(&incoming); /* nothing was asked */
             serve_page();
-            if (fd >= 0) keep_debugging();
+            if (fd < 0) break;
+            keep_debugging();
+            if (fd < 0) break;
             uint64_t now = nargs ? fingerprint() : files;
             if (now != files) {
                 pump(100, false); /* let the editor finish */
@@ -1334,21 +1565,21 @@ static int session(void)
                 /* It lost what was sent and typed. */
                 note("the board has restarted");
                 forget(&seen_typed);
-                if (nargs) sync_files(&lost);
                 files = fingerprint();
+                if (nargs) sync_files(&lost);
             }
             uptime_before = uptime;
             if (!strcmp(typed, typed_now)) continue;
             strcpy(typed, typed_now);
             changed = false;
             collect(&changed);
+            if (changed) files = fingerprint();
             if (changed && fd >= 0) sync_files(&lost);
-            files = fingerprint();
         }
         if (debugging && fd >= 0) link_send(write_line, NULL, 0, LINK_PROCESSES, "0", 2); /* goodbye */
         hang_up();
         if (quit) return 0;
-        note("lost the connection");
+        if (!switched) note("lost the connection");
     }
 }
 
@@ -1363,9 +1594,11 @@ int main(int argc, char **argv)
         else if (opt == 'p') pull = true;
         else if (opt == 'f') force = true;
         else {
-            fprintf(stderr, "usage: %s [options] [class files or folders...]\n"
+            fprintf(stderr, "usage: %s [options] [class files or folders... | a device | a project]\n"
                             "Sends changed methods to a running board, again whenever a file is saved, and is\n"
                             "a terminal for its prompt. Ctrl-X or Ctrl-] ends it.\n"
+                            "A device is a folder with a device.txt, and a project is a folder of devices; then\n"
+                            "code only goes to the board that is that device.\n"
                             "  -w PORT    also show a class browser and debugger, at http://localhost:PORT\n"
                             "  -1         send the changes once and exit\n"
                             "  -p         put methods that were edited on the board into the files\n"
@@ -1380,8 +1613,22 @@ int main(int argc, char **argv)
     nargs = (size_t)(argc - optind);
     if (pull && force) { fputs("-p and -f contradict each other\n", stderr); return 2; }
     if (once && !nargs) { fputs("-1 needs class files\n", stderr); return 2; }
+    if (nargs == 1 && is_folder(args[0])) {
+        Strings found = {0};
+        if (!is_device(args[0])) found = find_devices(args[0]);
+        if (is_device(args[0]) || found.n) project = args[0];
+        if (project && found.n > 1 && !port) {
+            fprintf(stderr, "%s has several devices. Choose one, or use -w to have them all in the browser:\n", project);
+            for (size_t i = 0; i < found.n; i++) fprintf(stderr, "  %s\n", found.items[i]);
+            return 2;
+        }
+        free_strings(&found);
+        load_devices();
+    }
+    for (size_t i = 0; nargs > 1 && i < nargs; i++)
+        if (is_folder(args[i]) && is_device(args[i])) { fprintf(stderr, "%s is a device, and has to be the only argument\n", args[i]); return 2; }
     bool several = false;
-    if (!(device && is_place(device)) && !find_board(false, &several) && several) {
+    if (!project && !(device && is_place(device)) && !find_board(false, &several) && several) {
         fputs("There are several boards. Choose one with -d and a part of its name, such as -d ESP or -d STM32:\n", stderr);
         find_board(true, &several);
         return 2;

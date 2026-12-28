@@ -20,6 +20,8 @@ const char *board_text(size_t *n); /* all of it, perhaps nothing */
 const char *board_value(const char *name, size_t n, size_t *size); /* NULL: not there */
 /* A name of the chip, such as B2, or one of the table's. */
 bool board_pin(const char *name, size_t n, uint32_t *pin);
+/* Such as "TinyS3 (ESP32-S3)", or only the chip if there is no name */
+const char *board_title(const char *chip);
 /* The pin button is held down. That is low, unless buttonPressed is high. */
 bool board_button_down(void);
 

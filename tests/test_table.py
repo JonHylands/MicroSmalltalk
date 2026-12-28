@@ -68,7 +68,8 @@ with tempfile.TemporaryDirectory() as folder:
         check(ok, path, said)
         out, log = run(t, "l := Led new. l on. a := l isOn. l toggle. {a. l isOn}")
         check(out == "(true false)\n" and ("= 1]" in log or "grb 000014" in log), f"{path}: its LED", out + log)
-    ok, said = table(t, open("boards/WeActF405.txt").read(), open("examples/crawler/board.txt").read())
+    run_ = subprocess.run(["build/mstc", "-t", "-o", t, "examples/crawler"], capture_output=True, text=True, timeout=10)
+    ok, said = run_.returncode == 0, run_.stdout + run_.stderr
     check(ok and "button=" not in said and "name=Crawler" in said, "Crawler has no button", said)
 print(f"table: {checks} checks, {failures} failures")
 sys.exit(failures != 0)

@@ -17,6 +17,7 @@ button{background:var(--paper);border:1px solid var(--rule);padding:4px 11px;bor
 button:hover:enabled,button[aria-pressed=true],[role=tab][aria-selected=true]{background:var(--ink);color:var(--paper)}
 button:disabled{color:var(--soft);border-color:var(--soft);cursor:default;opacity:.6}
 :focus-visible{outline:2px solid var(--literal);outline-offset:1px}
+select{background:var(--paper);border:1px solid var(--rule);padding:4px 7px}#device{font-weight:700}
 input[type=text]{background:var(--paper);border:1px solid var(--rule);padding:4px 7px;width:100%}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;background:var(--paper);border-bottom:1px solid var(--rule);padding:8px 14px}
 h1{font-size:17px;margin:0}
@@ -69,6 +70,7 @@ main.expanded>#browser,main.expanded>#debugger{display:none}main.expanded>#side{
 <body>
 <header>
 <h1>Micro Smalltalk</h1>
+<label id="device-label" hidden>Device <select id="device"></select></label>
 <div class="tabs" role="tablist"><button role="tab" id="tab-browser" aria-controls="browser">Browser</button><button role="tab" id="tab-debugger" aria-controls="debugger">Debugger</button></div>
 <label title="While this is on, an error or halt suspends its process on the spot, and its ensure: blocks wait"><input type="checkbox" id="stop-at-errors" checked> Stop at errors</label>
 <span id="board" role="status"></span>
@@ -86,6 +88,7 @@ main.expanded>#browser,main.expanded>#debugger{display:none}main.expanded>#side{
 <div class="row" style="border-top:1px solid var(--rule)">
 <button id="accept" title="Ctrl-S">Accept</button><button id="cancel">Cancel</button>
 <label for="category" id="category-label">Category</label><input type="text" id="category" list="category-names" maxlength="63"><datalist id="category-names"></datalist>
+<label for="folder" id="folder-label">In</label><select id="folder"></select>
 <button id="new-method">New method</button><button id="new-class">New class</button><button id="remove">Remove method</button>
 </div>
 </section>
@@ -188,7 +191,7 @@ function list(id, items, selected, choose) { /* items: {key, text, title, cls, h
 }
 
 /* ---- The browser ---- */
-let classes = [], methods = [], editable = false, codeVersion = '';
+let classes = [], methods = [], editable = false, codeVersion = '', devices = [], device = null, files = new Map();
 const now = {cls: null, side: 'i', category: null, selector: null, results: null, mode: 'class'}; /* mode: what is in the editor */
 const own = m => m.file !== '';
 const unfiled = 'as yet unclassified';
@@ -199,8 +202,10 @@ async function loadCode() {
   const r = await fetch('/code');
   codeVersion = r.headers.get('X-Code');
   const c = await r.json();
-  if (c.error) { message('code-message', c.error, true); if (classes.length) return; }
+  const other = c.devices[+c.current]?.folder !== device?.folder;
+  if (c.error) { message('code-message', c.error, true); if (classes.length && !other) return; }
   editable = !!c.editable;
+  drawDevices(c);
   classes = [...c.classes, ...c.baseClasses];
   /* A method in the files hides the one of the firmware. */
   const seen = new Set(c.methods.map(show));
@@ -210,6 +215,37 @@ async function loadCode() {
   drawBrowser();
   if (!code.dirty) loadEditor(true);
 }
+
+/* Which board all this is for */
+function drawDevices(c) {
+  devices = c.devices;
+  device = devices[+c.current] || null;
+  files = new Map(c.files.map(f => [f.file, f]));
+  $('device-label').hidden = !device;
+  fill($('device'), devices.map(d => el('option', {value: d.folder, textContent: d.name + (d.chip ? ' (' + d.chip + ')' : '')})));
+  if (device) $('device').value = device.folder;
+  fill($('folder'), c.folders.map((f, i) => el('option', {value: f.path, textContent: i ? 'shared: ' + f.path.split('/').pop() : device.name})));
+  document.title = (device ? device.name + ' – ' : '') + 'Micro Smalltalk';
+}
+const partOf = k => files.get(k.file)?.part || '';
+/* A class of another folder is for more than this board. */
+function origin(file) {
+  const f = files.get(file);
+  if (!f) return file || 'firmware';
+  return (f.users ? 'also used by ' + f.users + ': ' : f.part ? 'shared: ' : '') + file;
+}
+$('device').onchange = () => run(async () => {
+  const folder = $('device').value;
+  if (!leave() || (frameCode.dirty && !confirm('Discard the changes in the debugger?'))) { $('device').value = device.folder; return; }
+  await post('/device', folder);
+  code.saved = code.value;
+  frameCode.saved = frameCode.value;
+  now.results = null;
+  Object.assign(debug, {handle: null, seen: '', frame: null, inspect: null});
+  tab('browser');
+  message('code-message', '');
+  await loadCode();
+});
 
 const leave = () => !code.dirty || confirm('Discard the changes in the editor?');
 function go(change) {
@@ -228,8 +264,11 @@ function drawBrowser() {
   const tree = (all, top, depth, cls) => { for (const k of all.filter(top).sort((a, b) => a.name < b.name ? -1 : 1)) { add(k, depth, cls); tree(all, x => x.super === k.name, depth + 1, cls); } };
   if (want) { for (const k of classes.filter(hit)) add(k, 0, k.file ? '' : 'base'); }
   else {
-    if (mine.length) items.push({head: true, text: 'Your classes'});
-    tree(mine, k => !mine.some(x => x.name === k.super), 0, '');
+    for (const part of [...new Set(['', ...[...files.values()].map(f => f.part)])]) {
+      const these = mine.filter(k => partOf(k) === part);
+      if (these.length) items.push({head: true, text: part ? 'Shared: ' + part : device ? device.name : 'Your classes'});
+      tree(these, k => !these.some(x => x.name === k.super), 0, '');
+    }
     items.push({head: true, text: 'Base classes'});
     tree(base, k => k.super === 'nil', 0, 'base');
   }
@@ -255,7 +294,7 @@ function loadEditor(again) {
   let text = '', where = '';
   if (m) {
     text = m.source || '"This method is written in C."';
-    where = m.file || 'firmware';
+    where = origin(m.file);
     $('category').value = own(m) || m.source ? m.category : unfiled;
   } else if (now.mode === 'new method') {
     text = newMethodText;
@@ -264,12 +303,13 @@ function loadEditor(again) {
     text = "Object subclass: #NameOfClass\n    instanceVariableNames: ''";
   } else if (k) {
     text = k.super + ' subclass: #' + k.name + "\n    instanceVariableNames: '" + k.vars + "'";
-    where = k.file || 'firmware';
+    where = origin(k.file);
   }
   const isMethod = now.mode === 'method' || now.mode === 'new method';
   if (!again || text !== code.value) code.set(text);
-  $('where').textContent = where;
+  $('where').textContent = $('where').title = where;
   $('category').hidden = $('category-label').hidden = !isMethod;
+  $('folder').hidden = $('folder-label').hidden = now.mode !== 'new class' || $('folder').options.length < 2;
   $('accept').disabled = $('cancel').disabled = !editable;
   $('remove').disabled = !editable || !m || !own(m);
   $('new-method').disabled = $('new-class').disabled = !editable;
@@ -282,7 +322,7 @@ async function save() {
   if (!editable) return;
   const isMethod = now.mode === 'method' || now.mode === 'new method', text = code.value;
   try {
-    const [name, notes] = (isMethod ? await post('/method', now.cls, now.side, $('category').value.trim(), text) : await post('/class', text)).split('\0');
+    const [name, notes] = (isMethod ? await post('/method', now.cls, now.side, $('category').value.trim(), text) : now.mode === 'new class' ? await post('/class', text, $('folder').value) : await post('/class', text)).split('\0');
     code.saved = text; /* it is safe now */
     if (isMethod) Object.assign(now, {selector: name, mode: 'method', category: now.category === null ? null : $('category').value.trim()});
     else Object.assign(now, {cls: name, selector: null, mode: 'class', category: null});
@@ -617,7 +657,7 @@ async function look() {
   }
   online = events.headers.get('X-Board') === 'yes';
   const about = name => events.headers.get('X-' + name) || '';
-  status(online ? 'Connected to ' + (about('Machine') || 'the board') + ' on ' + about('Port') : 'Waiting for ' + (about('Port') || 'the board'),
+  status(online ? 'Connected to ' + (about('Machine') || 'the board') + ' on ' + about('Port') : about('Trouble') || 'Waiting for ' + (about('Port') || 'the board'),
     online, online ? [about('Port-Title'), about('Version') && 'Micro Smalltalk ' + about('Version')].filter(Boolean).join('\n') : '');
   if (events.headers.get('X-Code') !== codeVersion) await loadCode();
   if (!online) { processes = []; drawProcesses(); return; }

@@ -1,4 +1,5 @@
 # Unexpected Maker TinyS3
+chip = ESP32-S3
 name = TinyS3
 neopixel = 18
 neopixelPower = 17

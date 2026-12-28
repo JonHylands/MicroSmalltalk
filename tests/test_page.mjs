@@ -79,11 +79,17 @@ async function shot(name) {
 }
 
 try {
-  const [port, web, debugPort] = [await free(), await free(), await free()];
+  const [port, web, web2, debugPort] = [await free(), await free(), await free(), await free()];
   spawnSync(path.join(root, 'build/mstc'), ['-b', path.join(root, 'build/base.img'), '-o', 'app.img', 'code/Motor.st', 'code/Main.st'], {cwd: folder});
   start(path.join(root, 'build/mst'), ['-l', String(port), 'app.img'], ['pipe', 'ignore', 'inherit']);
   await sleep(200);
   start(path.join(root, 'build/mstlink'), ['-d', `localhost:${port}`, '-w', String(web), 'code'], ['pipe', 'ignore', 'inherit']);
+  /* A project of two devices, neither of them connected */
+  for (const [file, text] of [['shared/Wheel.st', 'Object subclass: #Wheel!\n!Wheel methodsFor: \'x\'!\nturn\n    ^1! !\n'], ['robot/a/device.txt', 'name = Robot front\nuses = ../../shared'], ['robot/a/Lamp.st', 'Object subclass: #Lamp!\n'], ['robot/b/device.txt', 'name = Robot back\nuses = ../../shared'], ['robot/b/Horn.st', 'Object subclass: #Horn!\n']]) {
+    fs.mkdirSync(path.dirname(path.join(folder, file)), {recursive: true});
+    fs.writeFileSync(path.join(folder, file), text);
+  }
+  start(path.join(root, 'build/mstlink'), ['-d', 'localhost:1', '-l', 'other.st', '-w', String(web2), 'robot'], ['pipe', 'ignore', 'inherit']);
   /* Updating itself, Chrome drops its connections, and requests fail. */
   start(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-component-update', '--disable-background-networking', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${folder}/chrome`, '--window-size=1280,860', 'about:blank'], 'ignore');
   let page;
@@ -238,6 +244,30 @@ try {
   const other = await fetch(`http://localhost:${web}/link/P`, {method: 'POST', body: '0\0'}).then(r => r.text());
   checks++;
   if (!/last\0\d+\0failed/.test(other)) { failures++; console.log('FAIL the process was let go: ' + JSON.stringify(other)); }
+
+  /* Devices: always the code of just one */
+  await cdp('Page.navigate', {url: `http://localhost:${web2}/`});
+  await until(`document.getElementById('device')?.selectedOptions[0]?.textContent === 'Robot front' && document.title.startsWith('Robot front')`, 'the first device');
+  await until(`${has('classes', 'Lamp')} && ${has('classes', 'Shared: shared')} && !${has('classes', 'Horn')}`, 'its classes');
+  await until(has('board', 'Robot front is not connected'), 'why there is no connection');
+  await choose('classes', 'Wheel');
+  await until(has('where', 'also used by Robot back: '), 'who else uses it');
+  await shot('device');
+  const pick = name => js(`{ const d = document.getElementById('device'); d.value = [...d.options].find(o => o.textContent === '${name}').value; d.dispatchEvent(new Event('change')); }`);
+  await pick('Robot back');
+  await until(`${has('classes', 'Horn')} && !${has('classes', 'Lamp')} && document.title.startsWith('Robot back')`, 'the other device');
+  await until(`${has('where', 'also used by Robot front: ')} && document.getElementById('code-text').value.includes('Wheel')`, 'still at the shared class');
+  await until(has('board', 'Robot back is not connected'), 'the board follows');
+  await until(`document.getElementById('folder').hidden`, 'no choice of folders');
+  await click('new-class');
+  await until(`!document.getElementById('folder').hidden && document.getElementById('folder').selectedOptions[0].textContent === 'Robot back'`, 'a new class is for this device');
+  await js(`document.getElementById('folder').selectedIndex = 1`);
+  await type('code-text', "Object subclass: #Axle instanceVariableNames: ''");
+  await shot('new-class');
+  await click('accept');
+  await until(`${has('classes', 'Axle')} && ${has('where', 'also used by Robot front')}`, 'or a shared one');
+  checks++;
+  if (!fs.existsSync(path.join(folder, 'shared/Axle.st'))) { failures++; console.log('FAIL Axle.st is not in the shared folder'); }
 } catch (e) {
   failures++;
   console.log('FAIL ' + e.stack);

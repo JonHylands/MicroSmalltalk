@@ -1,4 +1,5 @@
 # WeAct STM32F405 Core Board (64 pins)
+chip = STM32F405
 name = WeAct STM32F405
 led = B2
 button = C13            # KEY

@@ -3,7 +3,8 @@
 #   make flash           ... and put it on a board (see README.md about the bootloader)
 #   make flash-bundle BUNDLE=../../build/blink.img
 #   make erase-bundle
-#   make flash-board BOARD=WeActF405 [MORE=file]   the table with its pins, see ../../boards
+#   make flash-board BOARD=WeActF405      the table with its pins, see ../../boards
+#   make flash-device DEVICE=../../examples/crawler   the table and application of a device
 # HSE_MHZ is the board's crystal: 8 for the WeAct Core Board, 12 for others.
 HSE_MHZ ?= 8
 ROOT = ../..
@@ -46,10 +47,16 @@ erase-bundle:
 flash-board: | $(BUILD)
 	@test -n "$(BOARD)" || { echo "which one? BOARD= one of: $(notdir $(basename $(wildcard $(ROOT)/boards/*.txt)))"; exit 1; }
 	@$(MAKE) -s -C $(ROOT) build/mstc
-	@$(ROOT)/build/mstc -t -o $(BUILD)/board.bin $(ROOT)/boards/$(BOARD).txt $(MORE)
+	@$(ROOT)/build/mstc -t -o $(BUILD)/board.bin $(ROOT)/boards/$(BOARD).txt
 	@python3 flash.py 0x08060000 $(BUILD)/board.bin
+flash-device: | $(BUILD)
+	@test -n "$(DEVICE)" || { echo "which one? DEVICE= a folder with a device.txt"; exit 1; }
+	@$(MAKE) -s -C $(ROOT) build/mstc build/base.img
+	@$(ROOT)/build/mstc -t -o $(BUILD)/board.bin $(DEVICE)
+	@$(ROOT)/build/mstc -b $(ROOT)/build/base.img -o $(BUILD)/application.img $(DEVICE)
+	@python3 flash.py 0x08060000 $(BUILD)/board.bin 0x08080000 $(BUILD)/application.img
 
 clean:
 	rm -rf $(BUILD)
-.PHONY: all flash flash-board flash-bundle erase-bundle clean
+.PHONY: all flash flash-device flash-board flash-bundle erase-bundle clean
 -include $(OBJ:.o=.d)

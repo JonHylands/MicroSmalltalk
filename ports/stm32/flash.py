@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Write a file to an STM32F405's flash over USB, and start the firmware.
+"""Write files to an STM32F405's flash over USB, and start the firmware.
 
-    flash.py ADDRESS FILE
+    flash.py ADDRESS FILE [ADDRESS FILE...]
 
 A board that runs Micro Smalltalk is sent to its bootloader first."""
 import fcntl
@@ -45,7 +45,9 @@ def dfu(*args):
 
 
 def main():
-    address, path = sys.argv[1:]
+    files = list(zip(sys.argv[1::2], sys.argv[2::2]))
+    if not in_bootloader() and len(serial_ports()) > 1:
+        return "there are several boards; unplug the others"
     if not in_bootloader() and serial_ports():
         try:
             fd = os.open(serial_ports()[0], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
@@ -62,10 +64,11 @@ def main():
         return "no board in its bootloader: hold BOOT0 while you press RESET"
     if not wait_for(lambda: dfu("-l")[1].count("Found DFU"), 5):
         return "dfu-util may not use the board. If you have just installed it, unplug the board and start its bootloader again"
-    print(f"writing {os.path.getsize(path)} bytes at {address}", flush=True)
-    ok, output = dfu("-s", address, "-D", path)
-    if not ok or "File downloaded successfully" not in output:
-        return output
+    for address, path in files:
+        print(f"writing {os.path.getsize(path)} bytes at {address}", flush=True)
+        ok, output = dfu("-s", address, "-D", path)
+        if not ok or "File downloaded successfully" not in output:
+            return output
     # Leaving means jumping to the address that was used last.
     with tempfile.TemporaryDirectory() as d:
         dfu("-s", FIRMWARE + ":4:leave", "-U", d + "/x")

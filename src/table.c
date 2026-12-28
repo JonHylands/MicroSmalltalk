@@ -3,6 +3,7 @@
 #include "hal.h"
 #include "vm.h"
 
+#include <stdio.h>
 #include <string.h>
 
 static const char *text = "";
@@ -50,6 +51,16 @@ bool board_pin(const char *name, size_t n, uint32_t *pin)
         *pin = *pin * 10 + (uint32_t)(value[i] - '0');
     }
     return n > 0;
+}
+
+const char *board_title(const char *chip)
+{
+    static char title[80];
+    size_t n;
+    const char *name = board_value("name", 4, &n);
+    if (!name) return chip;
+    snprintf(title, sizeof title, "%.*s (%s)", n > 40 ? 40 : (int)n, name, chip);
+    return title;
 }
 
 bool board_button_down(void)

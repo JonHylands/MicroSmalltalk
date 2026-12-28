@@ -215,13 +215,14 @@ int main(int argc, char **argv)
         return 1;
     }
     running = vm;
+    vm_machine = board_title(vm_machine);
     struct sigaction action = {.sa_handler = on_interrupt, .sa_flags = 0};
     if (isatty(STDIN_FILENO)) sigaction(SIGINT, &action, NULL);
     bool tty = isatty(STDIN_FILENO), ok = true;
     if (tty)
-        printf("MicroSmalltalk v" MST_VERSION " on " __DATE__ "; Linux\n"
+        printf("MicroSmalltalk v" MST_VERSION " on " __DATE__ "; %s\n"
                "Heap: %u of %u KB used, %u of %u objects. Ctrl-C interrupts, Ctrl-D quits.\n",
-               (vm->heap_used + vm->young_used) / 1024, (vm->heap_size + vm->young_size) / 1024, vm->ot_live, vm->ot_size);
+               vm_machine, (vm->heap_used + vm->young_used) / 1024, (vm->heap_size + vm->young_size) / 1024, vm->ot_live, vm->ot_size);
     setvbuf(stdin, NULL, _IONBF, 0); /* so that poll knows about all input */
     sem_init(&look, 0, 0);
     start_thread(stdin_thread, vm);

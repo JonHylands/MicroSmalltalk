@@ -242,12 +242,37 @@ The names in it can be used wherever a pin is needed, `Pin output: #led`, and `B
 answers the value of any of them, whatever it is for. The chip's own names, like `#B2`, come first: a table
 cannot change them. `Board show` prints the table, and `Led new` is the light of the board, of either kind.
 
-- `boards/` has the tables of some boards. Add what you connect in a file of your own: the
-  names in it are added to those of the board, or replace them, and `name =` takes one away.
+- `boards/` has the tables of some boards. A device (see below) adds names of its own, or replaces them.
 - `button`: if this pin is low during a reset, or high if there is `buttonPressed = high`,
   the board starts without the application.
 - Without a table everything works but these names.
 - `mst -t` uses a table on Linux. `mstc -t -o file tables...` makes one.
+
+## Devices and projects
+
+A device is one board with one job: a folder with its class files and a `device.txt`.
+
+    # robot/head/device.txt
+    name  = Robot head              # every device has another one
+    board = WeActF405               # start with this table, from boards/
+    path  = ../../common            # where to look for what it uses
+    uses  = bus range/VL53L1X.st    # folders or class files, here or in the path
+    id    = 131                     # anything else is for the table of the board
+    button =                        # not on this one
+
+A folder of such folders is a project. `mstc`, `mstlink` and `make flash-device` take a
+device in place of class files:
+
+    ./build/mstc -t -o head.tab robot/head                       # its table
+    ./build/mstc -b build/base.img -o head.img robot/head        # its application
+    ./build/mstlink robot/head
+    ./build/mstlink -w 8001 robot                                # the whole project
+
+Shared classes stay in one place and are not copied; those folders can be anywhere. `board = x` is
+`x.txt` next to `device.txt`, in the path, or in `boards/`. A device has the classes of all it uses, and there
+can be only one of each name. `mstlink` sends code only to a board whose table has the name of
+the device, and whose chip is the one its board file says. So a new board needs its table first.
+`examples/crawler` is a device.
 
 ## ESP32-S3
 
@@ -298,7 +323,8 @@ a WeAct Core Board so far. Needs `gcc-arm-none-eabi` with newlib, and `dfu-util`
     make flash                                      # boards with an 8 MHz crystal
     make flash HSE_MHZ=12                           # Adafruit Feather, pyboard 1.1; not tried
     make flash-bundle BUNDLE=../../build/blink.img  # an application (`make` in the main folder builds it)
-    make flash-board BOARD=WeActF405                # the table of the board; MORE=file adds yours
+    make flash-board BOARD=WeActF405                # the table of the board
+    make flash-device DEVICE=../../examples/crawler # the table and application of a device
     make erase-bundle
 
 The first time, get the board into its bootloader: hold BOOT0, and press RESET. After that
@@ -367,6 +393,12 @@ the board, and otherwise nothing changes. Class definitions are edited the same 
 a new class gets its own file. Methods added to base classes go to a file such as
 `StringExtensions.st`. Senders are found by the look of the text. Files can still be
 edited elsewhere; the page follows. A class can only be deleted by deleting its file.
+
+**Devices.** With a project, the list at the top chooses the device. The browser shows the
+code of that one only: its own classes, then those it shares, under the name of their folder. The title of a
+shared class says which other devices of the project use it; if a change breaks one of those, you are told. A new
+class is for this device, unless you choose a shared folder. The connection changes too, to the board
+that is this device. Everything but running code also works without the board.
 
 **Workspace.** Do it, print it or inspect it: the selection, or the line of the cursor.
 Each runs in a process of its own, so an error in it can be debugged. Only one runs at a
@@ -463,6 +495,7 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
 | `examples/blink/` | Blinks the light of a board with a table |
 | `src/i2c.c` | I2C, by switching pins |
 | `src/table.c` | The table of the board |
+| `tools/device.c` | Devices: which classes and which table (host only) |
 | `ports/port.c` | The prompt and starting up, the same for all boards |
 | `ports/esp32/` | The ESP32-S3 port, an ESP-IDF project |
 | `ports/stm32/` | The STM32F405 port. `third_party` has the parts of TinyUSB 0.18 and of ST's and ARM's CMSIS headers that it needs, with their licenses |
