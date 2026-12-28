@@ -184,6 +184,9 @@ for more than a quick try. A sensor that does not answer is a `DeviceError`, whi
 `examples/imu` is a class for a real sensor, the ICM20948: acceleration, rotation and
 magnetic field.
 `examples/bno085` is another, for the BNO085, which sends its angles over a serial port.
+`examples/range` is for two sensors that measure distances, the VL53L1X and the VL6180X.
+Several can share a bus, if each has a pin for its shutdown input. The VL6180X has not been
+tried yet with a real one.
 
 `examples/bioloid` puts a board on a Bioloid bus (Dynamixel protocol 1.0) over an ordinary
 serial port. `BioloidDevice` answers pings, reads and writes from a control table, in a process

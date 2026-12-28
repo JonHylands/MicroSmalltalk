@@ -84,7 +84,8 @@ try {
   start(path.join(root, 'build/mst'), ['-l', String(port), 'app.img'], ['pipe', 'ignore', 'inherit']);
   await sleep(200);
   start(path.join(root, 'build/mstlink'), ['-d', `localhost:${port}`, '-w', String(web), 'code'], ['pipe', 'ignore', 'inherit']);
-  start(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${folder}/chrome`, '--window-size=1280,860', 'about:blank'], 'ignore');
+  /* Updating itself, Chrome drops its connections, and requests fail. */
+  start(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-component-update', '--disable-background-networking', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${folder}/chrome`, '--window-size=1280,860', 'about:blank'], 'ignore');
   let page;
   for (let i = 0; i < 100 && !page; i++) {
     await sleep(100);
