@@ -317,17 +317,18 @@ snippets on a board that has no application.
 ## STM32F405
 
 168 MHz, 1 MB of flash, 192 KB of RAM, of which about 90 KB are for objects. Tried on
-a WeAct Core Board so far. Needs `gcc-arm-none-eabi` with newlib, and `dfu-util`.
+a WeAct Core Board and an Adafruit Feather. Needs `gcc-arm-none-eabi` with newlib, and `dfu-util`.
 
     cd ports/stm32
     make flash                                      # boards with an 8 MHz crystal
-    make flash HSE_MHZ=12                           # Adafruit Feather, pyboard 1.1; not tried
+    make flash HSE_MHZ=12                           # Adafruit Feather; pyboard 1.1, not tried
     make flash-bundle BUNDLE=../../build/blink.img  # an application (`make` in the main folder builds it)
     make flash-board BOARD=WeActF405                # the table of the board
     make flash-device DEVICE=../../examples/crawler # the table and application of a device
     make erase-bundle
 
-The first time, get the board into its bootloader: hold BOOT0, and press RESET. After that
+The first time, get the board into its bootloader: hold BOOT0, and press RESET. A Feather has
+no such button: connect its pin B0 to 3.3V, plug it in, and remove the wire after flashing. After that
 `make flash` does it by itself, as long as nothing else uses the serial port: setting that to
 1200 baud calls the bootloader, and a break restarts the board. When you change
 `HSE_MHZ`, run `make clean` first.

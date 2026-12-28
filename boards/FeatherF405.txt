@@ -1,0 +1,5 @@
+# Adafruit Feather STM32F405 Express. Its crystal is 12 MHz: make flash HSE_MHZ=12
+chip = STM32F405
+name = Feather F405
+led = C1                # the red one, D13
+neopixel = C0
