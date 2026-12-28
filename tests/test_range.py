@@ -5,6 +5,7 @@ import sys
 
 tests = [
     # Two of one kind and one of the other, behind their shutdown pins, as on Crawler
+    ("[Bus isNil] whileTrue: [Smalltalk wait: 1]. 0", "0"),  # until it has started
     ("Bus add: 16r29 power: (Pin output: 1); add: 16r29 power: (Pin output: 2); add: 16r29 power: (Pin output: 3). 0", "0"),
     ("Main far: (Bus registers: 1); far: (Bus registers: 2); near: (Bus registers: 3). 0", "0"),
     ("a := VL53L1X on: Bus address: 16r31 shutdown: 1. b := VL53L1X on: Bus address: 16r32 shutdown: 2. c := VL6180X on: Bus address: 16r30 shutdown: 3. 0", "0"),

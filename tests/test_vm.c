@@ -1336,6 +1336,9 @@ static void test_hardware(void)
     expect(vm, "t := Semaphore new. p := Smalltalk uartOpen: #(2 3 9600 nil) signal: t. Smalltalk uart: p write: 'a' from: 1. Smalltalk uart: p write: 'b' from: 1. Smalltalk wait: 1. t wait. "
                "[t wait. r := #twice] fork. Smalltalk wait: 2. r == #twice", "false");
     expect(vm, "Processor terminateOthers. t := nil. Smalltalk garbageCollect. Smalltalk uart: p write: 'c' from: 1. Smalltalk wait: 1. Smalltalk uartClose: p. 0", "0");
+    /* next: takes what is there, and waits for the rest */
+    expect(vm, "u := UART tx: 0 rx: 1 baud: 9600. u write: 'abcdef'. Smalltalk wait: 1. {u next: 2. u next: 4. u available. (u next: 0) size}", "(#[97 98] #[99 100 101 102] 0 0)");
+    expect(vm, "u write: 'gh'. Smalltalk wait: 1. [Smalltalk wait: 5. u write: 'i'. Smalltalk wait: 5. u write: 'jkl'] fork. {u next: 5. u waitFor: 1 upTo: 20. u waitFor: 2 upTo: 3. u waitFor: 0 upTo: 0}", "(#[103 104 105 106 107] true false true)");
     expect(vm, "Smalltalk uart: 0 write: 'abc' from: 5", "!out of bounds");
     expect(vm, "Smalltalk uartNext: 8", "!not open");
     expect(vm, "u close. u next", "!not open");

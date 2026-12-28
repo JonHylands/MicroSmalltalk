@@ -79,8 +79,12 @@ next: count
     "Answer a ByteArray with the next count bytes, and wait until there are so many."
 
     | bytes size some |
+    some := Smalltalk uart: port read: count.
+    size := some size.
+    size = count ifTrue: [^some].
+
     bytes := ByteArray new: count.
-    size := 0.
+    bytes replaceFrom: 1 to: size with: some startingAt: 1.
     [size < count] whileTrue: [
         some := Smalltalk uart: port read: count - size.
         some size = 0 ifTrue: [arrived wait] ifFalse: [
@@ -105,7 +109,8 @@ nextLine
 waitFor: count upTo: milliseconds
     "Wait until count bytes can be read, but no longer than that. Answer whether they can."
 
+    self available >= count ifTrue: [^true].
     milliseconds timesRepeat: [
-        self available >= count ifTrue: [^true].
-        Smalltalk wait: 1].
-    ^self available >= count.! !
+        Smalltalk wait: 1.
+        self available >= count ifTrue: [^true]].
+    ^false.! !
