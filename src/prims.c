@@ -920,6 +920,22 @@ PRIM(p_waitForTick)
     ANSWER(int_oop((int32_t)(at & 0x3FFFFFFF)));
 }
 
+PRIM(p_watchdog)
+{
+    if (!is_int(args[1]) || oop_int(args[1]) < 0 || oop_int(args[1]) > 3600000) FAIL("the time must be from 0 to 3600000 milliseconds");
+    const char *error = hal_watchdog((uint32_t)oop_int(args[1]));
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(args[0]);
+}
+PRIM(p_feedWatchdog) { (void)vm; hal_watchdog_feed(); ANSWER(args[0]); }
+PRIM(p_crashAt)
+{
+    char text[200];
+    if (!is_int(args[1])) FAIL("the number must be an integer");
+    if (oop_int(args[1]) < 1 || !hal_crash((uint32_t)oop_int(args[1]) - 1, text, sizeof text)) ANSWER(OOP_NIL);
+    ANSWER(new_string(vm, C_String, text, (uint32_t)strlen(text)));
+}
+
 /* ---- Table -------------------------------------------------------------
  * A method's primitive number is its position here plus one. */
 
@@ -1068,6 +1084,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Exception, "leaveTo:id:with:", p_leaveTo},
     {C_Exception, "retryAt:id:with:", p_retryAt},
     {C_Exception, "failWith:", p_failWith},
+    {C_SystemDictionary, "watchdog:", p_watchdog},
+    {C_SystemDictionary, "feedWatchdog", p_feedWatchdog},
+    {C_SystemDictionary, "crashAt:", p_crashAt},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 

@@ -238,6 +238,21 @@ const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)
     return NULL;
 }
 
+/* This one only says what it would do. */
+const char *hal_watchdog(uint32_t milliseconds)
+{
+    report("watchdog after %u ms", milliseconds, 0);
+    return NULL;
+}
+void hal_watchdog_feed(void) { report_text("watchdog fed"); }
+const char *hal_linux_crash;
+bool hal_crash(uint32_t index, char *text, size_t size)
+{
+    if (index || !hal_linux_crash) return false;
+    snprintf(text, size, "%s", hal_linux_crash);
+    return true;
+}
+
 /* Everything that is sent comes back. */
 const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n)
 {

@@ -1,5 +1,7 @@
 /* From reset to main, and what little the C library needs. */
 #include "board.h"
+#include "hal.h"
+#include "vm.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -38,6 +40,7 @@ uint32_t SystemCoreClock = 168000000;
 /* These survive a restart. */
 #define NOTE_BOOTLOADER 0xB0071DF0u
 #define NOTE_CRASH 0xC4A5C4A5u
+#define NOTE_WATCHDOG 0xD06D06D0u
 static struct { uint32_t note, pc, lr, cfsr, bfar; } note __attribute__((section(".noinit")));
 
 void restart(void) { NVIC_SystemReset(); }
@@ -49,16 +52,138 @@ void enter_bootloader(void)
 
 /* ---- Crashes ------------------------------------------------------------ */
 
-__attribute__((used)) static void crashed(const uint32_t *frame)
+/* Each takes the next free place in the log, which is never erased here: there
+ * is room for a thousand. */
+typedef struct {
+    uint32_t kind; /* 0xFFFFFFFF: free */
+    uint32_t pc, lr, cfsr, bfar;
+    uint32_t seconds; /* since the start; for LOG_WATCHDOG, */
+    uint32_t timeout; /* its time in ms */
+    char where[36];   /* the method, perhaps cut off */
+} LogEntry;
+enum { LOG_CRASH = 1, LOG_WATCHDOG, LOG_HANG };
+#define LOG ((const LogEntry *)CRASH_LOG)
+#define LOG_ENTRIES (CRASH_LOG_SIZE / sizeof(LogEntry))
+
+static const VM *watched;
+void crash_watch(const VM *vm) { watched = vm; }
+
+static void write_flash(const void *to, const void *from, size_t bytes)
 {
+    volatile uint32_t *t = (volatile uint32_t *)(uintptr_t)to;
+    const uint32_t *f = from;
+    while (FLASH->SR & FLASH_SR_BSY) {}
+    if (FLASH->CR & FLASH_CR_LOCK) {
+        FLASH->KEYR = 0x45670123;
+        FLASH->KEYR = 0xCDEF89AB;
+    }
+    FLASH->SR = 0xF2; /* errors of before would stop it */
+    FLASH->CR = FLASH_CR_PSIZE_1 | FLASH_CR_PG; /* 32 bits at a time */
+    for (size_t i = 0; i < bytes / 4; i++) {
+        t[i] = f[i];
+        __DSB();
+        while (FLASH->SR & FLASH_SR_BSY) {}
+    }
+    FLASH->CR = FLASH_CR_LOCK;
+}
+
+static bool readable(const void *p, size_t n)
+{
+    static const struct { uint32_t start, size; } memory[] = {{0x08000000, 1024 * 1024}, {0x10000000, 64 * 1024}, {0x20000000, 128 * 1024}};
+    for (size_t i = 0; i < sizeof memory / sizeof memory[0]; i++)
+        if ((uint32_t)p - memory[i].start < memory[i].size && n <= memory[i].size - ((uint32_t)p - memory[i].start)) return true;
+    return false;
+}
+
+/* The method comes last and separately, in case looking for it goes wrong. */
+static void log_crash(LogEntry *e)
+{
+    size_t i = 0;
+    while (i < LOG_ENTRIES && LOG[i].kind != 0xFFFFFFFF) i++;
+    if (i == LOG_ENTRIES) return;
+    write_flash(&LOG[i], e, offsetof(LogEntry, where));
+    vm_where(watched, e->where, sizeof e->where, readable);
+    write_flash(LOG[i].where, e->where, sizeof e->where);
+}
+
+/* The hardware's watchdog runs at about 32 kHz, on some chips 17 and on others
+ * 47. Nothing but a reset stops it. */
+static void hardware_watchdog(void)
+{
+    IWDG->KR = 0xCCCC; /* start, which starts its clock too */
+    IWDG->KR = 0x5555;
+    IWDG->PR = 3; /* / 32: counts milliseconds */
+    IWDG->RLR = 1000;
+    IWDG->KR = 0xAAAA;
+}
+
+static _Noreturn void give_up(uint32_t kind, const uint32_t *frame, uint32_t timeout)
+{
+    static LogEntry e;
     bool good = frame >= stack_bottom && frame + 8 <= stack_top;
-    note.pc = good ? frame[6] : 0; /* 0: the stack was full */
-    note.lr = good ? frame[5] : 0;
-    note.cfsr = SCB->CFSR;
-    note.bfar = SCB->BFAR;
-    note.note = NOTE_CRASH;
+    hardware_watchdog(); /* in case this gets stuck too */
+    e.kind = kind;
+    e.pc = note.pc = good ? frame[6] : 0; /* 0: the stack was full */
+    e.lr = note.lr = good ? frame[5] : 0;
+    e.cfsr = note.cfsr = SCB->CFSR;
+    e.bfar = note.bfar = e.cfsr & SCB_CFSR_BFARVALID_Msk ? SCB->BFAR : 0;
+    e.timeout = timeout;
+    note.note = kind == LOG_WATCHDOG ? NOTE_WATCHDOG : NOTE_CRASH;
+    e.seconds = (uint32_t)(hal_microseconds() / 1000000);
+    log_crash(&e);
     NVIC_SystemReset();
 }
+__attribute__((used)) static void crashed(const uint32_t *frame) { give_up(LOG_CRASH, frame, 0); }
+
+/* ---- Watchdog -------------------------------------------------------------
+ * SysTick, above all other interrupts, looks whether the program has fed it.
+ * So it can tell what was running. It feeds the hardware's, which is for when
+ * even SysTick does not run. */
+static volatile uint32_t watch_ms, watch_left; /* watch_ms 0: not watching */
+
+__attribute__((used)) static void tick(const uint32_t *frame)
+{
+    IWDG->KR = 0xAAAA;
+    if (!watch_ms) return;
+    if (watch_left <= 10) give_up(LOG_WATCHDOG, frame, watch_ms);
+    watch_left -= 10;
+}
+__attribute__((naked)) static void SysTick_Handler(void)
+{
+    __asm__("mrs r0, msp\n b tick\n");
+}
+
+const char *hal_watchdog(uint32_t milliseconds)
+{
+    watch_ms = 0;
+    watch_left = milliseconds + 10; /* the first tick may come at once */
+    watch_ms = milliseconds;
+    if (!milliseconds || SysTick->CTRL & SysTick_CTRL_ENABLE_Msk) return NULL;
+    SysTick->LOAD = SystemCoreClock / 100 - 1;
+    SysTick->VAL = 0;
+    SysTick->CTRL = SysTick_CTRL_CLKSOURCE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_ENABLE_Msk;
+    hardware_watchdog();
+    return NULL;
+}
+void hal_watchdog_feed(void) { watch_left = watch_ms + 10; }
+
+bool hal_crash(uint32_t index, char *text, size_t size)
+{
+    if (index >= LOG_ENTRIES || LOG[index].kind == 0xFFFFFFFF) return false;
+    const LogEntry *e = &LOG[index];
+    char what[60], where[50] = "";
+    if (e->kind == LOG_HANG) {
+        snprintf(text, size, "the firmware hung");
+        return true;
+    }
+    if (e->kind == LOG_WATCHDOG) snprintf(what, sizeof what, "the watchdog was not fed for %u ms", (unsigned)e->timeout);
+    else snprintf(what, sizeof what, "the firmware crashed (%x, %x)", (unsigned)e->cfsr, (unsigned)e->bfar);
+    if (e->where[0] && e->where[0] != (char)0xFF) snprintf(where, sizeof where, " in %.36s", e->where);
+    if (e->pc) snprintf(text, size, "%s%s, at %08x from %08x, after %u s", what, where, (unsigned)e->pc, (unsigned)e->lr, (unsigned)e->seconds);
+    else snprintf(text, size, "%s%s, the C stack being full, after %u s", what, where, (unsigned)e->seconds);
+    return true;
+}
+
 __attribute__((naked)) static void fault(void)
 {
     __asm__("mrs r0, msp\n ldr r1, =stack_top\n mov sp, r1\n b crashed\n");
@@ -112,6 +237,14 @@ __attribute__((noreturn, used)) static void start(void)
         if (!note.pc) snprintf(report, sizeof report, "the last run crashed: the C stack was full");
         else snprintf(report, sizeof report, "the last run crashed at %08lx, from %08lx (%lx, %lx)", note.pc, note.lr, note.cfsr, note.bfar);
     }
+    if (note.note == NOTE_WATCHDOG && !(RCC->CSR & RCC_CSR_PORRSTF)) snprintf(report, sizeof report, "the watchdog restarted the board");
+    if (!report[0] && RCC->CSR & RCC_CSR_IWDGRSTF && !(RCC->CSR & RCC_CSR_PORRSTF)) {
+        static const LogEntry hang = {.kind = LOG_HANG};
+        snprintf(report, sizeof report, "the last run hung");
+        size_t i = 0;
+        while (i < LOG_ENTRIES && LOG[i].kind != 0xFFFFFFFF) i++;
+        if (i < LOG_ENTRIES) write_flash(&LOG[i], &hang, sizeof hang);
+    }
     note.note = 0;
     RCC->CSR |= RCC_CSR_RMVF;
     __enable_irq();
@@ -140,7 +273,8 @@ __attribute__((section(".vectors"), used)) const Handler vectors[16 + 82] = {
     [1] = Reset_Handler,
     [2 ... 13] = fault,
     [14] = PendSV_Handler,
-    [15 ... 97] = fault,
+    [15] = SysTick_Handler,
+    [16 ... 97] = fault,
     [16 + TIM2_IRQn] = TIM2_IRQHandler,
     [16 + TIM1_CC_IRQn] = TIM1_CC_IRQHandler,
     [16 + TIM1_UP_TIM10_IRQn] = TIM1_UP_TIM10_IRQHandler,

@@ -4,6 +4,7 @@
 
 extern void (*hal_log)(const char *line); /* called for everything that happens */
 void hal_linux_analog(uint32_t pin, int32_t value); /* what hal_analog reads, in millivolts */
+extern const char *hal_linux_crash; /* the only one there was, or NULL */
 void hal_linux_pulse(uint32_t pin, uint32_t width, uint32_t period); /* one that ends now */
 extern uint8_t hal_linux_i2c[128]; /* registers of the device at 0x68, whose lines are pins 8 (SCL) and 9 (SDA) */
 extern bool hal_linux_i2c_stuck; /* it holds SDA */

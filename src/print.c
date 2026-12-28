@@ -179,3 +179,58 @@ void print_brief(const VM *vm, oop o, char *buf, uint32_t size)
     buf[0] = 0;
     print_at(&(Printer){vm, text_sink, &t, size - 4}, o, 0); /* leaves room for ... */
 }
+
+/* ---- After a crash -------------------------------------------------------- */
+
+typedef bool (*Readable)(const void *p, size_t n);
+
+/* The header of an object, or NULL if this cannot be one of at least that many bytes. */
+static const ObjHeader *found(const VM *vm, oop o, uint32_t bytes, Readable readable)
+{
+    if (!is_obj(o) || o >> 2 >= vm->ot_size || !readable(&vm->ot[o >> 2], sizeof vm->ot[0])) return NULL;
+    const uint8_t *p = vm->ot[o >> 2];
+    if ((uintptr_t)p & 3 || !readable(p, sizeof(ObjHeader) + bytes)) return NULL;
+    return (const ObjHeader *)(const void *)p;
+}
+static oop field(const VM *vm, oop o, uint32_t i, Readable readable)
+{
+    const ObjHeader *h = found(vm, o, (i + 1) * 4, readable);
+    return h ? ((const oop *)(h + 1))[i] : OOP_NONE;
+}
+static size_t add_name(const VM *vm, oop symbol, char *text, size_t at, size_t size, Readable readable)
+{
+    const ObjHeader *h = found(vm, symbol, 0, readable);
+    if (!h || (h->info & 0xF) != FMT_BYTES || !readable(h + 1, h->info >> 8)) return at;
+    const char *s = (const char *)(h + 1);
+    for (uint32_t i = 0; i < h->info >> 8 && at + 1 < size; i++) text[at++] = s[i] < 32 || s[i] > 126 ? '?' : s[i];
+    text[at] = 0;
+    return at;
+}
+static size_t add_text(const char *s, char *text, size_t at, size_t size)
+{
+    while (*s && at + 1 < size) text[at++] = *s++;
+    text[at] = 0;
+    return at;
+}
+
+void vm_where(const VM *vm, char *text, size_t size, Readable readable)
+{
+    text[0] = 0;
+    if (!vm || !readable(vm, sizeof *vm) || !vm->nframes || vm->nframes > MAX_FRAMES) return;
+    const Frame *f = &vm->frames[vm->nframes - 1];
+    oop selector = field(vm, f->method, METHOD_SELECTOR, readable);
+    if (selector == OOP_NONE) return;
+    size_t at = f->is_block ? add_text("[] in ", text, 0, size) : 0;
+    if (selector == OOP_NIL) {
+        add_text("the prompt", text, at, size);
+        return;
+    }
+    oop cls = field(vm, f->method, METHOD_CLASS, readable), name = field(vm, cls, CLASS_NAME, readable);
+    const ObjHeader *h = found(vm, name, 0, readable);
+    bool meta = h && (h->info & 0xF) != FMT_BYTES; /* then it is the class */
+    if (meta) name = field(vm, name, CLASS_NAME, readable);
+    at = add_name(vm, name, text, at, size, readable);
+    if (meta) at = add_text(" class", text, at, size);
+    at = add_text(">>", text, at, size);
+    add_name(vm, selector, text, at, size, readable);
+}

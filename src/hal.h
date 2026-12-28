@@ -59,6 +59,14 @@ size_t hal_uart_write(uint32_t port, const uint8_t *bytes, size_t n);
 size_t hal_uart_read(uint32_t port, uint8_t *bytes, size_t n);
 size_t hal_uart_available(uint32_t port);
 
+/* Once started, the board restarts if it is not fed for that long; 0 stops it.
+ * Answers what is wrong, or NULL. */
+const char *hal_watchdog(uint32_t milliseconds);
+void hal_watchdog_feed(void);
+/* What made the board restart by itself, in words, the oldest first. It is kept
+ * without power. False if there were not so many. */
+bool hal_crash(uint32_t index, char *text, size_t size);
+
 uint64_t hal_microseconds(void); /* since boot */
 /* Have ring(ctx) called at that time, from anywhere, instead of at the one set
  * before. 0: do not. */

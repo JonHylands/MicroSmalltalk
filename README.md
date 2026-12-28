@@ -228,6 +228,16 @@ On Linux, `mst -v` shows what these would do; serial ports and SPI send everythi
 back, and there is one pretend I2C device, at 16r68 on SCL 8 and SDA 9.
 `tests/buses_on_board.py` tests all of it on a board.
 
+## Watchdog
+
+    Watchdog timeout: 2 seconds.
+    Timer every: 100 ms do: [self updateEverything. Watchdog feed].
+
+From the first line on, the board restarts if it is not fed for that long: because the process that does it
+has stopped at an error or does not get its turn, or because the firmware hangs. Without that line there is
+no watchdog. `Watchdog stop` ends it. Stop it before using the debugger on the process that feeds it.
+STM32F405 only so far; on the ESP32 it is a `DeviceError`, and `CrashLog` is always empty.
+
 ## Boards
 
 An application image runs on any chip. What differs from board to board is in a table in
@@ -337,7 +347,10 @@ no such button: connect its pin B0 to 3.3V, plug it in, and remove the wire afte
 Pins have names, `Pin output: #B2`, or numbers, 16 per port, so that is 18. A11 and A12 are
 USB, and A13 and A14 are kept for a debug probe. With the table of the WeAct
 board, hold KEY during a reset to start without the application. That also happens after a
-crash; press Ctrl-B to read why.
+crash, or when the watchdog has restarted the board; press Ctrl-B to read why. Until something sets
+them again, all pins are inputs then. Every crash is also kept in flash, with the method that was running:
+`CrashLog show`. After the power was off the application starts as usual. Writing another application
+or board table with `make flash-device` or `flash-board` empties the log.
 
 There is no RTOS. Smalltalk is the main program, and everything about USB happens in
 interrupts. The 64 KB of memory that only the processor can reach (CCM) hold the C stack,

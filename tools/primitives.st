@@ -373,7 +373,18 @@ boardValueOf: aName
     use."!
 
 boardTable
-    "Answer the whole table of this board as a String."! !
+    "Answer the whole table of this board as a String."!
+
+watchdog: milliseconds
+    "Have the board restart if feedWatchdog is not sent for that long, or never if milliseconds is 0.
+    Watchdog is easier to use."!
+
+feedWatchdog
+    "Tell the watchdog that the program still works. This does nothing if it was not started."!
+
+crashAt: number
+    "Answer a String about one of the times that the board restarted because of a crash or the
+    watchdog, or nil if there were not so many. 1 is the oldest. See CrashLog."! !
 
 !SystemDictionary methodsFor: 'pins'!
 pin: aPin mode: mode

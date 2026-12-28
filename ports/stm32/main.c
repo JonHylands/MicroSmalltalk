@@ -41,5 +41,7 @@ int main(void)
         .write = port_write, .alloc = alloc, .dealloc = dealloc, .serve = port_serve,
     };
     board_use(BOARD_TABLE, BOARD_MAX);
-    port_run(vm_new(&cfg), "STM32F405", *BUNDLE == 0xFFFFFFFF ? NULL : BUNDLE, BUNDLE_SIZE, safe_boot_reason);
+    VM *vm = vm_new(&cfg);
+    crash_watch(vm);
+    port_run(vm, "STM32F405", *BUNDLE == 0xFFFFFFFF ? NULL : BUNDLE, BUNDLE_SIZE, safe_boot_reason);
 }

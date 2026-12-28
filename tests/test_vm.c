@@ -1292,6 +1292,13 @@ static void test_hardware(void)
     hal_linux_analog(3, 1650);
     expect(vm, "a := AnalogInput pin: 3. {a value. a millivolts. a millivoltsOf: 10}", "(2047 1650 1650)");
     expect(vm, "AnalogInput pin: 88", "!not an analog pin");
+    expect(vm, "Watchdog timeout: 2 seconds; feed; stop. Watchdog timeout: 0", "!at least a millisecond");
+    expect(vm, "Smalltalk watchdog: -1", "!must be from 0");
+    expect(vm, "{CrashLog size. CrashLog last}", "(0 nil)");
+    hal_linux_crash = "the firmware crashed";
+    expect(vm, "{CrashLog size. CrashLog last}", "(1 'the firmware crashed')");
+    expect(vm, "CrashLog show. 3", "1: the firmware crashed\n3");
+    hal_linux_crash = NULL;
 
     expect(vm, "{#[255 254] shortAt: 1 bigEndian: true. #[255 254] unsignedShortAt: 1 bigEndian: false. #[1 2] shortAt: 1 bigEndian: true}", "(-2 65279 258)");
     expect(vm, "(ByteArray new: 2) unsignedShortAt: 1 put: 258 bigEndian: false; yourself", "#[2 1]");

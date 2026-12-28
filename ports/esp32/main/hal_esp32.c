@@ -126,3 +126,9 @@ void hal_wake(void)
     portYIELD_FROM_ISR(woken);
 }
 void hal_idle(void) { xSemaphoreTake(wakes, portMAX_DELAY); }
+
+/* ---- Not on this chip yet ------------------------------------------------ */
+
+const char *hal_watchdog(uint32_t milliseconds) { return milliseconds ? "this board has no watchdog yet" : NULL; }
+void hal_watchdog_feed(void) {}
+bool hal_crash(uint32_t index, char *text, size_t size) { (void)index; (void)text; (void)size; return false; }

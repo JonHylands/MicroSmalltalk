@@ -10,11 +10,14 @@
 #define BUNDLE ((const uint32_t *)0x08080000) /* sectors 8 to 11, see the linker script */
 #define BUNDLE_SIZE (512 * 1024)
 #define BOARD_TABLE ((const void *)0x08060000) /* sector 7 */
+#define CRASH_LOG 0x08070000 /* its second half, so writing another table erases that too */
+#define CRASH_LOG_SIZE (64 * 1024)
 
 /* start.c */
 _Noreturn void restart(void);
 _Noreturn void enter_bootloader(void);
 const char *crash_report(void); /* about the last run, or NULL */
+void crash_watch(const VM *vm); /* whose methods to name in a report */
 extern uint8_t fast_start[], fast_end[], slow_start[], slow_end[]; /* memory that is left */
 
 /* hal_stm32.c */

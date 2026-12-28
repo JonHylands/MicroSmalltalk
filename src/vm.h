@@ -636,6 +636,9 @@ void vm_idle(VM *vm, bool until_quiet);
 void vm_interrupt(VM *vm); /* Ctrl-C: stop what the prompt is evaluating */
 void vm_input(VM *vm);     /* there is something to read */
 void vm_request(VM *vm);   /* call serve soon */
+/* Which method is running, for a report about a crash: nothing in memory is
+ * taken for granted. Writes "" if it cannot be found out. */
+void vm_where(const VM *vm, char *text, size_t size, bool (*readable)(const void *p, size_t n));
 void vm_event(void *vm, uint32_t n); /* signal event_semaphores[n], unless it has a signal left */
 void traceback(VM *vm);
 bool vm_define(VM *vm, const char *cls, const char *src); /* cls: "Foo" or "Foo class" */

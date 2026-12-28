@@ -44,22 +44,34 @@ def dfu(*args):
     return p.returncode == 0, p.stdout + p.stderr
 
 
+def ask_for_bootloader(port):
+    try:
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError as e:
+        return f"{e.strerror}: is mstlink or a terminal connected to the board?"
+    try:
+        t = termios.tcgetattr(fd)
+        t[4] = t[5] = termios.B1200
+        termios.tcsetattr(fd, termios.TCSANOW, t)
+        os.close(fd)
+    except (OSError, termios.error):
+        pass  # it is gone already
+    return None
+
+
 def main():
     files = list(zip(sys.argv[1::2], sys.argv[2::2]))
     if not in_bootloader() and len(serial_ports()) > 1:
         return "there are several boards; unplug the others"
-    if not in_bootloader() and serial_ports():
-        try:
-            fd = os.open(serial_ports()[0], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        except OSError as e:
-            return f"{e.strerror}: is mstlink or a terminal connected to the board?"
-        try:
-            t = termios.tcgetattr(fd)
-            t[4] = t[5] = termios.B1200
-            termios.tcsetattr(fd, termios.TCSANOW, t)
-            os.close(fd)
-        except (OSError, termios.error):
-            pass  # it is gone already
+    # Now and then a Feather restarts into its firmware instead. Then ask again.
+    for _ in range(10):
+        if in_bootloader() or not serial_ports():
+            break
+        error = ask_for_bootloader(serial_ports()[0])
+        if error:
+            return error
+        wait_for(lambda: in_bootloader() or not serial_ports(), 1)
+        wait_for(lambda: in_bootloader() or serial_ports(), 3)
     if not wait_for(in_bootloader, 5):
         return "no board in its bootloader: hold BOOT0 while you press RESET"
     if not wait_for(lambda: dfu("-l")[1].count("Found DFU"), 5):
