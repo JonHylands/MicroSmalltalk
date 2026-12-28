@@ -1,4 +1,13 @@
-Timer comment: 'Evaluates a block over and over, or once, after some time. Ticks come at fixed times, however long the block takes. Those that are over before it is done are left out.'!
+"Evaluates a block over and over, or once, after some time. Ticks come at fixed times, however long
+the block takes. Those that are over before it is done are left out.
+
+Instance variables:
+    block       What to evaluate. It can take the timer as its argument.
+    period      The time between ticks, in milliseconds.
+    repeats     Whether there is more than one tick.
+    priority    The priority of the process.
+    process     The Process that waits for the ticks and evaluates the block, or nil if the timer
+                was stopped or is done."!
 
 Object subclass: #Timer
     instanceVariableNames: 'block period repeats priority process'!

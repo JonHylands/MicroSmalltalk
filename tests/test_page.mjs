@@ -124,6 +124,23 @@ try {
   await click('implementors');
   await choose('selectors', 'Motor>>ramp:');
 
+  /* A method written in C has a description, and cannot be replaced by that */
+  await choose('classes', 'Semaphore');
+  await choose('selectors', 'wait');
+  await until(`document.getElementById('code-text').value.startsWith('wait') && document.getElementById('code-text').value.endsWith('<primitive>')`, 'a description');
+  await shot('primitive');
+  await click('accept');
+  await until(`document.getElementById('code-message').textContent.length > 10`, 'it does not compile');
+  await choose('classes', 'Motor');
+  await choose('selectors', 'ramp:');
+
+  /* The comment of a class is above its definition */
+  await choose('classes', 'SPI');
+  await until(`/^"A device on an SPI bus[^"]*isSelected[^"]*"\\n\\nObject subclass: #SPI/.test(document.getElementById('code-text').value)`, 'a class comment');
+  await shot('class-comment');
+  await choose('classes', 'Motor');
+  await choose('selectors', 'ramp:');
+
   /* Changing a method, with a mistake first */
   await type('code-text', 'ramp: n\n    ^zork');
   await click('accept');

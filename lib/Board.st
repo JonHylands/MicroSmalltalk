@@ -1,4 +1,5 @@
-Board comment: 'What the table in the flash of this board says: its name, its pins, and whatever else differs from board to board. The names in it can be used as pins, such as Pin output: #led.'!
+"What the table in the flash of this board says: its name, its pins, and whatever else differs
+from board to board. The names in it can be used as pins, such as Pin output: #led."!
 
 Object subclass: #Board
     instanceVariableNames: ''!

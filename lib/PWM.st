@@ -1,6 +1,10 @@
 "A pin that the hardware switches high and low over and over, at a fixed frequency: for servos,
 motor drivers and dimming. How long it is high each time is set as a share, with duty:, or as a
-time, with pulse:."!
+time, with pulse:.
+
+Instance variables:
+    pin          The number or name of the pin.
+    frequency    How many pulses there are per second."!
 
 Object subclass: #PWM
     instanceVariableNames: 'pin frequency'!

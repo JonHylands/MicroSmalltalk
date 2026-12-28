@@ -156,7 +156,7 @@ handled. With a debugger connected, only errors that nobody handles stop in it.
     data shortAt: 1 bigEndian: true.                "a signed number of two bytes"
 
     "SPI: the select pin is low during a transfer, or during: aBlock"
-    spi := SPI sck: 12 mosi: 11 miso: 13 select: 10 frequency: 8000000 mode: 0.
+    spi := SPI sck: 12 mosi: 11 miso: 13 selectPin: 10 frequency: 8000000 mode: 0.
     spi read: 2 after: #[16r8F].
     spi write: #[1 2 3]; transfer: #[4 5].
 
@@ -392,7 +392,9 @@ Then open http://localhost:8001. `mstlink` goes on doing everything else it does
 **Browser.** Classes, categories and methods, as usual; the chunk format does not show.
 Accept (Ctrl-S) compiles the method. If that works, it goes into its class file and to
 the board, and otherwise nothing changes. Class definitions are edited the same way, and
-a new class gets its own file. Methods added to base classes go to a file such as
+a new class gets its own file. Methods written in C show what they do, from
+`tools/primitives.st`, and `<primitive>`. A class
+shows its comment, which is the `"comment"!` right in front of its definition in the file. Methods added to base classes go to a file such as
 `StringExtensions.st`. Senders are found by the look of the text. Files can still be
 edited elsewhere; the page follows. A class can only be deleted by deleting its file.
 

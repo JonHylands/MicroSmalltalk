@@ -1,4 +1,8 @@
-Encoder comment: 'A quadrature encoder, which tells how far something has turned and in which direction. It has two signals, a and b. The hardware counts every edge of both in the background, so none are missed.'!
+"A quadrature encoder, which tells how far something has turned and in which direction. It has two
+signals, a and b. The hardware counts every edge of both in the background, so none are missed.
+
+Instance variables:
+    pin    The pin of signal a. The hardware knows the encoder by this one."!
 
 Object subclass: #Encoder
     instanceVariableNames: 'pin'!

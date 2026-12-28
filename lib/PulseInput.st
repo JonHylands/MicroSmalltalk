@@ -1,4 +1,9 @@
-PulseInput comment: 'Measures the pulses that arrive at a pin, such as those of an RC receiver: how long it is high, and how often. The hardware does that in the background, to a microsecond.'!
+"Measures the pulses that arrive at a pin, such as those of an RC receiver: how long it is high,
+and how often. The hardware does that in the background, to a microsecond.
+
+Instance variables:
+    pin        The number or name of the pin.
+    timeout    After how many milliseconds without a pulse there is no signal any more."!
 
 Object subclass: #PulseInput
     instanceVariableNames: 'pin timeout'!

@@ -1,5 +1,8 @@
-"A digital input or output. A pin is a GPIO number, the chip's name for it, such as #B2, or a
-name from the table of the board, such as #led."!
+"A digital input or output.
+
+Instance variables:
+    number    A GPIO number, the chip's name for the pin, such as #B2, or a name from the table of
+              the board, such as #led."!
 
 Object subclass: #Pin
     instanceVariableNames: 'number'!

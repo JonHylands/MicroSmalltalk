@@ -1235,14 +1235,14 @@ static void test_hardware(void)
     expect(vm, "i hasDeviceAt: 104", "true");
     expect(vm, "1 to: 200 do: [:k | i read: 20 from: 104 register: 16]. (i read: 1 from: 104 register: 18) at: 1", "255");
 
-    expect_hw(vm, "s := SPI sck: 1 mosi: 2 miso: 3 select: 4", "a SPI", "pin 4 mode 3;pin 4 = 1;");
+    expect_hw(vm, "s := SPI sck: 1 mosi: 2 miso: 3 selectPin: 4", "a SPI", "pin 4 mode 3;pin 4 = 1;");
     expect_hw(vm, "s transfer: #[1 2 3]", "#[1 2 3]", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 01 02 03;pin 4 = 1;");
     expect_hw(vm, "s read: 2 after: #[159]", "#[0 0]", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 9f;spi 1 at 1000000 Hz, mode 0: 00 00;pin 4 = 1;");
     expect_hw(vm, "s during: [nil foo]", "!doesNotUnderstand", "pin 4 = 0;pin 4 = 1;");
     expect_hw(vm, "s write: 'A'. 0", "0", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 41;pin 4 = 1;");
-    expect_hw(vm, "(SPI sck: 1 mosi: 2 miso: nil select: nil frequency: 8000000 mode: 3) write: 'B'. 0", "0", "spi 1 at 8000000 Hz, mode 3: 42;");
-    expect(vm, "(SPI sck: 1 mosi: 2 miso: nil select: nil frequency: 8000000 mode: 4) write: 'B'", "!mode must be");
-    expect(vm, "(SPI sck: 60 mosi: 2 miso: nil select: nil) write: 'B'", "!cannot do SPI");
+    expect_hw(vm, "(SPI sck: 1 mosi: 2 miso: nil selectPin: nil frequency: 8000000 mode: 3) write: 'B'. 0", "0", "spi 1 at 8000000 Hz, mode 3: 42;");
+    expect(vm, "(SPI sck: 1 mosi: 2 miso: nil selectPin: nil frequency: 8000000 mode: 4) write: 'B'", "!mode must be");
+    expect(vm, "(SPI sck: 60 mosi: 2 miso: nil selectPin: nil) write: 'B'", "!cannot do SPI");
     expect(vm, "s write: nil", "!expected a ByteArray");
 
     expect_hw(vm, "u := UART tx: 0 rx: 1 baud: 9600", "an UART", "uart on 0 at 9600 baud;");

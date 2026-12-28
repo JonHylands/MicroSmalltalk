@@ -1,6 +1,10 @@
 "A string of WS2812 color LEDs on one pin. Set the colors with at:red:green:blue:, and then send
 show: until then, the LEDs do not change. Red, green and blue go from 0 to 255, which is very
-bright."!
+bright.
+
+Instance variables:
+    pin      The number or name of the pin.
+    bytes    The colors as they are sent: three bytes for each LED, green, red and blue."!
 
 Object subclass: #NeoPixel
     instanceVariableNames: 'pin bytes'!

@@ -1,0 +1,514 @@
+"What the methods do that are written in C, in src/prims.c. The browser shows this instead of
+their source. It is only for people: nothing here is compiled or goes to a board. Each method of
+the table in src/prims.c has to be here; tests/test_mstlink.py checks that."!
+
+!ProtoObject methodsFor: 'comparing'!
+== anObject
+    "Answer whether this is the very same object, not just an equal one."!
+
+identityHash
+    "Answer a number for this object that stays the same as long as it lives. Another object may
+    have the same one."! !
+
+!ProtoObject methodsFor: 'accessing'!
+class! !
+
+!ProtoObject methodsFor: 'system'!
+doesNotUnderstand: aMessage
+    "The VM sends this if a message is not understood. It signals MessageNotUnderstood. A class can
+    have its own, to do something else with aMessage."!
+
+become: anObject
+    "Exchange the two objects: everything that refers to one of them refers to the other from now
+    on. Classes, symbols, processes, integers and characters cannot do this."! !
+
+!Object methodsFor: 'comparing'!
+= anObject
+    "Answer whether the two are equal. Here that means the very same object; a class for which
+    something else counts has its own, and its own hash."!
+
+hash
+    "Answer a number that is the same for all objects that are equal."! !
+
+!Object methodsFor: 'accessing'!
+size
+    "Answer how many indexed elements there are, or 0 if this object has none."!
+
+at: index
+    "Answer the element at index. The first is 1. In a ByteArray it is a number from 0 to 255, and in
+    a String a Character."!
+
+at: index put: anObject
+    "Store anObject at index, and answer it. The first is 1."! !
+
+!Object methodsFor: 'converting'!
+-> anObject
+    "Answer an Association with the receiver as its key and anObject as its value."! !
+
+!Object methodsFor: 'printing'!
+printString
+    "Answer a String that describes the receiver, as the prompt shows it."! !
+
+!Object methodsFor: 'sending messages'!
+perform: aSymbol
+    "Send the message aSymbol, which takes no arguments, and answer its value."!
+
+perform: aSymbol with: anObject
+    "Send the message aSymbol with one argument, and answer its value."!
+
+perform: aSymbol with: first with: second
+    "Send the message aSymbol with two arguments, and answer its value."!
+
+perform: aSymbol with: first with: second with: third
+    "Send the message aSymbol with three arguments, and answer its value."!
+
+perform: aSymbol withArguments: anArray
+    "Send the message aSymbol with the elements of anArray as its arguments, and answer its value."! !
+
+!Object methodsFor: 'errors'!
+error: aString
+    "Signal an Error with aString as its description. If nobody handles it, the process stops."!
+
+halt
+    "Stop this process here and open it in the debugger. If no debugger is connected, this is an
+    error."! !
+
+!Behavior methodsFor: 'instance creation'!
+new
+    "Answer a new instance, with nil in its variables. It does not send initialize."!
+
+new: size
+    "Answer a new instance with size indexed elements. They are nil, 0 in a ByteArray, and the
+    character with the code 0 in a String."! !
+
+!Behavior methodsFor: 'methods'!
+canUnderstand: aSymbol
+    "Answer whether instances understand that message, by a method of this class or of a superclass."!
+
+compile: aString
+    "Compile the source of a method, and add it to this class or replace the old one. Answer its
+    selector."!
+
+>> aSymbol
+    "Answer the CompiledMethod of that name. It is an error if this class does not define it
+    itself."!
+
+selectors
+    "Answer an Array with the names of the methods that this class defines itself."!
+
+removeSelector: aSymbol
+    "Remove a method. It is an error if this class does not define it itself."! !
+
+!Class methodsFor: 'subclass creation'!
+subclass: aSymbol
+    "Make a class of that name, a subclass of this one, without instance variables of its own. If it
+    exists already, it keeps its variables and methods, and only its superclass changes."!
+
+subclass: aSymbol instanceVariableNames: aString
+    "Make a class of that name, a subclass of this one. aString has the names of its instance
+    variables, with spaces in between. If it exists already, it is changed, and so are its
+    instances: variables that are still there keep their values."! !
+
+!CompiledMethod methodsFor: 'accessing'!
+source
+    "Answer the text of this method, or nil if it is written in C or was built without source."! !
+
+!SmallInteger methodsFor: 'arithmetic'!
++ aNumber
+    "Integers go from -1073741824 to 1073741823. It is an error if the sum is outside of that; use
+    Floats for such numbers."!
+
+- aNumber!
+
+* aNumber!
+
+/ aNumber
+    "Answer an integer if the division comes out even, and otherwise a Float: there are no
+    Fractions."!
+
+// aNumber
+    "Divide and round down, also below 0: -7 // 2 is -4."!
+
+\\ aNumber
+    "Answer what is left over by //. It has the sign of aNumber: -7 \\ 2 is 1."!
+
+quo: anInteger
+    "Divide and round towards 0: -7 quo: 2 is -3."!
+
+rem: anInteger
+    "Answer what is left over by quo:. It has the sign of the receiver: -7 rem: 2 is -1."! !
+
+!SmallInteger methodsFor: 'comparing'!
+= anObject
+    "An integer and a Float are equal if they have the same value."!
+
+< aNumber!
+
+> aNumber!
+
+<= aNumber!
+
+>= aNumber! !
+
+!SmallInteger methodsFor: 'bits'!
+bitAnd: anInteger
+    "Answer the bits that are set in both numbers."!
+
+bitOr: anInteger
+    "Answer the bits that are set in at least one of the numbers."!
+
+bitXor: anInteger
+    "Answer the bits that are set in just one of the numbers."!
+
+bitShift: anInteger
+    "Move the bits to the left by that many places, or to the right if it is negative. It is an error
+    if the result is too large."! !
+
+!SmallInteger methodsFor: 'converting'!
+asFloat
+    "Answer the nearest Float. Those have about 7 digits, so a large integer loses its last ones."!
+
+asCharacter
+    "Answer the Character with this Unicode code."! !
+
+!SmallInteger methodsFor: 'printing'!
+printShowingDecimalPlaces: places
+    "Answer a String with that many digits after the point, from 0 to 9."! !
+
+!Float methodsFor: 'arithmetic'!
++ aNumber!
+
+- aNumber!
+
+* aNumber!
+
+/ aNumber!
+
+// aNumber
+    "Divide and round down, also below 0."!
+
+\\ aNumber
+    "Answer what is left over by //. It has the sign of aNumber."! !
+
+!Float methodsFor: 'comparing'!
+= anObject
+    "An integer and a Float are equal if they have the same value."!
+
+hash
+    "Answer the same number as an integer that is equal."!
+
+< aNumber!
+
+> aNumber!
+
+<= aNumber!
+
+>= aNumber! !
+
+!Float methodsFor: 'rounding'!
+truncated
+    "Answer the integer on the side of 0: 2 for 2.7, and -2 for -2.7."!
+
+floor
+    "Answer the next integer below: 2 for 2.7, and -3 for -2.7."!
+
+ceiling
+    "Answer the next integer above: 3 for 2.2, and -2 for -2.7."!
+
+rounded
+    "Answer the nearest integer. A half goes away from 0: 3 for 2.5, and -3 for -2.5."! !
+
+!Float methodsFor: 'mathematics'!
+sqrt
+    "Answer the square root. It is an error if the receiver is negative."!
+
+sin
+    "Answer the sine of an angle in radians."!
+
+cos
+    "Answer the cosine of an angle in radians."!
+
+tan
+    "Answer the tangent of an angle in radians."!
+
+arcSin
+    "Answer the angle, in radians, with this sine."!
+
+arcCos
+    "Answer the angle, in radians, with this cosine."!
+
+arcTan
+    "Answer the angle, in radians, with this tangent."!
+
+arcTan: x
+    "Answer the angle, in radians, to the point x, y, where the receiver is y. Unlike arcTan, this
+    can tell all directions apart: it goes from minus pi to pi."!
+
+exp
+    "Answer e to the power of the receiver."!
+
+ln
+    "Answer the natural logarithm. It is an error if the receiver is not above 0."!
+
+raisedTo: aNumber
+    "Answer the receiver to the power of aNumber."! !
+
+!Float methodsFor: 'printing'!
+printShowingDecimalPlaces: places
+    "Answer a String with that many digits after the point, from 0 to 9."! !
+
+!Character methodsFor: 'accessing'!
+value
+    "Answer the Unicode code of this character."! !
+
+!ArrayedCollection methodsFor: 'copying'!
+, aCollection
+    "Answer a new collection with the elements of the receiver, and then those of aCollection, which
+    has to be of a similar kind."!
+
+replaceFrom: start to: stop with: aCollection startingAt: first
+    "Copy elements from aCollection, from first on, into the receiver, from start to stop. The two can
+    be the same collection."! !
+
+!ByteArray methodsFor: 'comparing'!
+= anObject
+    "Answer whether anObject is a ByteArray with the same bytes."!
+
+hash
+    "Answer a number that is the same for all ByteArrays with the same bytes."! !
+
+!ByteArray methodsFor: 'searching'!
+indexOf: aByte from: start
+    "Answer where aByte is for the first time, not counting what is before start, or 0 if it is not
+    there."! !
+
+!ByteArray methodsFor: 'arithmetic'!
+sumFrom: start to: stop
+    "Answer the sum of the bytes from start to stop, such as for a checksum."! !
+
+!String methodsFor: 'comparing'!
+= anObject
+    "Answer whether anObject is a String with the same characters. A Symbol is never equal to a
+    String."!
+
+hash
+    "Answer a number that is the same for all Strings with the same characters."! !
+
+!String methodsFor: 'converting'!
+asNumber
+    "Answer the number that is written here, an integer or a Float, or nil if it is none. Spaces
+    around it do not matter."!
+
+asSymbol
+    "Answer the one Symbol with these characters."! !
+
+!Symbol methodsFor: 'converting'!
+asString
+    "Answer a String with the same characters, which can be changed."! !
+
+!BlockClosure methodsFor: 'evaluating'!
+value
+    "Evaluate this block, which takes no arguments, and answer the value of its last statement."!
+
+value: anObject
+    "Evaluate this block with one argument."!
+
+value: first value: second
+    "Evaluate this block with two arguments."!
+
+value: first value: second value: third
+    "Evaluate this block with three arguments."!
+
+value: first value: second value: third value: fourth
+    "Evaluate this block with four arguments."!
+
+valueWithArguments: anArray
+    "Evaluate this block with the elements of anArray as its arguments."! !
+
+!BlockClosure methodsFor: 'accessing'!
+numArgs
+    "Answer how many arguments this block takes."! !
+
+!BlockClosure methodsFor: 'scheduling'!
+newProcess
+    "Answer a process that will evaluate this block. It does not begin before resume is sent."! !
+
+!BlockClosure methodsFor: 'unwinding'!
+unwindTo: frame id: id with: anObject
+    "Go on with what ensure: or ifCurtailed: has interrupted. Only these two can send this."! !
+
+!TranscriptStream methodsFor: 'writing'!
+show: aString
+    "Write aString where the prompt is, and in the Transcript of the browser."! !
+
+!SystemDictionary methodsFor: 'memory'!
+garbageCollect
+    "Free the memory of all objects that nothing refers to any more. Answer how many bytes are free
+    then. This also happens by itself when memory runs out."!
+
+bytesFree
+    "Answer how many bytes are free now, not counting what a garbage collection would free."!
+
+objectCount
+    "Answer how many objects there are, with those that nothing refers to any more."! !
+
+!SystemDictionary methodsFor: 'time'!
+milliseconds
+    "Answer the time since the board started. It begins again at 0 after 12 days, so do not subtract
+    such times: use millisecondsSince:."!
+
+microseconds
+    "Answer the time since the board started. It begins again at 0 after 18 minutes."!
+
+wait: milliseconds
+    "Hold up the process that sends this for that time. Other processes run meanwhile."!
+
+waitForTick: period after: time
+    "Wait for the next of the ticks that are period milliseconds apart, one of which was at time.
+    Answer when it is. A Timer uses this to stay on time however long its block takes."! !
+
+!SystemDictionary methodsFor: 'board'!
+boardValueOf: aName
+    "Answer a String with what the table of this board has for aName, or nil. Board at: is easier to
+    use."!
+
+boardTable
+    "Answer the whole table of this board as a String."! !
+
+!SystemDictionary methodsFor: 'pins'!
+pin: aPin mode: mode
+    "Make aPin an input for mode 0, with a pull-up for 1 or a pull-down for 2, or an output for 3. Pin
+    is easier to use."!
+
+pin: aPin put: aBoolean
+    "Drive an output high for true, and low for false."!
+
+pinAt: aPin
+    "Answer whether there is a high level on aPin now."!
+
+neoPixels: aPin put: aByteArray
+    "Send colors to a string of WS2812 LEDs: three bytes for each, green, red and blue. See NeoPixel."!
+
+analogAt: aPin
+    "Measure the voltage on aPin, and answer it as the chip does: from 0 to 4095. See AnalogInput."!
+
+millivoltsAt: aPin
+    "Measure the voltage on aPin, and answer it in millivolts."! !
+
+!SystemDictionary methodsFor: 'pulses'!
+pwm: aPin frequency: hertz nanoseconds: width
+    "Have the hardware make pulses on aPin that are high for width nanoseconds, hertz times per
+    second. With a frequency of 0 they end, and the pin stays low. See PWM."!
+
+pulsesOn: aPin from: shortest to: longest
+    "Have the hardware measure the pulses that arrive at aPin. Those that are shorter or longer than
+    this, in microseconds, are ignored. See PulseInput."!
+
+pulseAt: aPin within: milliseconds
+    "Answer how long the last pulse on aPin was high, in microseconds, or nil if it is longer ago than
+    that. pulsesOn:from:to: comes first."!
+
+pulsePeriodAt: aPin within: milliseconds
+    "Answer the time between the last two pulses on aPin, in microseconds, or nil if the last is
+    longer ago than that."!
+
+encoderOn: aPin and: anotherPin
+    "Have the hardware count the edges of a quadrature encoder on these two pins, from 0 on. See
+    Encoder."!
+
+encoderAt: aPin
+    "Answer the count of the encoder that has aPin as its first pin."!
+
+encoderAt: aPin put: anInteger
+    "Have the encoder that has aPin as its first pin go on counting from anInteger."! !
+
+!SystemDictionary methodsFor: 'buses'!
+i2c: connection hasDeviceAt: address
+    "Answer whether a device on an I2C bus answers to address. connection is an Array with the clock
+    pin, the data pin and the frequency. See I2C."!
+
+i2c: connection address: address register: register write: bytes read: count
+    "Send bytes to the I2C device at address, and then answer count bytes from it. register is sent
+    first. It can be nil, and so can bytes. See I2C."!
+
+spi: connection send: bytes receive: aBoolean
+    "Send bytes to an SPI device. If aBoolean is true, answer those that it sends at the same time. A
+    number instead of bytes sends that many zeros, and 0 only sets up the bus. connection is an Array
+    with the clock, output and input pins, the frequency and the mode. See SPI."!
+
+uartOpen: connection signal: aSemaphore
+    "Open a serial port, and answer its number. aSemaphore is signaled whenever something arrives.
+    connection is an Array with the pins to send and to receive on, the baud rate, and the direction
+    pin or nil. See UART."!
+
+uartClose: port
+    "Stop using a serial port and its pins."!
+
+uart: port write: bytes from: start
+    "Put bytes, from start on, into the buffer of a serial port, as far as there is room. Answer how
+    many it was. This does not wait."!
+
+uart: port read: count
+    "Answer a ByteArray with what has arrived at a serial port, but at most count bytes. This does not
+    wait."!
+
+uartNext: port
+    "Answer the next byte that has arrived at a serial port, or nil if there is none. This does not
+    wait."!
+
+uartAvailable: port
+    "Answer how many bytes have arrived at a serial port and were not read yet."! !
+
+!Process methodsFor: 'controlling'!
+resume
+    "Let this process run, if it is new, suspended or halted. One that has stopped at an error cannot
+    go on."!
+
+suspend
+    "Hold up this process until resume is sent. If it waits for something, it goes on waiting, and
+    stays put when that is over."!
+
+terminate
+    "End this process. Its ensure: blocks still run. The prompt cannot be terminated."!
+
+priority: anInteger
+    "Set how important this process is, from 1 to 100. One with a higher number runs first."! !
+
+!Process methodsFor: 'accessing'!
+state
+    "Answer what this process does now: #new, #running, #ready, #sleeping, #waiting, #suspended,
+    #halted, #terminating, #terminated, #failed, or #idle for the prompt."! !
+
+!ProcessorScheduler methodsFor: 'processes'!
+activeProcess
+    "Answer the process that is running, which is the one that sends this."!
+
+processes
+    "Answer an Array with all processes that have not ended."!
+
+yield
+    "Let other processes of the same priority run first, if any are ready."! !
+
+!Semaphore methodsFor: 'waiting'!
+wait
+    "Hold up the process that sends this until another process sends signal. If there was a signal for
+    which nobody has waited yet, go on at once."!
+
+signal
+    "Let the process that has waited longest go on. If none waits, the next wait goes on at once."! !
+
+!Exception methodsFor: 'private'!
+findHandler
+    "Answer what signal needs to know about the nearest on:do: that handles this exception, or nil if
+    there is none. Only signal can send this."!
+
+leaveTo: frame id: id with: anObject
+    "Leave everything up to an earlier method, which answers anObject. The ensure: blocks on the way
+    run first."!
+
+retryAt: frame id: id with: aBlock
+    "Leave everything up to an on:do:, and evaluate it again: with aBlock, or with its own block if
+    aBlock is nil."!
+
+failWith: aString
+    "Stop this process with an error that nobody can handle any more."! !

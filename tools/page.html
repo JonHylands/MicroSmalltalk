@@ -300,9 +300,9 @@ function loadEditor(again) {
     text = newMethodText;
     $('category').value = now.category || unfiled;
   } else if (now.mode === 'new class') {
-    text = "Object subclass: #NameOfClass\n    instanceVariableNames: ''";
+    text = "\"What it is for, and what its instance variables hold\"\n\nObject subclass: #NameOfClass\n    instanceVariableNames: ''";
   } else if (k) {
-    text = k.super + ' subclass: #' + k.name + "\n    instanceVariableNames: '" + k.vars + "'";
+    text = (k.comment ? '"' + k.comment + '"\n\n' : '') + k.super + ' subclass: #' + k.name + "\n    instanceVariableNames: '" + k.vars + "'";
     where = origin(k.file);
   }
   const isMethod = now.mode === 'method' || now.mode === 'new method';

@@ -1,5 +1,9 @@
 "A serial port. What arrives is kept until it is read. Reading waits if there is nothing, and
-writing if there is too much; other processes run meanwhile."!
+writing if there is too much; other processes run meanwhile.
+
+Instance variables:
+    port       The number by which the firmware knows the open port, or nil once it is closed.
+    arrived    A Semaphore, which the hardware signals when there is something new to read."!
 
 Object subclass: #UART
     instanceVariableNames: 'port arrived'!

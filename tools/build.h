@@ -11,7 +11,12 @@ typedef struct {
     char cls[64], super[64], vars[MAX_NAMES];
     size_t file;       /* index of its SourceFile */
     size_t start, end; /* where the definition is in there */
+    char *comment;     /* what is in the "comment" right before it, or NULL */
+    size_t comment_start; /* where that begins; start if there is none */
 } ClassDef;
+
+/* X comment: 'text', for classes that the VM makes itself */
+typedef struct { char cls[64]; char *text; } ClassComment;
 
 typedef struct { char name[64]; size_t file; } Global;
 
@@ -32,8 +37,9 @@ typedef struct {
     SourceFile *files;
     ClassDef *classes; /* superclasses first, after build_compile */
     Global *globals;
+    ClassComment *comments;
     BuiltMethod *methods;
-    size_t nfiles, nclasses, nglobals, nmethods;
+    size_t nfiles, nclasses, nglobals, nmethods, ncomments;
     char error[400];
 } Builder;
 

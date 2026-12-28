@@ -2,7 +2,10 @@
 pins will do. The wires need pull-up resistors, which most sensor boards have.
 
 Nothing else runs during a transfer. If a device does not answer, or the wires do not work,
-that is a DeviceError."!
+that is a DeviceError.
+
+Instance variables:
+    connection    An Array with the clock pin, the data pin and the frequency in hertz."!
 
 Object subclass: #I2C
     instanceVariableNames: 'connection'!

@@ -1,4 +1,10 @@
-Led comment: 'The light on the board: the pin led in its table, or else the color LED neopixel, which may get its power from the pin neopixelPower.'!
+"The light on the board: the pin led in its table, or else the color LED neopixel, which may get
+its power from the pin neopixelPower.
+
+Instance variables:
+    pin      The Pin of a plain light, or nil if the board has a color LED.
+    pixel    The NeoPixel of a color LED, or nil if the board has a plain light.
+    isOn     Whether the light is on."!
 
 Object subclass: #Led
     instanceVariableNames: 'pin pixel isOn'!

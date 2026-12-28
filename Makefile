@@ -30,7 +30,7 @@ build/lib.st: $(LIB) Makefile
 	@mkdir -p build
 	@cat $(LIB) > $@
 
-build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c tools/web.h tools/page.html build/lib.st build/base_image.c $(HEADERS) Makefile
+build/mstlink: $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c tools/web.h tools/page.html tools/primitives.st build/lib.st build/base_image.c $(HEADERS) Makefile
 	$(CC) $(WARN) -O2 -g $(CORE) $(HAL) $(HOST) tools/mstlink.c tools/web.c build/base_image.c -o $@ -lm
 
 build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)

@@ -922,6 +922,7 @@ static bool collect(bool *changed_files)
     extern const char name[]
 INCLUDE_FILE(page_text, "tools/page.html");
 INCLUDE_FILE(lib_text, "build/lib.st");
+INCLUDE_FILE(primitives_text, "tools/primitives.st"); /* what the methods written in C do */
 
 static uint32_t debug_until, debug_told; /* the page's wish, and when the board last heard of it */
 static bool debugging;
@@ -945,9 +946,10 @@ static void add_field(Text *t, const char *name, const char *s) /* the first fie
     add_json(t, s, strlen(s));
 }
 
-static void add_class_json(Text *t, const char *name, const char *super, const char *vars, const char *file)
+static void add_class_json(Text *t, const char *name, const char *super, const char *vars, const char *comment, const char *file)
 {
     add_field(t, "name", name);
+    add_field(t, "comment", comment ? comment : "");
     add_field(t, "super", super);
     add_field(t, "vars", vars);
     add_field(t, "file", file);
@@ -1047,13 +1049,32 @@ static void add_devices(Text *t)
     append(t, "]", 1);
 }
 
-/* The firmware's classes and methods. Images have no categories, so those come from the class files. */
+/* Whether source begins with the name of this method: at: index put: anObject is at:put: */
+static bool is_source_of(const char *source, const char *selector)
+{
+    bool keywords = strchr(selector, ':');
+    for (const char *s = source;; ) {
+        size_t n = strcspn(s, " \n");
+        if (strncmp(s, selector, n)) return false;
+        selector += n;
+        if (!*selector) return true;
+        if (!keywords || s[n] != ' ') return false;
+        s += n + 1;
+        s += strcspn(s, " \n"); /* the argument */
+        if (*s++ != ' ') return false;
+    }
+}
+
+/* The firmware's classes and methods. Images have no categories, so those come from the class files.
+ * Methods written in C have no source either, but a description. */
 typedef struct { Text classes, methods; } Listing;
 static void list_firmware(VM *vm, void *ctx)
 {
     Listing *l = ctx;
     Builder lib = {0};
+    Builder in_c = {0};
     if (!build_add(&lib, "lib", lib_text, strlen(lib_text))) vm_error(vm, "%s", lib.error);
+    if (!build_add(&in_c, "primitives", primitives_text, strlen(primitives_text))) vm_error(vm, "%s", in_c.error);
     for (oop o = om_next(vm, OOP_NONE); o != OOP_NONE; o = om_next(vm, o)) {
         if (!is_class(vm, o)) continue;
         bool meta = class_of(vm, o) == vm->cls[C_Metaclass];
@@ -1068,7 +1089,10 @@ static void list_firmware(VM *vm, void *ctx)
                 k += (size_t)snprintf(vars + k, sizeof vars - k, "%s%.*s", i ? " " : "", (int)om_size(vm, v), (const char *)om_bytes(vm, v));
             }
             if (super != OOP_NIL) class_name(vm, super, super_name, sizeof super_name);
-            add_class_json(&l->classes, name, super_name, vars, "");
+            const char *comment = NULL;
+            for (size_t c = 0; c < lib.nclasses; c++) if (!strcmp(lib.classes[c].cls, name)) comment = lib.classes[c].comment;
+            for (size_t c = 0; c < lib.ncomments; c++) if (!strcmp(lib.comments[c].cls, name)) comment = lib.comments[c].text;
+            add_class_json(&l->classes, name, super_name, vars, comment, "");
         }
         for (uint32_t i = 1; dict != OOP_NIL && i + 1 < om_size(vm, dict); i += 2) {
             if (om_get(vm, dict, i) == OOP_NIL) continue;
@@ -1081,11 +1105,24 @@ static void list_firmware(VM *vm, void *ctx)
                 const BuiltMethod *m = &lib.methods[k];
                 if (m->meta == meta && !strcmp(m->class_name, name) && !strcmp(m->source, src)) category = m->category;
             }
+            for (size_t k = 0; source == OOP_NIL && k < in_c.nmethods; k++) {
+                const BuiltMethod *m = &in_c.methods[k];
+                if (m->meta != meta || strcmp(m->class_name, name) || !is_source_of(m->source, sel)) continue;
+                /* This does not compile, so nobody can replace the method with its description. */
+                static const char mark[] = "\n\n    <primitive>";
+                size_t size = strlen(m->source) + sizeof mark;
+                free(src);
+                src = must(malloc(size));
+                snprintf(src, size, "%s%s", m->source, mark);
+                category = m->category;
+                break;
+            }
             add_method_json(&l->methods, name, meta, category, sel, src, "");
             free(src);
         }
     }
     build_free(&lib);
+    build_free(&in_c);
 }
 
 static void end_list(Text *t) { if (t->n) t->s[--t->n] = 0; } /* the last comma */
@@ -1109,7 +1146,7 @@ static void web_code(const WebRequest *r)
         char sel[256];
         for (size_t i = 0; i < p.b.nclasses; i++) {
             const ClassDef *c = &p.b.classes[i];
-            add_class_json(&own.classes, c->cls, c->super, c->vars, p.b.files[c->file].name);
+            add_class_json(&own.classes, c->cls, c->super, c->vars, c->comment, p.b.files[c->file].name);
         }
         for (size_t i = 0; i < p.b.nmethods; i++) {
             const BuiltMethod *m = &p.b.methods[i];
@@ -1226,12 +1263,23 @@ static void web_class(const WebRequest *r)
     Edit e = {0};
     size_t n = strlen(r->body);
     while (n && (blank(r->body[n - 1]) || r->body[n - 1] == '.')) n--;
-    char *quoted, *text = must(strndup(r->body, n));
+    /* A comment in front is a chunk of its own in the file. */
+    const char *body = r->body, *end = r->body + n, *rest;
+    while (body < end && blank(*body)) body++;
+    const char *close = *body == '"' ? strchr(body + 1, '"') : NULL;
+    rest = close && close < end ? close + 1 : body;
+    char *quoted, *text, *about = must(chunk_quote(body, (size_t)(rest - body)));
+    bool comment = rest > body;
+    while (rest < end && blank(*rest)) rest++;
+    char *definition = must(chunk_quote(rest, (size_t)(end - rest)));
+    if (asprintf(&text, "%s%s%s", about, comment ? "!\n\n" : "", definition) < 0) must(NULL);
     if (asprintf(&quoted, "%s!", text) < 0) must(NULL);
+    free(about);
+    free(definition);
     if (!open_project(&p)) {
         web_error(r, problem);
     } else {
-        if (strchr(text, '!') || !build_add(&b, "definition", quoted, strlen(quoted)) || b.nclasses != 1 || b.nmethods) {
+        if (!build_add(&b, "definition", quoted, strlen(quoted)) || b.nclasses != 1 || b.nmethods) {
             web_error(r, b.error[0] ? b.error : "This is not a class definition: Object subclass: #Name instanceVariableNames: 'a b'");
         } else {
             const ClassDef *c = &b.classes[0], *old = NULL;
@@ -1239,7 +1287,7 @@ static void web_class(const WebRequest *r)
             if (old) {
                 const SourceFile *f = &p.b.files[old->file];
                 e.path = must(strdup(f->name));
-                if (asprintf(&e.text, "%.*s%s%s", (int)old->start, f->text, text, f->text + old->end) < 0) must(NULL);
+                if (asprintf(&e.text, "%.*s%s%s", (int)old->comment_start, f->text, text, f->text + old->end) < 0) must(NULL);
                 web_commit(r, &e, c->cls);
             } else if (idict_get(p.vm, p.vm->globals, intern_z(p.vm, c->cls)) != OOP_NONE) {
                 web_error(r, "There is something else with this name already.");

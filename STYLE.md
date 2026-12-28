@@ -27,10 +27,19 @@ this yet.
 
 ## Comments
 
-- A method that is not obvious starts with a comment that says what it accomplishes.
-- It begins with a verb: "Answer the count", "Set the pulse", "Switch the light off".
-- A method that hands its work to a primitive always has a comment, because the code does not show what
-  happens. It says what the arguments are and in which units, what is answered, and what can go wrong.
+**Programmer intention is everything.** Whoever reads a method should see what it is meant to do.
+
+- If one or two lines of code show exactly what a method does, or its name describes it perfectly, it does
+  not need a comment. If it is not clear, it has one, at the top.
+- The same goes for complex code inside a method. If it is not obvious what the code does, a comment
+  says why it does that. Raw numbers need this most often, unless they get a name.
+- A method that hands its work to a primitive is rarely clear, because the code does not show what
+  happens. Its comment says what the arguments are and in which units, what is answered, and what can
+  go wrong. The primitives themselves are described in `tools/primitives.st`, for the browser.
+- The comment at the top begins with a verb: "Answer the count", "Set the pulse", "Switch the light off".
+- A class has a comment, right in front of its definition: what it is for, how to use it, and then
+  what each instance variable holds, with its unit, and when it is nil. Leave that out only if the
+  names say it all.
 - If a comment has to explain each line, better names can usually replace it.
 
 ## Names
@@ -38,6 +47,9 @@ this yet.
 - A class name says what the class is for in this program: `ForwarderQueue`, not `LineQueue`, which only
   says what it is, and not `Mailbox`, which could be anything.
 - A method name says what about: `hasDeviceAt:`, not `isThere:`, which leaves open what is there.
+- A variable name says what the variable holds: `selectPin` for a Pin, and `isSelected` for a Boolean, not
+  `select` and `selected`.
+- A name that means something else to every Smalltalker is taken: `select`, `collect`, `do`, `value`.
 - A number with a meaning gets a name. Used once, right beside its name, as in
   `firmwareVersion: 2`, that is enough. Otherwise a method answers it.
 - An address or register number appears only in the class that owns it, in the getter and setter of

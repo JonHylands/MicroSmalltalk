@@ -145,7 +145,7 @@ static bool methods_header(const char *s, BuiltMethod *m)
 
 static bool class_definition(Builder *b, const SourceFile *f, const Chunk *c, const char *super, const char *s)
 {
-    ClassDef d = {.file = (size_t)(f - b->files), .start = c->start, .end = c->end};
+    ClassDef d = {.file = (size_t)(f - b->files), .start = c->start, .end = c->end, .comment_start = c->start};
     Tok t = next_tok(&s);
     if (t.kind != TOK_SYMBOL) return fail(b, "%s: line %d: subclass: needs a #Name", f->name, c->line);
     snprintf(d.super, sizeof d.super, "%.63s", super);
@@ -170,6 +170,32 @@ static bool class_definition(Builder *b, const SourceFile *f, const Chunk *c, co
     return true;
 }
 
+/* What is between the quotes, if s begins with a comment; it ends at *end. Free it. */
+static char *leading_comment(const char *s, const char **end)
+{
+    const char *close = *s == '"' ? strchr(s + 1, '"') : NULL;
+    if (!close) return NULL;
+    *end = close + 1;
+    return check_alloc(strndup(s + 1, (size_t)(close - s - 1)));
+}
+
+/* X comment: 'text', which may be longer than a Tok can hold */
+static void class_comment(Builder *b, const char *cls, const char *s)
+{
+    ClassComment c;
+    snprintf(c.cls, sizeof c.cls, "%.63s", cls);
+    s += strcspn(s, "'");
+    s += *s != 0;
+    char *to = c.text = check_alloc(malloc(strlen(s) + 1));
+    for (; *s && (*s != '\'' || s[1] == '\''); s++) {
+        s += *s == '\'';
+        *to++ = *s;
+    }
+    *to = 0;
+    b->comments = check_alloc(realloc(b->comments, (b->ncomments + 1) * sizeof c));
+    b->comments[b->ncomments++] = c;
+}
+
 /* Any chunk that is not about methods */
 static bool definition(Builder *b, const SourceFile *f, const Chunk *c)
 {
@@ -180,7 +206,7 @@ static bool definition(Builder *b, const SourceFile *f, const Chunk *c)
     Tok first = next_tok(&s), second = next_tok(&s);
     if (first.kind == TOK_END) return true; /* only a comment */
     if (first.kind == TOK_NAME && is_word(&second, TOK_KEYWORD, "subclass:")) return class_definition(b, f, c, first.text, s);
-    if (first.kind == TOK_NAME && is_word(&second, TOK_KEYWORD, "comment:")) return true;
+    if (first.kind == TOK_NAME && is_word(&second, TOK_KEYWORD, "comment:")) { class_comment(b, first.text, s); return true; }
     if (is_word(&first, TOK_NAME, "Smalltalk") && is_word(&second, TOK_KEYWORD, "at:")) {
         Tok name = next_tok(&s), put = next_tok(&s), nil = next_tok(&s), end = next_tok(&s);
         if (name.kind == TOK_SYMBOL && !name.too_long && is_word(&put, TOK_KEYWORD, "put:") && is_word(&nil, TOK_NAME, "nil") && end.kind == TOK_END) {
@@ -202,13 +228,33 @@ static bool parse_file(Builder *b, size_t index)
     int line = 1;
     Chunk c;
     bool ok;
+    char *comment = NULL; /* the chunk before, if it was just that */
+    size_t comment_start = 0;
     while (read_chunk(b, f, &p, &line, &c, &ok)) {
         if (!c.quoted) {
+            const char *rest = c.text;
+            char *own = leading_comment(c.text, &rest);
+            size_t classes = b->nclasses;
             ok = definition(b, f, &c);
+            if (own) {
+                free(comment);
+                comment = own;
+                comment_start = c.start;
+            }
+            bool only_comment = own && !*rest;
+            if (ok && b->nclasses > classes && comment) {
+                ClassDef *d = &b->classes[b->nclasses - 1];
+                d->comment = comment;
+                d->comment_start = comment_start;
+                comment = NULL;
+            }
+            if (!only_comment) { free(comment); comment = NULL; }
             free(c.text);
-            if (!ok) return false;
+            if (!ok) { free(comment); return false; }
             continue;
         }
+        free(comment);
+        comment = NULL;
         free(c.text);
         BuiltMethod m = {.file = index, .section = c.start};
         size_t first = b->nmethods;
@@ -229,6 +275,7 @@ static bool parse_file(Builder *b, size_t index)
         if (!ok) return false;
         for (size_t i = first; i < b->nmethods; i++) b->methods[i].section_end = (size_t)(p - f->text);
     }
+    free(comment);
     return ok;
 }
 
@@ -251,7 +298,10 @@ void build_free(Builder *b)
         free(b->files[i].text);
     }
     for (size_t i = 0; i < b->nmethods; i++) free(b->methods[i].source);
+    for (size_t i = 0; i < b->nclasses; i++) free(b->classes[i].comment);
+    for (size_t i = 0; i < b->ncomments; i++) free(b->comments[i].text);
     free(b->files);
+    free(b->comments);
     free(b->classes);
     free(b->globals);
     free(b->methods);

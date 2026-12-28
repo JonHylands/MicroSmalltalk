@@ -118,17 +118,17 @@ for tx, rx in uart:
     check("u close. u next", lambda g: "not open" in g, "closed")
 
 for sck, mosi, miso in spi:
-    check(f"(SPI sck: {sck} mosi: {mosi} miso: {miso} select: nil frequency: 1000000 mode: 2) transfer: #[1 2 3]", "#[1 2 3]", "SPI, the first use in mode 2")
+    check(f"(SPI sck: {sck} mosi: {mosi} miso: {miso} selectPin: nil frequency: 1000000 mode: 2) transfer: #[1 2 3]", "#[1 2 3]", "SPI, the first use in mode 2")
     for hz in (400000 if stm else 100000, 1000000, 10000000):
         for mode in range(4):
-            check(f"s := SPI sck: {sck} mosi: {mosi} miso: {miso} select: nil frequency: {hz} mode: {mode}. s transfer: #[1 2 128 255 0 85]", "#[1 2 128 255 0 85]", f"SPI at {hz}, mode {mode}")
+            check(f"s := SPI sck: {sck} mosi: {mosi} miso: {miso} selectPin: nil frequency: {hz} mode: {mode}. s transfer: #[1 2 128 255 0 85]", "#[1 2 128 255 0 85]", f"SPI at {hz}, mode {mode}")
     if stm:  # its slowest is 328 kHz on these pins
-        check(f"(SPI sck: {sck} mosi: {mosi} miso: {miso} select: nil frequency: 100000 mode: 0) read: 1", lambda g: "too low" in g, "SPI too slow for the chip")
+        check(f"(SPI sck: {sck} mosi: {mosi} miso: {miso} selectPin: nil frequency: 100000 mode: 0) read: 1", lambda g: "too low" in g, "SPI too slow for the chip")
     check("d := ByteArray new: 5000. 1 to: 5000 do: [:k | d at: k put: k * 7 \\\\ 256]. (s transfer: d) = d", "true", "SPI, 5000 bytes")
     check("s read: 3", "#[0 0 0]", "SPI read")
     # Devices with different modes on one bus: no wrong bytes, and the clock is at its idle level when a device is selected
     chip, line = ("#C0", "5") if stm else ("4", "6")
-    b.ask(f"all := #(0 1 2 3) collect: [:mode | SPI sck: {sck} mosi: {mosi} miso: {miso} select: {chip} frequency: 1000000 mode: mode]. bad := 0")
+    b.ask(f"all := #(0 1 2 3) collect: [:mode | SPI sck: {sck} mosi: {mosi} miso: {miso} selectPin: {chip} frequency: 1000000 mode: mode]. bad := 0")
     check("all do: [:x | all do: [:y | x transfer: #[17 34 51]. (y transfer: #[1 2 3 4]) = #[1 2 3 4] ifFalse: [bad := bad + 1]]]. bad", "0", "SPI, wrong bytes after changing the mode")
     check(f"all do: [:x | 1 to: 4 do: [:k | x transfer: #[17 34 51]. ((all at: k) during: [Smalltalk pinAt: {line}]) = (k > 2) ifFalse: [bad := bad + 1]]]. bad", "0", "SPI, wrong clock level when selected")
     check("t := Smalltalk microseconds. s write: d. Smalltalk microseconds - t", lambda g: g.isdigit() and int(g) < 20000, "SPI, 5000 bytes at 10 MHz, in us")
