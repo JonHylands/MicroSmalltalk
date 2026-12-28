@@ -1,6 +1,6 @@
 # Micro Smalltalk for the STM32F405. Needs gcc-arm-none-eabi, and dfu-util.
 #   make                 build
-#   make flash           ... and put it on a board (see README.md about the bootloader)
+#   make flash           ... and put it on a board (see docs/stm32f405.md about the bootloader)
 #   make flash-bundle BUNDLE=../../build/blink.img
 #   make erase-bundle
 #   make flash-board BOARD=WeActF405      the table with its pins, see ../../boards
