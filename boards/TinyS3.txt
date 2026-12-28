@@ -1,0 +1,5 @@
+# Unexpected Maker TinyS3
+name = TinyS3
+neopixel = 18
+neopixelPower = 17
+button = 0              # BOOT

@@ -6,6 +6,7 @@
 #include "hal.h"
 #include "i2c.h"
 #include "vm.h"
+#include "table.h"
 
 #include <math.h>
 #include <string.h>
@@ -554,7 +555,7 @@ PRIM(p_objectCount) { (void)args; ANSWER(int_oop((int32_t)vm->ot_live)); }
 static bool pin_arg(VM *vm, oop o, uint32_t *pin)
 {
     if (is_obj(o) && om_format(vm, o) == FMT_BYTES) {
-        if (!hal_pin_named((const char *)om_bytes(vm, o), om_size(vm, o), pin)) FAIL("there is no pin of that name");
+        if (!board_pin((const char *)om_bytes(vm, o), om_size(vm, o), pin)) FAIL("there is no pin of that name");
         return true;
     }
     if (!is_int(o) || oop_int(o) < 0) FAIL("pin must be a number, or a name such as #B2");
@@ -563,6 +564,20 @@ static bool pin_arg(VM *vm, oop o, uint32_t *pin)
 }
 #define NO_PIN "there is no such pin, or it is needed by the system"
 
+PRIM(p_boardValue) /* a String, or nil */
+{
+    size_t n;
+    if (!is_obj(args[1]) || om_format(vm, args[1]) != FMT_BYTES) FAIL("expected a name");
+    const char *value = board_value((const char *)om_bytes(vm, args[1]), om_size(vm, args[1]), &n);
+    ANSWER(value ? new_string(vm, C_String, value, (uint32_t)n) : OOP_NIL);
+}
+PRIM(p_boardTable)
+{
+    size_t n;
+    (void)args;
+    const char *text = board_text(&n);
+    ANSWER(new_string(vm, C_String, text, (uint32_t)n));
+}
 PRIM(p_pinMode)
 {
     uint32_t pin;
@@ -1003,6 +1018,8 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_BlockClosure, "numArgs", p_numArgs},
     {C_TranscriptStream, "show:", p_show},
     {C_SystemDictionary, "garbageCollect", p_garbageCollect},
+    {C_SystemDictionary, "boardValueOf:", p_boardValue},
+    {C_SystemDictionary, "boardTable", p_boardTable},
     {C_SystemDictionary, "pin:mode:", p_pinMode},
     {C_SystemDictionary, "pin:put:", p_pinPut},
     {C_SystemDictionary, "pinAt:", p_pinAt},

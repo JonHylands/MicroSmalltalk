@@ -3,11 +3,13 @@
 #ifndef BOARD_H
 #define BOARD_H
 
+#include "table.h"
 #include "port.h"
 #include "stm32f4xx.h"
 
 #define BUNDLE ((const uint32_t *)0x08080000) /* sectors 8 to 11, see the linker script */
 #define BUNDLE_SIZE (512 * 1024)
+#define BOARD_TABLE ((const void *)0x08060000) /* sector 7 */
 
 /* start.c */
 _Noreturn void restart(void);

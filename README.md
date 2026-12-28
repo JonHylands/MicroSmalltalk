@@ -227,6 +227,28 @@ On Linux, `mst -v` shows what these would do; serial ports and SPI send everythi
 back, and there is one pretend I2C device, at 16r68 on SCL 8 and SDA 9.
 `tests/buses_on_board.py` tests all of it on a board.
 
+## Boards
+
+An application image runs on any chip. What differs from board to board is in a table in
+flash, apart from the firmware and the application, so it stays when those are replaced:
+
+    # Unexpected Maker TinyS3
+    name = TinyS3
+    neopixel = 18
+    neopixelPower = 17
+    button = 0              # BOOT
+
+The names in it can be used wherever a pin is needed, `Pin output: #led`, and `Board at: #id`
+answers the value of any of them, whatever it is for. The chip's own names, like `#B2`, come first: a table
+cannot change them. `Board show` prints the table, and `Led new` is the light of the board, of either kind.
+
+- `boards/` has the tables of some boards. Add what you connect in a file of your own: the
+  names in it are added to those of the board, or replace them, and `name =` takes one away.
+- `button`: if this pin is low during a reset, or high if there is `buttonPressed = high`,
+  the board starts without the application.
+- Without a table everything works but these names.
+- `mst -t` uses a table on Linux. `mstc -t -o file tables...` makes one.
+
 ## ESP32-S3
 
 Needs ESP-IDF 5.5 and a board with 2 MB of flash and 2 MB of PSRAM or more.
@@ -236,6 +258,8 @@ Tried on a TinyS3 so far.
     cd ports/esp32
     idf.py build flash                    # chips with quad PSRAM: 2 MB, and the TinyS3
     esptool.py write_flash 0x110000 ../../build/blink.img   # an application
+    ../../build/mstc -t -o /tmp/board.bin ../../boards/TinyS3.txt
+    esptool.py write_flash 0x1F0000 /tmp/board.bin          # the table of the board
 
 Boards with octal PSRAM (usually 8 MB or more) need another build:
 
@@ -246,7 +270,7 @@ If the board runs something else that has taken over USB, hold BOOT and press RE
 first. The prompt is on the chip's own USB port (GPIO 19 and 20): connect with
 `build/mstlink` or any serial terminal. Applications stay in flash across firmware updates, but have to be
 rebuilt for the new firmware. Hold BOOT just after a reset to start without
-the application; that also happens after a crash.
+the application, or another button if the table has one; that also happens after a crash.
 
     led := Pin output: 4. led high; toggle.
     light := NeoPixel pin: 18. light red: 20 green: 0 blue: 0; off.
@@ -273,7 +297,8 @@ a WeAct Core Board so far. Needs `gcc-arm-none-eabi` with newlib, and `dfu-util`
     cd ports/stm32
     make flash                                      # boards with an 8 MHz crystal
     make flash HSE_MHZ=12                           # Adafruit Feather, pyboard 1.1; not tried
-    make flash-bundle BUNDLE=../../build/led.img    # an application (`make` in the main folder builds it)
+    make flash-bundle BUNDLE=../../build/blink.img  # an application (`make` in the main folder builds it)
+    make flash-board BOARD=WeActF405                # the table of the board; MORE=file adds yours
     make erase-bundle
 
 The first time, get the board into its bootloader: hold BOOT0, and press RESET. After that
@@ -282,8 +307,9 @@ The first time, get the board into its bootloader: hold BOOT0, and press RESET. 
 `HSE_MHZ`, run `make clean` first.
 
 Pins have names, `Pin output: #B2`, or numbers, 16 per port, so that is 18. A11 and A12 are
-USB, and A13 and A14 are kept for a debug probe. Hold KEY (C13) during a reset to
-start without the application. That also happens after a crash; press Ctrl-B to read why.
+USB, and A13 and A14 are kept for a debug probe. With the table of the WeAct
+board, hold KEY during a reset to start without the application. That also happens after a
+crash; press Ctrl-B to read why.
 
 There is no RTOS. Smalltalk is the main program, and everything about USB happens in
 interrupts. The 64 KB of memory that only the processor can reach (CCM) hold the C stack,
@@ -434,8 +460,9 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
 | `tools/mstlink.c` | Keeping a running board up to date, and its terminal (host only) |
 | `lib/` | The base classes, in Smalltalk |
 | `examples/legs/` | A small application |
-| `examples/blink/` | Blinks the LED of a TinyS3 |
+| `examples/blink/` | Blinks the light of a board with a table |
 | `src/i2c.c` | I2C, by switching pins |
+| `src/table.c` | The table of the board |
 | `ports/port.c` | The prompt and starting up, the same for all boards |
 | `ports/esp32/` | The ESP32-S3 port, an ESP-IDF project |
 | `ports/stm32/` | The STM32F405 port. `third_party` has the parts of TinyUSB 0.18 and of ST's and ARM's CMSIS headers that it needs, with their licenses |

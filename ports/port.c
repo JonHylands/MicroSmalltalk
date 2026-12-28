@@ -1,4 +1,5 @@
 #include "port.h"
+#include "table.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -101,6 +102,16 @@ static void header(const char *chip)
     say(trouble);
 }
 
+static const char *with_board(const char *chip)
+{
+    static char text[80];
+    size_t n;
+    const char *name = board_value("name", 4, &n);
+    if (!name) return chip;
+    snprintf(text, sizeof text, "%.*s (%s)", n > 40 ? 40 : (int)n, name, chip);
+    return text;
+}
+
 void port_run(VM *vm, const char *chip, const void *bundle, size_t size, const char *(*safe_boot)(void))
 {
     if (!vm || !vm_load(vm, mst_base_image, mst_base_image_size)) {
@@ -112,13 +123,14 @@ void port_run(VM *vm, const char *chip, const void *bundle, size_t size, const c
         }
     }
     the_vm = vm;
-    vm_machine = chip;
+    vm_machine = chip = with_board(chip);
     console_attach(vm);
     console_busy(true);
     if (bundle && !vm_load(vm, bundle, size)) {
         snprintf(trouble, sizeof trouble, "No application: %s\n", vm->error);
     } else if (bundle) {
         const char *reason = safe_boot();
+        if (!reason && board_button_down()) reason = "the button is held down";
         if (reason) snprintf(trouble, sizeof trouble, "Application not started, because %s.\n", reason);
         else vm_start(vm);
     }

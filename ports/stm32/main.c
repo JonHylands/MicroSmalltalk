@@ -6,7 +6,6 @@
 
 #define OBJECTS 4096
 #define YOUNG (14 * 1024)
-#define KEY 45 /* C13, high while pressed */
 
 /* Memory is handed out once and never given back. All of it starts as 0. */
 static uint8_t *fast_next = fast_start, *slow_next = slow_start;
@@ -26,11 +25,7 @@ static void dealloc(void *p) { (void)p; }
 
 static const char *safe_boot_reason(void)
 {
-    bool pressed;
-    if (crash_report()) return crash_report();
-    hal_pin_mode(KEY, HAL_INPUT_PULLDOWN);
-    port_delay(10);
-    return hal_pin_read(KEY, &pressed) && pressed ? "the KEY button is held down" : NULL;
+    return crash_report();
 }
 
 int main(void)
@@ -45,5 +40,6 @@ int main(void)
         .young_bytes = YOUNG, .ot_entries = OBJECTS,
         .write = port_write, .alloc = alloc, .dealloc = dealloc, .serve = port_serve,
     };
+    board_use(BOARD_TABLE, BOARD_MAX);
     port_run(vm_new(&cfg), "STM32F405", *BUNDLE == 0xFFFFFFFF ? NULL : BUNDLE, BUNDLE_SIZE, safe_boot_reason);
 }

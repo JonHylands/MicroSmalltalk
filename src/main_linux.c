@@ -1,5 +1,6 @@
 /* Linux front end: a REPL on stdin and stdout. */
 #define _POSIX_C_SOURCE 200809L
+#include "table.h"
 #include "hal.h"
 #include "hal_linux.h"
 #include "link.h"
@@ -173,19 +174,26 @@ int main(int argc, char **argv)
     uint32_t port = 0;
     bool safe = false, copy = false;
     int opt;
-    while ((opt = getopt(argc, argv, "m:o:l:srv")) != -1) {
+    bool bad = false;
+    while ((opt = getopt(argc, argv, "m:o:l:t:srv")) != -1) {
         if (opt == 'm') cfg.heap_bytes = number_arg(optarg, 1024 * 1024) * 1024;
         else if (opt == 'o') cfg.ot_entries = number_arg(optarg, 1u << 24);
         else if (opt == 'l') port = number_arg(optarg, 65535);
         else if (opt == 's') safe = true;
+        else if (opt == 't') {
+            size_t n;
+            const void *table = map_file(optarg, &n);
+            if (!board_use(table, n)) { fprintf(stderr, "%s is not a table from mstc -t\n", optarg); return 1; }
+        }
         else if (opt == 'r') copy = true;
         else if (opt == 'v') hal_log = log_hardware;
-        else optind = argc + 1;
+        else { bad = true; break; }
     }
-    if (optind < argc - 1 || optind > argc) {
+    if (bad || optind < argc - 1) {
         fprintf(stderr, "usage: %s [options] [bundle]\n"
                         "  -m KB       heap size\n  -o entries  object table size\n"
                         "  -l port     let mstlink on this computer connect to this port\n"
+                        "  -t file     the table of the board, made by mstc -t\n"
                         "  -s          safe boot: load the bundle but run none of it\n"
                         "  -r          copy classes and method dictionaries to RAM\n"
                         "  -v          show what the pretend hardware does\n", argv[0]);

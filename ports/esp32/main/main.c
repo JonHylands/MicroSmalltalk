@@ -1,4 +1,5 @@
 /* Micro Smalltalk on the ESP32-S3: a prompt on the USB port. */
+#include "table.h"
 #include "console.h"
 
 #include "driver/gpio.h"
@@ -22,10 +23,10 @@ static void *alloc(size_t bytes, bool fast)
     return p;
 }
 
-/* The application, or NULL if the partition is empty. */
-static const void *find_bundle(size_t *size)
+/* What is in a partition, or NULL if it is empty. */
+static const void *find(esp_partition_subtype_t type, const char *name, size_t *size)
 {
-    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "bundle");
+    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, type, name);
     const void *p;
     esp_partition_mmap_handle_t handle;
     if (!part || esp_partition_mmap(part, 0, part->size, ESP_PARTITION_MMAP_DATA, &p, &handle) != ESP_OK) return NULL;
@@ -40,6 +41,9 @@ static const char *safe_boot_reason(void)
     case ESP_RST_PANIC: case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "the last run crashed";
     default: break;
     }
+    size_t n;
+    board_text(&n);
+    if (n) return NULL; /* the table says which button */
     gpio_config_t cfg = {.pin_bit_mask = BIT64(BOOT_BUTTON), .mode = GPIO_MODE_INPUT, .pull_up_en = 1};
     gpio_config(&cfg);
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -60,7 +64,9 @@ static void run(void *arg)
     char chip[40];
     snprintf(chip, sizeof chip, "ESP32-S3 with %u MB PSRAM", (unsigned)(psram + (1 << 19)) >> 20);
     size_t size = 0;
-    const void *bundle = find_bundle(&size);
+    const void *table = find(0x41, "board", &size);
+    if (table) board_use(table, size);
+    const void *bundle = find(0x40, "bundle", &size);
     port_run(vm_new(&cfg), chip, bundle, size, safe_boot_reason);
 }
 

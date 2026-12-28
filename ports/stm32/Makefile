@@ -3,13 +3,14 @@
 #   make flash           ... and put it on a board (see README.md about the bootloader)
 #   make flash-bundle BUNDLE=../../build/blink.img
 #   make erase-bundle
+#   make flash-board BOARD=WeActF405 [MORE=file]   the table with its pins, see ../../boards
 # HSE_MHZ is the board's crystal: 8 for the WeAct Core Board, 12 for others.
 HSE_MHZ ?= 8
 ROOT = ../..
 BUILD ?= $(ROOT)/build/stm32
 CROSS = arm-none-eabi-
 USB = third_party/tinyusb/src
-CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c
+CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table
 SRC = $(CORE:%=$(ROOT)/src/%.c) $(ROOT)/ports/port.c $(ROOT)/build/base_image.c start.c hal_stm32.c bus_stm32.c console.c main.c \
       $(USB)/tusb.c $(USB)/common/tusb_fifo.c $(USB)/device/usbd.c $(USB)/device/usbd_control.c \
       $(USB)/class/cdc/cdc_device.c $(USB)/portable/synopsys/dwc2/dcd_dwc2.c $(USB)/portable/synopsys/dwc2/dwc2_common.c
@@ -42,8 +43,13 @@ flash-bundle:
 erase-bundle:
 	@mkdir -p $(BUILD) && printf '\377\377\377\377' > $(BUILD)/empty.bin
 	@python3 flash.py 0x08080000 $(BUILD)/empty.bin
+flash-board: | $(BUILD)
+	@test -n "$(BOARD)" || { echo "which one? BOARD= one of: $(notdir $(basename $(wildcard $(ROOT)/boards/*.txt)))"; exit 1; }
+	@$(MAKE) -s -C $(ROOT) build/mstc
+	@$(ROOT)/build/mstc -t -o $(BUILD)/board.bin $(ROOT)/boards/$(BOARD).txt $(MORE)
+	@python3 flash.py 0x08060000 $(BUILD)/board.bin
 
 clean:
 	rm -rf $(BUILD)
-.PHONY: all flash flash-bundle erase-bundle clean
+.PHONY: all flash flash-board flash-bundle erase-bundle clean
 -include $(OBJ:.o=.d)

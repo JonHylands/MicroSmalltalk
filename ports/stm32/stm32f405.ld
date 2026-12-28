@@ -1,10 +1,11 @@
-/* 1 MB of flash: the firmware, then from 512 KB on the application.
+/* 1 MB of flash: the firmware, from 384 KB on the table of the board, and from
+ * 512 KB on the application.
  * CCM is the 64 KB that only the processor can reach. The stack is at the
  * bottom, so that if it overflows that is a fault, not a riddle. */
 ENTRY(Reset_Handler)
 MEMORY
 {
-    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 512K
+    FLASH (rx)  : ORIGIN = 0x08000000, LENGTH = 384K
     CCM   (rw)  : ORIGIN = 0x10000000, LENGTH = 64K
     RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 128K
 }

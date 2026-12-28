@@ -1,4 +1,5 @@
 /* mstc: compile class files into a firmware image or an application bundle. */
+#include "../src/table.h"
 #include "build.h"
 
 #include <stdio.h>
@@ -25,24 +26,95 @@ static char *read_file(const char *path, size_t *size)
     return data;
 }
 
+/* ---- A table for a board ------------------------------------------------ */
+
+typedef struct { char *name, *value; } Entry;
+
+static char *trim(char *s)
+{
+    while (*s == ' ' || *s == '\t') s++;
+    size_t n = strlen(s);
+    while (n && strchr(" \t\r", s[n - 1])) s[--n] = 0;
+    return s;
+}
+
+/* Later files change what earlier ones say. */
+static int make_table(const char *out, char **files, int nfiles)
+{
+    static Entry entries[BOARD_MAX];
+    size_t n = 0, size;
+    for (int f = 0; f < nfiles; f++) {
+        size_t first = n; /* of this file */
+        char *text = read_file(files[f], &size);
+        text = realloc(text, size + 1);
+        if (!text) { fputs("out of memory\n", stderr); return 1; }
+        text[size] = 0;
+        int number = 1;
+        for (char *line = text, *next; line; line = next, number++) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            for (char *c = line; *c; c++) if (*c == '#' && (c == line || c[-1] == ' ' || c[-1] == '\t')) *c = 0, c--;
+            if (!*trim(line)) continue;
+            char *value = strchr(line, '=');
+            const char *why = value ? NULL : "expected name = value";
+            if (value) *value++ = 0;
+            char *name = trim(line);
+            size_t length = strlen(name);
+            if (!why && (!length || length > BOARD_NAME_MAX || strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != length || (*name >= '0' && *name <= '9')))
+                why = "a name is up to 31 letters and digits, and begins with a letter";
+            size_t i = 0;
+            while (!why && i < n && strcmp(entries[i].name, name) != 0) i++;
+            if (!why && i < n && i >= first) why = "this name is there already";
+            if (!why && i == BOARD_MAX) why = "too many names";
+            if (why) { fprintf(stderr, "%s: line %d: %s\n", files[f], number, why); return 1; }
+            if (i < n) { /* move it to this file's part, to notice a second one */
+                memmove(entries + i, entries + i + 1, (n - i - 1) * sizeof *entries);
+                n--;
+                if (first) first--;
+            }
+            entries[n++] = (Entry){name, trim(value)};
+        }
+    }
+    uint32_t table[BOARD_MAX / 4] = {0};
+    BoardHeader *h = (BoardHeader *)table;
+    char *text = (char *)(h + 1), *to = text, *end = (char *)table + sizeof table;
+    for (size_t i = 0; i < n; i++) {
+        if (!*entries[i].value) continue; /* taken away */
+        if ((size_t)(end - to) < strlen(entries[i].name) + strlen(entries[i].value) + 3) { fputs("the table is too long\n", stderr); return 1; }
+        to += sprintf(to, "%s=%s\n", entries[i].name, entries[i].value);
+    }
+    size = (size_t)(to - text);
+    *h = (BoardHeader){BOARD_MAGIC, (uint32_t)size, hash_bytes((const uint8_t *)text, (uint32_t)size)};
+    FILE *file = fopen(out, "wb");
+    if (!file) { perror(out); return 1; }
+    fwrite(table, 1, (sizeof *h + size + 3) & ~(size_t)3, file);
+    if (ferror(file) | fclose(file)) { perror(out); return 1; }
+    printf("%s", text);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *base = NULL, *out = NULL;
-    bool as_c = false, source = true;
+    bool as_c = false, source = true, table = false;
     int opt;
-    while ((opt = getopt(argc, argv, "b:o:cx")) != -1) {
+    while ((opt = getopt(argc, argv, "b:o:cxt")) != -1) {
         if (opt == 'b') base = optarg;
         else if (opt == 'o') out = optarg;
         else if (opt == 'c') as_c = true;
         else if (opt == 'x') source = false;
-        else optind = argc + 1;
+        else if (opt == 't') table = true;
+        else { out = NULL; break; }
     }
     if (!out || optind >= argc) {
         fprintf(stderr, "usage: %s [-b firmware.img] -o output [-x] [-c] class files...\n"
                         "  -b  build an application bundle for this firmware; without it, build firmware\n"
-                        "  -x  leave out the source code\n  -c  write a C array instead of a binary file\n", argv[0]);
+                        "  -x  leave out the source code\n  -c  write a C array instead of a binary file\n"
+                        "or: %s -t -o output tables...\n"
+                        "  -t  make the table of a board from text files, see boards/\n", argv[0], argv[0]);
         return 2;
     }
+    if (table) return make_table(out, argv + optind, argc - optind);
     VMConfig cfg = {.heap_bytes = 16 << 20, .ot_entries = 1 << 20, .write = write_stderr};
     VM *vm = vm_new(&cfg);
     if (!vm) { fputs("out of memory\n", stderr); return 1; }

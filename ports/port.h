@@ -20,7 +20,7 @@ void port_write(void *ctx, const char *s, size_t n);
 void port_serve(void *ctx, VM *vm);
 
 /* Load the images, start the application unless safe_boot() gives a reason
- * not to, and serve the prompt for ever. vm and bundle may be NULL. */
+ * not to or the board's button is held down, and serve the prompt for ever. vm and bundle may be NULL. */
 _Noreturn void port_run(VM *vm, const char *chip, const void *bundle, size_t bundle_size, const char *(*safe_boot)(void));
 
 #endif

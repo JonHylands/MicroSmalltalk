@@ -1,4 +1,4 @@
-"Blinks the color LED of a TinyS3."!
+"Blinks the light of any board that has a table (see boards)."!
 
 Object subclass: #Blinker
     instanceVariableNames: 'led'!
@@ -9,13 +9,11 @@ new
 
 !Blinker methodsFor: 'initialization'!
 initialize
-    "The LED gets its power from pin 17 and its colors from pin 18."
-    (Pin output: 17) high.
-    led := NeoPixel pin: 18! !
+    led := Led new! !
 
 !Blinker methodsFor: 'running'!
 blink
-    led red: 0 green: 0 blue: 20.
+    led on.
     Smalltalk wait: 125.
     led off.
     Smalltalk wait: 875!
