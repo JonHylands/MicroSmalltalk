@@ -6,7 +6,6 @@
 #include <string.h>
 
 #define OBJECTS 4096
-#define YOUNG (14 * 1024)
 
 /* Memory is handed out once and never given back. All of it starts as 0. */
 static uint8_t *fast_next = fast_start, *slow_next = slow_start;
@@ -39,7 +38,8 @@ int main(void)
     console_init();
     VMConfig cfg = {
         .heap_bytes = (size_t)(slow_end - slow_start) - OBJECTS * 4 - OBJECTS / 8 - 64,
-        .young_bytes = YOUNG, .ot_entries = OBJECTS,
+        .young_bytes = (size_t)(fast_end - fast_start) - sizeof(VM) - 16, /* what the VM leaves of the fast memory: 14 KB */
+        .ot_entries = OBJECTS,
         .write = port_write, .alloc = alloc, .dealloc = dealloc, .serve = port_serve,
     };
     board_use(BOARD_TABLE, BOARD_MAX);
