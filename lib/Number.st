@@ -84,7 +84,7 @@ milliseconds
     ^self rounded!
 
 ms
-    ^self rounded!
+    ^self milliseconds!
 
 second
     ^self seconds!

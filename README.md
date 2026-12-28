@@ -586,6 +586,10 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
 - `vm_error` does not return. Allocate before changing shared structures, so
   running out of memory cannot leave them half updated.
 
+## Style
+
+Smalltalk code is written as in `STYLE.md`.
+
 ## License
 
 MIT, see `LICENSE`.
