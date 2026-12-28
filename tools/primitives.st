@@ -472,6 +472,16 @@ i2c: connection address: address register: register write: bytes read: count
     "Send bytes to the I2C device at address, and then answer count bytes from it. register is sent
     first. It can be nil, and so can bytes. See I2C."!
 
+i2cStart: anArray signal: aSemaphore
+    "Have the hardware begin an I2C transfer, and signal aSemaphore when it has ended. anArray has the
+    connection, the address, the register, the bytes and the count, as in
+    i2c:address:register:write:read:. Answer the number of the bus, false if that is busy, or nil if
+    the hardware cannot do this transfer. See I2C."!
+
+i2cFinish: anInteger read: count
+    "Answer the count bytes that the transfer on a bus has received, or nil if it has not ended yet. The
+    bus is free afterwards. See I2C."!
+
 spi: connection send: bytes receive: aBoolean
     "Send bytes to an SPI device. If aBoolean is true, answer those that it sends at the same time. A
     number instead of bytes sends that many zeros, and 0 only sets up the bus. connection is an Array

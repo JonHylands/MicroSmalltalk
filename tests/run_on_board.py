@@ -16,7 +16,7 @@ import serial
 class Board:
     def __init__(self, port=None):
         port = port or (glob.glob("/dev/serial/by-id/usb-MicroSmalltalk_*") + glob.glob("/dev/serial/by-id/usb-Espressif_USB_JTAG*"))[0]
-        self.path, self.stm32 = port, "STM32" in port
+        self.path, self.takes_break = port, "MicroSmalltalk" in port
         self.open()
         self.port.write(b"\x03")
         self.read(3)
@@ -25,7 +25,7 @@ class Board:
         self.port = serial.Serial(self.path, 115200, timeout=0.05, write_timeout=2)
 
     def reset(self):
-        if self.stm32:  # a break restarts it, and the port goes away for a moment
+        if self.takes_break:  # that restarts it, and the port goes away for a moment
             try:
                 self.port.send_break(0.1)
             except termios.error:  # it is gone already

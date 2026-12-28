@@ -671,3 +671,18 @@ size_t hal_uart_read(uint32_t unit, uint8_t *bytes, size_t n)
     }
     return done;
 }
+
+/* I2C: src/i2c.c does it. */
+HalI2cStart hal_i2c_start(const HalI2c *i2c, const uint8_t *out, size_t nout, size_t nin,
+                          void (*done)(void *ctx, uint32_t bus), void *ctx, uint32_t *bus)
+{
+    (void)i2c; (void)out; (void)nout; (void)nin; (void)done; (void)ctx; (void)bus;
+    return HAL_I2C_NOT;
+}
+bool hal_i2c_finish(uint32_t bus, uint8_t *in, size_t nin, const char **error)
+{
+    (void)bus; (void)in; (void)nin;
+    *error = "there is no such bus";
+    return true;
+}
+bool hal_i2c_busy(uint32_t pin) { (void)pin; return false; }

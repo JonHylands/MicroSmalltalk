@@ -1,10 +1,9 @@
 /* The prompt on the USB port. All of TinyUSB runs in PendSV, which can
- * interrupt Smalltalk but is interrupted by everything else. */
+ * interrupt Smalltalk but is interrupted by everything else. The port has an
+ * interrupt for USB, which calls console_service. */
 #include "board.h"
 #include "hal.h"
 #include "tusb.h"
-
-#include <stdio.h>
 
 #define CTRL_C 3
 
@@ -30,14 +29,7 @@ static uint8_t ring_get(Ring *r)
 static VM *volatile attached;
 static volatile bool busy;
 
-static void service(void) { SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; }
-
-void OTG_FS_IRQHandler(void)
-{
-    tud_int_handler(0);
-    service();
-    __DSB();
-}
+void console_service(void) { SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; }
 
 void PendSV_Handler(void)
 {
@@ -73,7 +65,7 @@ void console_put(const char *s, size_t n)
             ring_put(&output, (uint8_t)*s++);
             n--;
         }
-        service();
+        console_service();
     }
 }
 
@@ -81,19 +73,19 @@ bool console_get(uint8_t *c)
 {
     if (!used(&typed)) return false;
     *c = ring_get(&typed);
-    service(); /* there is room for more */
+    console_service(); /* there is room for more */
     return true;
 }
 
 void console_attach(VM *vm)
 {
     attached = vm;
-    service();
+    console_service();
 }
 void console_busy(bool b)
 {
     busy = b;
-    service();
+    console_service();
 }
 void console_discard_input(void) { typed.out = typed.in; }
 
@@ -143,10 +135,9 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language)
     (void)language;
     if (index == 0) s = "\x09"; /* followed by 04: English */
     else if (index == 1) s = "MicroSmalltalk";
-    else if (index == 2) s = "STM32F405";
+    else if (index == 2) s = USB_PRODUCT;
     else if (index == 3) {
-        const uint32_t *id = (const uint32_t *)UID_BASE;
-        snprintf(serial, sizeof serial, "%08lX%08lX%08lX", id[0], id[1], id[2]);
+        usb_serial(serial, sizeof serial);
         s = serial;
     } else return NULL;
     uint16_t n = 0;
@@ -158,15 +149,8 @@ const uint16_t *tud_descriptor_string_cb(uint8_t index, uint16_t language)
 
 void console_init(void)
 {
-    /* A11 and A12 are USB. */
-    GPIOA->AFR[1] = (GPIOA->AFR[1] & ~0xFF000u) | 0xAA000u;
-    GPIOA->OSPEEDR |= 0xFu << 22;
-    GPIOA->MODER = (GPIOA->MODER & ~(0xFu << 22)) | 0xAu << 22;
-    RCC->AHB2ENR |= RCC_AHB2ENR_OTGFSEN;
-    (void)RCC->AHB2ENR;
-    USB_OTG_FS->GCCFG = USB_OTG_GCCFG_NOVBUSSENS; /* A9 is an ordinary pin */
-    NVIC_SetPriority(OTG_FS_IRQn, 2);
-    NVIC_SetPriority(PendSV_IRQn, 15);
+    usb_hardware();
+    NVIC_SetPriority(PendSV_IRQn, (1 << __NVIC_PRIO_BITS) - 1); /* the lowest */
     tusb_rhport_init_t init = {.role = TUSB_ROLE_DEVICE, .speed = TUSB_SPEED_FULL};
     tusb_init(0, &init);
 }

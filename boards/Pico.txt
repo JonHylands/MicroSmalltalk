@@ -1,0 +1,4 @@
+# Raspberry Pi Pico
+chip = RP2040
+name = Raspberry Pi Pico
+led = GP25

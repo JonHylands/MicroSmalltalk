@@ -1,6 +1,7 @@
 /* A pretend microcontroller with pins 0 to 47. */
 #define _POSIX_C_SOURCE 200809L
 #include "hal.h"
+#include "i2c.h"
 #include "hal_linux.h"
 
 #include <pthread.h>
@@ -33,6 +34,14 @@ void hal_linux_drive(uint32_t pin, bool high)
 /* B2 is 18, as on an STM32. */
 bool hal_pin_named(const char *name, size_t n, uint32_t *pin)
 {
+    if (n >= 3 && n <= 4 && name[0] == 'G' && name[1] == 'P') { /* as on an RP2040 */
+        *pin = 0;
+        for (size_t i = 2; i < n; i++) {
+            if (name[i] < '0' || name[i] > '9') return false;
+            *pin = *pin * 10 + (uint32_t)(name[i] - '0');
+        }
+        return *pin < 30;
+    }
     if (n < 2 || n > 3 || name[0] < 'A' || name[0] > 'C') return false;
     uint32_t bit = 0;
     for (size_t i = 1; i < n; i++) {
@@ -174,6 +183,42 @@ void hal_line(uint32_t pin, bool high)
 }
 /* Pins 10 and 11 have nothing on them, pins 12 and 13 no pull-up resistors. */
 bool hal_line_read(uint32_t pin) { return pin == SCL ? master.scl : pin == SDA ? sda_level() : pin < 12; }
+
+/* As if the hardware did the transfer. It takes until the program has looked for the end
+ * so many times, less one; 0: there is no such hardware. */
+int hal_linux_i2c_hardware;
+static struct { int left; bool busy; const char *error; uint8_t in[HAL_I2C_MAX]; void (*done)(void *, uint32_t); void *ctx; } transfer;
+HalI2cStart hal_i2c_start(const HalI2c *i2c, const uint8_t *out, size_t nout, size_t nin,
+                          void (*done)(void *ctx, uint32_t bus), void *ctx, uint32_t *bus)
+{
+    if (!hal_linux_i2c_hardware || i2c->scl != SCL || i2c->sda != SDA || hal_linux_i2c_stuck) return HAL_I2C_NOT;
+    if (transfer.busy) {
+        if (transfer.left > 1) transfer.left--; /* time goes by */
+        else transfer.busy = false; /* nobody waits for this one any more */
+        return HAL_I2C_BUSY;
+    }
+    bool there;
+    transfer.error = i2c_transfer(i2c->scl, i2c->sda, i2c->hz, i2c->address, NULL, out, nout, transfer.in, nin, &there);
+    transfer.busy = true;
+    transfer.left = hal_linux_i2c_hardware;
+    transfer.done = done;
+    transfer.ctx = ctx;
+    *bus = 0;
+    done(ctx, 0);
+    return HAL_I2C_STARTED;
+}
+bool hal_i2c_finish(uint32_t bus, uint8_t *in, size_t nin, const char **error)
+{
+    if (--transfer.left > 0) {
+        transfer.done(transfer.ctx, bus);
+        return false;
+    }
+    transfer.busy = false;
+    *error = transfer.error;
+    memcpy(in, transfer.in, nin);
+    return true;
+}
+bool hal_i2c_busy(uint32_t pin) { (void)pin; return false; }
 void hal_pace(uint32_t ns) { (void)ns; }
 
 /* ---- The others ---------------------------------------------------------- */

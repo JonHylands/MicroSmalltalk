@@ -6,7 +6,8 @@
 An ESP32-S3 needs nothing connected: signals loop back inside the chip. On an
 STM32F405 connect A0 to A1 and A6 to A7, and say `wires`; without them only
 PWM and I2C are tested, with nothing on B6, B8 and B9. For encoders, and pulses on
-more pins, connect A0 to A6 and A1 to A7 instead, and say `encoder`. The ESP32-S3 uses pins 4 to 8."""
+more pins, connect A0 to A6 and A1 to A7 instead, and say `encoder`. The ESP32-S3 uses pins 4 to 8,
+and an RP2040 pins 4 to 7 and 26, also with nothing connected."""
 import sys
 
 from run_on_board import Board
@@ -37,8 +38,8 @@ def near(*want, by=0.02, plus=3):
     return lambda got: len(numbers(got)) == len(want) and all(abs(g - w) <= w * by + plus for g, w in zip(numbers(got), want))
 
 
-stm = b.stm32
-pwm, other, scl, sda = ("#B6", "#B8", "#B8", "#B9") if stm else ("4", "5", "7", "8")
+stm, rp = "STM32" in b.path, "RP2040" in b.path
+pwm, other, scl, sda = ("#B6", "#B8", "#B8", "#B9") if stm else ("4", "5", "7", "6") if rp else ("4", "5", "7", "8")
 
 # PWM: watch the pin itself. The period, and how long it is high
 b.ask("n := m := 0")
@@ -103,7 +104,7 @@ if stm and wires:
     spi = [("#A5", "#A7", "#A6")]
 elif not stm:
     uart = [("5", "5")]
-    spi = [("6", "5", "5")]
+    spi = [] if rp else [("6", "5", "5")]  # an RP2040 cannot use one pin for both
 else:
     uart = spi = []
 
@@ -138,7 +139,10 @@ if stm and wires:
     check("o high. Smalltalk wait: 1. a millivoltsOf: 20", near(3300, by=0.04), "analog, high")
     check("o low. Smalltalk wait: 1. a millivoltsOf: 20", near(0, plus=15), "analog, low")
     check("(PWM pin: #A0 frequency: 1000) duty: 250. n := m := 0. 2000 timesRepeat: [a value > 2000 ifTrue: [n := n + 1] ifFalse: [m := m + 1]]. n", near(500, by=0.1), "analog, watching PWM")
-if not stm:
+if rp:
+    b.ask("a := AnalogInput pin: 29")
+    check("a millivolts", near(1600, by=0.1), "analog: a third of the supply, on a Raspberry Pi Pico")
+elif not stm:
     b.ask("a := AnalogInput pin: 10")
     check("a millivolts", lambda g: g.isdigit() and int(g) < 3300, "analog: TinyS3's battery divider")
 check("AnalogInput pin: %s" % ("#C6" if stm else "21"), lambda g: "not an analog pin" in g, "not an analog pin")

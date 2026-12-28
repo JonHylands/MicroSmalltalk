@@ -97,7 +97,11 @@ def main():
         assert "Error" not in b.ask(line), line
     b.processes()
     b.ask("p := [log := log , (Calc new safe: 3) printString] newProcess. p name: 'job'; resume")
-    p = b.processes()["job"]
+    for _ in range(50):  # it may not have had its turn yet
+        p = b.processes()["job"]
+        if p["state"] == "halted":
+            break
+        time.sleep(0.01)
     check((p["state"], p["error"]), ("halted", "SmallInteger doesNotUnderstand: #zork"))
     check(b.stack("job"), ["Calc>>bad:", "Calc>>safe:", "BlockClosure>>ensure:", "Calc>>safe:", ">>"])
     check(b.frame("job", 4), ("x zork", {"self": "a Calc", "k": "3", "x": "4"}))

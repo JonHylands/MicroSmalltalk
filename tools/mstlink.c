@@ -1697,11 +1697,11 @@ static bool is_proper(const char *name, const char *text, size_t n)
     return ok;
 }
 
-/* A break restarts an STM32, whatever its program does. */
+/* A break restarts an STM32 or an RP2040, whatever its program does. */
 static bool restart_board(void)
 {
     if (fd < 0) snprintf(problem, sizeof problem, "The board is not connected.");
-    else if (!isatty(fd) || !strstr(machine, "STM32")) snprintf(problem, sizeof problem, "This board cannot be restarted from here.");
+    else if (!isatty(fd) || !(strstr(machine, "STM32") || strstr(machine, "RP2040"))) snprintf(problem, sizeof problem, "This board cannot be restarted from here.");
     else {
         note("restarting the board");
         tcsendbreak(fd, 0);

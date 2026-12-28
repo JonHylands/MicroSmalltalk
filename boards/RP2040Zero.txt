@@ -1,0 +1,4 @@
+# Waveshare RP2040-Zero. Not tried yet.
+chip = RP2040
+name = RP2040-Zero
+neopixel = GP16

@@ -280,7 +280,7 @@ typedef struct {
 #define MARK_STACK 128
 typedef struct { uint32_t index, next; } MarkEntry;
 
-#define MAX_EVENTS 8 /* one per serial port */
+#define MAX_EVENTS 10 /* one per serial port, then one per I2C bus */
 
 typedef struct VM {
     /* Object memory */

@@ -24,6 +24,9 @@ extern uint8_t fast_start[], fast_end[], slow_start[], slow_end[]; /* memory tha
 
 /* hal_stm32.c */
 void hal_init(void);
+void usb_hardware(void);                     /* before TinyUSB starts */
+void usb_serial(char *to, size_t size);      /* the number of this chip */
+#define USB_PRODUCT "STM32F405"
 bool pin_usable(uint32_t pin);
 GPIO_TypeDef *pin_port(uint32_t pin); /* of one that is */
 
@@ -31,7 +34,8 @@ GPIO_TypeDef *pin_port(uint32_t pin); /* of one that is */
 void timer_release(uint32_t pin); /* it is used for something else now */
 void clock_captures(void);        /* from the interrupt of the clock, TIM2 */
 
-/* console.c */
+/* ../usb_console.c */
 void console_init(void);
+void console_service(void); /* from the interrupt of USB */
 
 #endif

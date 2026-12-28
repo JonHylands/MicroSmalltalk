@@ -1,5 +1,8 @@
 #include "board.h"
 #include "hal.h"
+#include "tusb.h"
+
+#include <stdio.h>
 
 /* ---- Pins: 16 for each port, so B2 is 18 --------------------------------- */
 
@@ -176,4 +179,31 @@ void hal_init(void)
     TIM2->CR1 = TIM_CR1_CEN;
     NVIC_SetPriority(TIM2_IRQn, 1);
     NVIC_EnableIRQ(TIM2_IRQn);
+}
+
+/* ---- USB, for usb_console.c ---------------------------------------------- */
+
+void OTG_FS_IRQHandler(void)
+{
+    tud_int_handler(0);
+    console_service();
+    __DSB();
+}
+
+void usb_serial(char *to, size_t size)
+{
+    const uint32_t *id = (const uint32_t *)UID_BASE;
+    snprintf(to, size, "%08lX%08lX%08lX", id[0], id[1], id[2]);
+}
+
+void usb_hardware(void)
+{
+    /* A11 and A12 are USB. */
+    GPIOA->AFR[1] = (GPIOA->AFR[1] & ~0xFF000u) | 0xAA000u;
+    GPIOA->OSPEEDR |= 0xFu << 22;
+    GPIOA->MODER = (GPIOA->MODER & ~(0xFu << 22)) | 0xAu << 22;
+    RCC->AHB2ENR |= RCC_AHB2ENR_OTGFSEN;
+    (void)RCC->AHB2ENR;
+    USB_OTG_FS->GCCFG = USB_OTG_GCCFG_NOVBUSSENS; /* A9 is an ordinary pin */
+    NVIC_SetPriority(OTG_FS_IRQn, 2);
 }

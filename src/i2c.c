@@ -1,12 +1,13 @@
 /* I2C, done by switching two pins, so that it works on all pins of all chips.
- * Nothing else runs during a transfer: 14 bytes take 0.4 ms at 400 kHz. */
+ * Nothing else runs during a transfer: 14 bytes take 0.4 ms at 400 kHz. Where the
+ * hardware can do it, that is better: see hal_i2c_start. */
 #include "i2c.h"
 #include "hal.h"
 
 #define STRETCH 25000 /* microseconds that a device may hold the clock */
-static const char stuck[] = "the I2C lines do not go high; are there pull-up resistors?";
-static const char no_answer[] = "no I2C device answers at this address";
-static const char refused[] = "the I2C device did not accept a byte";
+const char i2c_stuck[] = "the I2C lines do not go high; are there pull-up resistors?";
+const char i2c_no_answer[] = "no I2C device answers at this address";
+const char i2c_refused[] = "the I2C device did not accept a byte";
 
 typedef struct { uint32_t scl, sda, half; bool failed; } Bus;
 
@@ -77,6 +78,7 @@ static uint8_t get_byte(Bus *b, bool more)
 const char *i2c_transfer(uint32_t scl, uint32_t sda, uint32_t hz, uint32_t address,
                          const uint8_t *reg, const uint8_t *out, size_t nout, uint8_t *in, size_t nin, bool *there)
 {
+    while (hal_i2c_busy(scl) || hal_i2c_busy(sda)) {} /* the hardware is using them, which takes no longer than 30 ms */
     if (scl == sda || !hal_line_open(scl) || !hal_line_open(sda)) return "I2C needs two pins, and not those that the system needs";
     Bus b = {.scl = scl, .sda = sda, .half = 500000000 / hz};
     const char *error = NULL;
@@ -87,22 +89,22 @@ const char *i2c_transfer(uint32_t scl, uint32_t sda, uint32_t hz, uint32_t addre
         clock_low(&b);
         clock_high(&b);
     }
-    if (b.failed || !hal_line_read(sda) || !hal_line_read(scl)) return stuck;
+    if (b.failed || !hal_line_read(sda) || !hal_line_read(scl)) return i2c_stuck;
     *there = true;
     if (reg || nout || !nin) {
         start(&b);
-        if (!put_byte(&b, (uint8_t)(address << 1))) { error = no_answer; *there = false; }
-        if (!error && reg && !put_byte(&b, *reg)) error = refused;
+        if (!put_byte(&b, (uint8_t)(address << 1))) { error = i2c_no_answer; *there = false; }
+        if (!error && reg && !put_byte(&b, *reg)) error = i2c_refused;
         for (size_t i = 0; i < nout && !error; i++)
-            if (!put_byte(&b, out[i])) error = refused;
+            if (!put_byte(&b, out[i])) error = i2c_refused;
     }
     if (nin && !error) {
         start(&b);
-        if (!put_byte(&b, (uint8_t)(address << 1 | 1))) { error = no_answer; *there = false; }
+        if (!put_byte(&b, (uint8_t)(address << 1 | 1))) { error = i2c_no_answer; *there = false; }
         for (size_t i = 0; i < nin && !error && !b.failed; i++) in[i] = get_byte(&b, i + 1 < nin);
     }
     bool failed = b.failed;
     b.failed = false;
     stop(&b);
-    return failed || b.failed ? stuck : error;
+    return failed || b.failed ? i2c_stuck : error;
 }

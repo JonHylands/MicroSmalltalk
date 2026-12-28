@@ -24,6 +24,19 @@ void hal_line(uint32_t pin, bool high);
 bool hal_line_read(uint32_t pin);
 void hal_pace(uint32_t ns); /* wait until so much time has passed since the last call returned */
 
+/* I2C by the hardware, while the program goes on. HAL_I2C_NOT: this chip, or these pins,
+ * or this transfer, cannot; or the lines are not both high. Then i2c.c does it. */
+#define HAL_I2CS 2 /* bus numbers are below this */
+#define HAL_I2C_MAX 256 /* bytes, for each direction */
+typedef enum { HAL_I2C_NOT, HAL_I2C_BUSY, HAL_I2C_STARTED } HalI2cStart;
+typedef struct { uint32_t scl, sda, hz, address; } HalI2c;
+/* Send nout bytes, and then receive nin. done(ctx, *bus) is called, from anywhere, at the end. */
+HalI2cStart hal_i2c_start(const HalI2c *i2c, const uint8_t *out, size_t nout, size_t nin,
+                          void (*done)(void *ctx, uint32_t bus), void *ctx, uint32_t *bus);
+/* False if it is still going on. *error: what went wrong, or NULL */
+bool hal_i2c_finish(uint32_t bus, uint8_t *in, size_t nin, const char **error);
+bool hal_i2c_busy(uint32_t pin); /* is a transfer going on with it? */
+
 /* These answer NULL, or what is wrong. */
 /* High for high_ns out of each 1/hz second. hz 0: stop, low. */
 const char *hal_pwm(uint32_t pin, uint32_t hz, uint32_t high_ns);

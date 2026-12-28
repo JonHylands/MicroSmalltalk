@@ -270,3 +270,18 @@ void pin_release(uint32_t pin)
     for (int i = 0; i < 2; i++)
         if (buses[i].on && spi_uses(&buses[i].s, pin)) spi_close(i);
 }
+
+/* I2C: src/i2c.c does it. */
+HalI2cStart hal_i2c_start(const HalI2c *i2c, const uint8_t *out, size_t nout, size_t nin,
+                          void (*done)(void *ctx, uint32_t bus), void *ctx, uint32_t *bus)
+{
+    (void)i2c; (void)out; (void)nout; (void)nin; (void)done; (void)ctx; (void)bus;
+    return HAL_I2C_NOT;
+}
+bool hal_i2c_finish(uint32_t bus, uint8_t *in, size_t nin, const char **error)
+{
+    (void)bus; (void)in; (void)nin;
+    *error = "there is no such bus";
+    return true;
+}
+bool hal_i2c_busy(uint32_t pin) { (void)pin; return false; }

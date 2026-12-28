@@ -1291,6 +1291,28 @@ static void test_hardware(void)
     expect(vm, "i hasDeviceAt: 104", "true");
     expect(vm, "1 to: 200 do: [:k | i read: 20 from: 104 register: 16]. (i read: 1 from: 104 register: 18) at: 1", "255");
 
+    /* The same when the hardware does it: at once, or while others run */
+    for (hal_linux_i2c_hardware = 1; hal_linux_i2c_hardware <= 4; hal_linux_i2c_hardware += 3) {
+        expect_hw(vm, "i write: #[1 2 255] to: 104 register: 16. 0", "0", "[d0+ 10+ 01+ 02+ ff+ ];");
+        expect_hw(vm, "i read: 3 from: 104 register: 16", "#[1 2 255]", "[d0+ 10+ [d1+ 01+ 02+ ff- ];");
+        expect_hw(vm, "i write: #[16] to: 104. i read: 1 from: 104", "#[1]", "[d0+ 10+ ];[d1+ 01- ];");
+        expect(vm, "i scan", "(104)");
+        expect(vm, "i read: 0 from: 104", "#[]");
+        expect(vm, "i write: #[1] to: 50", "!no I2C device answers");
+        expect(vm, "[i read: 2 from: 50] on: DeviceError do: [:e | e class]", "DeviceError");
+        expect(vm, "i read: 2 from: 128", "!0 to 127");
+        expect(vm, "i read: -1 from: 104", "!count must be");
+        expect(vm, "i read: 1 from: 104 register: 256", "!a register number");
+        expect(vm, "i write: 7 to: 104", "!expected a ByteArray");
+        expect(vm, "(i read: 300 from: 104 register: 0) size", "300"); /* too much for it */
+        expect(vm, "(I2C scl: 12 sda: 13) read: 1 from: 104", "!pull-up resistors");
+        /* Several processes, with one I2C or two for the same bus */
+        expect(vm, "j := I2C scl: 8 sda: 9. n := bad := 0. 1 to: 5 do: [:k | [20 timesRepeat: [((k \\\\ 2 = 0 ifTrue: [i] ifFalse: [j]) read: 3 from: 104 register: 16) = #[1 2 255] ifFalse: [bad := bad + 1]. n := n + 1]] fork]. Smalltalk wait: 300. {n. bad}", "(100 0)");
+        /* One that is terminated in the middle */
+        expect(vm, "10 timesRepeat: [p := [[i read: 3 from: 104 register: 16] repeat] fork. Smalltalk wait: 1. p terminate]. i read: 3 from: 104 register: 16", "#[1 2 255]");
+    }
+    hal_linux_i2c_hardware = 0;
+
     expect_hw(vm, "s := SPI sck: 1 mosi: 2 miso: 3 selectPin: 4", "a SPI", "pin 4 mode 3;pin 4 = 1;");
     expect_hw(vm, "s transfer: #[1 2 3]", "#[1 2 3]", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 01 02 03;pin 4 = 1;");
     expect_hw(vm, "s read: 2 after: #[159]", "#[0 0]", "pin 4 = 0;spi 1 at 1000000 Hz, mode 0: 9f;spi 1 at 1000000 Hz, mode 0: 00 00;pin 4 = 1;");

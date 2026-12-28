@@ -177,8 +177,10 @@ handled. With a debugger connected, only errors that nobody handles stop in it.
     throttle := PulseInput servo: #A3.              "from an RC receiver"
     throttle width.                                 "microseconds, or nil if there is no signal"
 
-I2C is done in software (`src/i2c.c`), the same on all chips. Nothing else runs during an
-I2C or SPI transfer; reading 14 bytes at 400 kHz takes about half a millisecond. I2C needs
+On an RP2040 the hardware does I2C: the process that asks waits, and others run meanwhile. So code that
+relies on nobody else running, such as an `update:` block, should read its sensors before that. Elsewhere, and on pins
+that the hardware cannot use, `src/i2c.c` does it by switching pins, and nothing else runs meanwhile, as
+always with SPI; reading 14 bytes at 400 kHz takes about half a millisecond. I2C needs
 pull-up resistors, which most sensor boards have; those in the chip are too weak
 for more than a quick try. A sensor that does not answer is a `DeviceError`, which
 `on:do:` can handle (see "Exceptions"); `hasDeviceAt:` answers a Boolean instead.
@@ -221,8 +223,23 @@ no good pulse has come for 100 ms, or `timeout:`. The pin is pulled down, so tha
 cable there is no signal. An `Encoder` wraps after a billion edges in either direction;
 its pins are pulled up.
 
-Its slowest SPI is 328 kHz on the first of those three groups and 164 kHz on the others;
+The slowest SPI of the STM32F405 is 328 kHz on the first of those three groups and 164 kHz on the others;
 asking for less is an error.
+
+On the RP2040:
+
+| | Pins |
+| --- | --- |
+| UART | any two; up to 2 at once. `direction:` works, `wire:` does not yet |
+| I2C by the hardware, sda scl | an even pin and an odd one: 0, 4, 8, 12, 16, 20, 24 or 28 with 1, 5, 9, 13, 17, 21 or 25; 2, 6, 10, 14, 18, 22 or 26 with 3, 7, 11, 15, 19, 23 or 27. One pair from each list at once |
+| SPI, sck mosi miso | 2, 6, 18 or 22 with 3, 7, 19 or 23 and 0, 4, 16 or 20; 10, 14 or 26 with 11, 15 or 27 and 8, 12, 24 or 28 |
+| PWM | any. An even pin and the next have the same frequency, and pins 16 apart are the same channel |
+| Analog | 26 to 29 |
+
+Its serial ports are programs for its PIO, which switch the direction pin straight after the last stop bit, however busy
+the processor is. `PulseInput`, `Encoder`, settings, files, the watchdog and the crash log do not work there yet.
+Its pins are weakly pulled down after a reset. That may keep a sensor off that has such a pin on its shutdown input;
+the classes in `robot-common` take care of that if you name the pin.
 
 On Linux, `mst -v` shows what these would do; serial ports and SPI send everything
 back, and there is one pretend I2C device, at 16r68 on SCL 8 and SDA 9.
@@ -397,6 +414,30 @@ fault, and 28 KB large; the deepest nesting the compiler accepts, coming from th
 debugger, takes 27. Applications start at 512 KB in flash, and can have 256 KB. A method can have up to 8 KB of
 source when it comes from `mstlink`.
 
+## RP2040
+
+200 MHz, 2 MB of flash, 264 KB of RAM, of which about 135 KB are for objects. Tried on a Raspberry Pi Pico.
+Needs `gcc-arm-none-eabi` with newlib, and once, so that you may use the bootloader:
+
+    sudo cp ports/rp2040/60-rp2040.rules /etc/udev/rules.d/ && sudo udevadm control --reload
+
+    cd ports/rp2040
+    make flash
+    make flash-bundle BUNDLE=../../build/blink.img  # an application (`make` in the main folder builds it)
+    make flash-board BOARD=Pico                     # the table of the board
+    make flash-device DEVICE=path/to/device         # the table and application of a device
+    make erase-bundle
+
+The first time, hold BOOTSEL while you plug the board in. After that `make flash` does it by itself, in one or two
+seconds; as on the STM32F405, 1200 baud calls the bootloader, a break restarts the board, and `PORT=` chooses one of several.
+Firmware that fails to start three times in a row, which can take a minute, goes to the bootloader too.
+
+Pins have numbers, or names: `Pin output: #GP25` is the light of a Pico. There is no
+floating point hardware, and most of the firmware is read from flash through a small cache, so this chip is slow
+for its clock; the interpreter runs from RAM. `SYS_MHZ=125` is the other speed. Flash is read
+at 50 MHz, which suits all boards; on a Pico `FLASH_DIVIDER=2` makes that 100, and programs about a
+tenth faster. Run `make clean` after changing either. Smalltalk has one of the two cores, and the other sleeps.
+
 ## Working on a running board: mstlink
 
     ./build/mstlink examples/blink
@@ -570,7 +611,10 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
 | `tools/device.c` | Devices: which classes and which table (host only) |
 | `ports/port.c` | The prompt and starting up, the same for all boards |
 | `ports/esp32/` | The ESP32-S3 port, an ESP-IDF project |
-| `ports/stm32/` | The STM32F405 port. `third_party` has the parts of TinyUSB 0.18 and of ST's and ARM's CMSIS headers that it needs, with their licenses |
+| `ports/usb_console.c`, `ports/c_library.c` | The prompt over USB, and what newlib needs, for the next two |
+| `ports/stm32/` | The STM32F405 port. `third_party` has the parts of ST's and ARM's CMSIS headers that it needs, with their licenses |
+| `ports/rp2040/` | The RP2040 port. `third_party` has the parts of Raspberry Pi's SDK 2.1.1 that it needs, with their licenses |
+| `ports/third_party/` | The parts of TinyUSB 0.18 that both need |
 
 ## Decisions
 

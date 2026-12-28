@@ -1,0 +1,2 @@
+# Lets whoever sits at this computer write to an RP2040 in its bootloader over USB.
+SUBSYSTEM=="usb", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="0003", TAG+="uaccess", MODE="0660", GROUP="plugdev"

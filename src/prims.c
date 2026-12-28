@@ -661,6 +661,52 @@ PRIM(p_i2c) /* connection, address, register or nil, bytes or nil, count */
     if (error) RAISE(C_DeviceError, error);
     ANSWER(in);
 }
+/* The same by the hardware, while other processes run. */
+static void i2c_done(void *vm, uint32_t bus) { vm_event(vm, HAL_UARTS + bus); }
+PRIM(p_i2cStart) /* {connection. address. register or nil. bytes or nil. count}, semaphore -> bus, false if it is busy, nil if this needs i2c:... */
+{
+    _Static_assert(HAL_UARTS + HAL_I2CS <= MAX_EVENTS, "an event for each");
+    static uint8_t out[1 + HAL_I2C_MAX];
+    if (!is_array(vm, args[1], 5)) FAIL(NOT_CONNECTION);
+    if (class_of(vm, args[2]) != vm->cls[C_Semaphore]) FAIL("expected a Semaphore");
+    oop request = args[1], reg = om_get(vm, request, 2), bytes = om_get(vm, request, 3), count = om_get(vm, request, 4);
+    oop connection[3] = {args[0], om_get(vm, request, 0), om_get(vm, request, 1)};
+    HalI2c i2c;
+    if (!i2c_args(vm, connection, &i2c.scl, &i2c.sda, &i2c.hz)) return false;
+    i2c.address = (uint32_t)oop_int(connection[2]);
+    *result = OOP_NIL;
+    /* i2c:address:... says what is wrong with these. */
+    if (reg != OOP_NIL && (!is_int(reg) || oop_int(reg) < 0 || oop_int(reg) > 255)) return true;
+    if (bytes != OOP_NIL && (!is_bytes(vm, bytes) || om_size(vm, bytes) > HAL_I2C_MAX)) return true;
+    if (!is_int(count) || oop_int(count) < 0 || oop_int(count) > HAL_I2C_MAX) return true;
+    size_t n = 0;
+    if (reg != OOP_NIL) out[n++] = (uint8_t)oop_int(reg);
+    if (bytes != OOP_NIL) {
+        memcpy(out + n, om_bytes(vm, bytes), om_size(vm, bytes));
+        n += om_size(vm, bytes);
+    }
+    if (!n && !oop_int(count)) return true;
+    uint32_t bus;
+    HalI2cStart how = hal_i2c_start(&i2c, out, n, (size_t)oop_int(count), i2c_done, vm, &bus);
+    if (how == HAL_I2C_NOT) return true;
+    if (how == HAL_I2C_BUSY) ANSWER(OOP_FALSE);
+    /* If it has ended already, the event is noticed after this. */
+    vm->event_semaphores[HAL_UARTS + bus] = args[2];
+    ANSWER(int_oop((int32_t)bus));
+}
+PRIM(p_i2cFinish) /* bus, count -> what was received, nil if it is still going on */
+{
+    if (!is_int(args[1]) || oop_int(args[1]) < 0 || oop_int(args[1]) >= HAL_I2CS) FAIL("there is no such bus");
+    if (!is_int(args[2]) || oop_int(args[2]) < 0 || oop_int(args[2]) > HAL_I2C_MAX) FAIL("count must be 0 to 256");
+    static uint8_t in[HAL_I2C_MAX];
+    size_t n = (size_t)oop_int(args[2]);
+    const char *error = NULL;
+    if (!hal_i2c_finish((uint32_t)oop_int(args[1]), in, n, &error)) ANSWER(OOP_NIL);
+    if (error) RAISE(C_DeviceError, error);
+    oop o = om_alloc(vm, vm->cls[C_ByteArray], FMT_BYTES, (uint32_t)n);
+    memcpy(om_bytes(vm, o), in, n);
+    ANSWER(o);
+}
 PRIM(p_spi) /* connection, bytes or count, whether to answer what was received */
 {
     HalSpi s = {.mosi = HAL_NO_PIN, .miso = HAL_NO_PIN};
@@ -1204,6 +1250,8 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "beginFile:with:", p_beginFile},
     {C_SystemDictionary, "continueFile:with:from:", p_continueFile},
     {C_SystemDictionary, "removeFile:", p_removeFile},
+    {C_SystemDictionary, "i2cStart:signal:", p_i2cStart},
+    {C_SystemDictionary, "i2cFinish:read:", p_i2cFinish},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 
