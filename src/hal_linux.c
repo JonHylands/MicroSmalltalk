@@ -256,11 +256,13 @@ const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n
 
 /* The same. Only pins 0 to 7 are for this. */
 static struct { bool open; uint8_t data[64]; size_t n; void (*received)(void *, uint32_t); void *ctx; } uarts[4];
-const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
+const char *hal_uart_open(const HalUart *u, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
 {
-    if (tx > 7 || rx != tx + 1) return "these pins cannot be a serial port";
-    *port = tx / 2;
-    report("uart on %u at %u baud", tx, baud);
+    if (u->tx > 7 || (u->rx != u->tx + 1 && u->rx != HAL_NO_PIN)) return "these pins cannot be a serial port";
+    *port = u->tx / 2;
+    report("uart on %u at %u baud", u->tx, u->baud);
+    if (u->rx == HAL_NO_PIN) report_text("on one wire");
+    if (u->direction != HAL_NO_PIN) report("direction on %u", u->direction, 0);
     uarts[*port].open = true;
     uarts[*port].n = 0;
     uarts[*port].received = received;

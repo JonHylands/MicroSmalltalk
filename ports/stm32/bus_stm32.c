@@ -524,6 +524,9 @@ typedef struct {
     void (*received)(void *ctx, uint32_t port);
     void *ctx;
     bool used;
+    bool half; /* does not hear itself */
+    GPIO_TypeDef *direction; /* or NULL */
+    uint32_t direction_bit;
     uint8_t rx[RX], tx[TX];
 } Serial;
 static Serial slots[SLOTS];
@@ -535,6 +538,18 @@ static const struct { uint8_t tx, rx, unit; } serial_pins[] = {
     {P(A, 9), P(A, 10), 0}, {P(B, 6), P(B, 7), 0}, {P(A, 2), P(A, 3), 1}, {P(B, 10), P(B, 11), 2}, {P(C, 10), P(C, 11), 2},
     {P(A, 0), P(A, 1), 3}, {P(C, 10), P(C, 11), 3}, {P(C, 6), P(C, 7), 5},
 };
+
+/* For a half-duplex port: with its interrupt disabled, or from that. */
+static void sending(USART_TypeDef *u, const Serial *s, bool on)
+{
+    if (on) {
+        if (s->direction) s->direction->BSRR = s->direction_bit;
+        u->CR1 = (u->CR1 & ~(USART_CR1_RE | USART_CR1_TCIE)) | USART_CR1_TXEIE;
+    } else {
+        if (s->direction) s->direction->BSRR = s->direction_bit << 16;
+        u->CR1 = (u->CR1 & ~USART_CR1_TCIE) | USART_CR1_RE;
+    }
+}
 
 static void serve(uint32_t unit)
 {
@@ -553,8 +568,10 @@ static void serve(uint32_t unit)
         if (s && s->tx_in != s->tx_out) {
             u->DR = s->tx[s->tx_out % TX];
             s->tx_out++;
-        } else u->CR1 &= ~USART_CR1_TXEIE;
+        } else u->CR1 = (u->CR1 & ~USART_CR1_TXEIE) | (s && s->half ? USART_CR1_TCIE : 0);
     }
+    /* The end of the last stop bit. Others may use the bus from now on. */
+    if ((u->CR1 & USART_CR1_TCIE) && (u->SR & USART_SR_TC) && s) sending(u, s, false);
     __DSB();
 }
 void USART1_IRQHandler(void) { serve(0); }
@@ -572,17 +589,20 @@ void hal_uart_close(uint32_t unit)
     __DSB();
     __ISB();
     units[unit].usart->CR1 = 0;
+    if (serial[unit]->direction) serial[unit]->direction->BSRR = serial[unit]->direction_bit << 16;
     serial[unit]->used = false;
     serial[unit] = NULL;
 }
 
-const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
+const char *hal_uart_open(const HalUart *wanted, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
 {
-    uint32_t i = 0;
-    while (i < sizeof serial_pins / sizeof serial_pins[0] && (serial_pins[i].tx != tx || serial_pins[i].rx != rx)) i++;
+    uint32_t tx = wanted->tx, rx = wanted->rx, baud = wanted->baud, direction = wanted->direction, i = 0;
+    bool one_wire = rx == HAL_NO_PIN;
+    while (i < sizeof serial_pins / sizeof serial_pins[0] && (serial_pins[i].tx != tx || (!one_wire && serial_pins[i].rx != rx))) i++;
     if (i == sizeof serial_pins / sizeof serial_pins[0]) return "these pins cannot be a serial port; the README has a list";
     uint32_t unit = serial_pins[i].unit, clock = unit == 0 || unit == 5 ? APB2 : APB1;
     if (baud > clock / 16 || clock / baud > 0xFFFF) return "this chip cannot do this baud rate on these pins";
+    if (direction != HAL_NO_PIN && (direction == tx || direction == rx || !pin_usable(direction))) return "this cannot be the direction pin";
     hal_uart_close(unit);
     Serial *s = NULL;
     for (int k = 0; k < SLOTS && !s; k++)
@@ -592,6 +612,14 @@ const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*receiv
     s->received = received;
     s->ctx = ctx;
     s->used = true;
+    s->half = one_wire || direction != HAL_NO_PIN;
+    s->direction = NULL;
+    if (direction != HAL_NO_PIN) {
+        s->direction = pin_port(direction);
+        s->direction_bit = 1u << direction % 16;
+        s->direction->BSRR = s->direction_bit << 16; /* low from the start */
+        hal_pin_mode(direction, HAL_OUTPUT);
+    }
     serial[unit] = s;
     RCC->APB1ENR |= RCC_APB1ENR_USART2EN | RCC_APB1ENR_USART3EN | RCC_APB1ENR_UART4EN;
     RCC->APB2ENR |= RCC_APB2ENR_USART1EN | RCC_APB2ENR_USART6EN;
@@ -599,10 +627,11 @@ const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*receiv
     uint32_t function = unit < 3 ? 7 : 8;
     USART_TypeDef *u = units[unit].usart;
     u->CR1 = 0;
+    u->CR3 = one_wire ? USART_CR3_HDSEL : 0;
     u->BRR = (clock + baud / 2) / baud;
     u->CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
     connect(tx, function, true);
-    connect(rx, function, true);
+    if (!one_wire) connect(rx, function, true);
     (void)u->SR;
     (void)u->DR;
     NVIC_SetPriority(units[unit].irq, 1);
@@ -625,7 +654,8 @@ size_t hal_uart_write(uint32_t unit, const uint8_t *bytes, size_t n)
     NVIC_DisableIRQ(units[unit].irq); /* it changes CR1 too */
     __DSB();
     __ISB();
-    if (done) units[unit].usart->CR1 |= USART_CR1_TXEIE;
+    if (done && s->half) sending(units[unit].usart, s, true);
+    else if (done) units[unit].usart->CR1 |= USART_CR1_TXEIE;
     NVIC_EnableIRQ(units[unit].irq);
     return done;
 }

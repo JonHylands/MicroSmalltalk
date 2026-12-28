@@ -209,8 +209,10 @@ void hal_uart_close(uint32_t port)
     ports[port].on = false;
 }
 
-const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
+const char *hal_uart_open(const HalUart *u, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)
 {
+    uint32_t tx = u->tx, rx = u->rx, baud = u->baud;
+    if (rx == HAL_NO_PIN || u->direction != HAL_NO_PIN) return "this chip cannot do this yet: one wire, or a direction pin";
     if (!pin_usable(tx) || !pin_usable(rx)) return "these pins cannot be a serial port";
     int p = -1;
     for (int i = 0; i < NUARTS; i++)

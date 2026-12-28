@@ -10,7 +10,15 @@ tx: outPin rx: inPin
 
 tx: outPin rx: inPin baud: baud
     "8 data bits, no parity. Another one with the same pins replaces this."
-    ^self new setConnection: {outPin. inPin. baud}! !
+    ^self new setConnection: {outPin. inPin. baud. nil}!
+
+tx: outPin rx: inPin baud: baud direction: aPin
+    "For a bus with buffers in between: aPin is high while this sends. It does not hear itself."
+    ^self new setConnection: {outPin. inPin. baud. aPin}!
+
+wire: aPin baud: baud
+    "For a bus of one wire, to send and receive on the same pin. It does not hear itself."
+    ^self new setConnection: {aPin. nil. baud. nil}! !
 
 !UART methodsFor: 'initialization'!
 setConnection: anArray

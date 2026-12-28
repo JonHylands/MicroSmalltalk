@@ -164,6 +164,8 @@ handled. With a debugger connected, only errors that nobody handles stop in it.
     gps := UART tx: 5 rx: 6 baud: 9600.
     gps write: 'hello'.
     line := gps nextLine.                           "only this process waits"
+    bus := UART wire: #B10 baud: 1000000.           "one wire for both directions; STM32F405 only so far"
+    bus := UART tx: #B10 rx: #B11 baud: 1000000 direction: #B9.
 
     "PWM and analog inputs"
     servo := PWM servo: 4. servo pulse: 1500.       "microseconds"
@@ -207,6 +209,10 @@ without 19. Up to 8 pins can do PWM, with 4 different frequencies. On the STM32F
 | Analog | A0 to A7, B0, B1, C0 to C5 |
 | Encoder, a b | A0 A1, A6 A7, B4 B5, B6 B7, C6 C7, A8 A9; or the other way round, to count the other way |
 | PulseInput | A1 A2 A3 B3 B10 B11, and the pins for PWM |
+
+A port with `wire:` sends and receives on its tx pin. With `direction:`, for a bus with buffers,
+any free pin is high from just before the first byte until a few microseconds after the last. Neither hears
+what it sends itself. `tests/half_duplex_on_board.py` tests both, with three wires.
 
 A group of PWM pins shares one timer, and that can do only one of the last three things and PWM
 at a time. A1, A2, A3, B3, B10 and B11 can measure pulses besides, but only one of each of A1 or B3,

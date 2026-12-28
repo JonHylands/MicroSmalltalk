@@ -82,7 +82,7 @@ run-debugger run-processes run-link run-snippets run-gc run-changes run-exhausti
 	@./build/test_vm $*
 run-debugger-stress run-processes-stress run-link-stress run-snippets-stress run-gc-stress run-changes-stress run-exhaustion-stress: run-%-stress: build/test_vm
 	@./build/test_vm $* stress
-run-mstlink: build/mst build/mstlink
+run-mstlink: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_mstlink.py
 run-devices: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_devices.py

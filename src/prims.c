@@ -688,12 +688,15 @@ static bool port_arg(VM *vm, oop o, uint32_t *port)
 PRIM(p_uartOpen) /* connection, semaphore to signal when something arrives */
 {
     _Static_assert(HAL_UARTS <= MAX_EVENTS, "an event for each");
-    uint32_t tx, rx, baud, port;
-    if (!is_array(vm, args[1], 3)) FAIL(NOT_CONNECTION);
-    if (!pin_arg(vm, om_get(vm, args[1], 0), &tx) || !pin_arg(vm, om_get(vm, args[1], 1), &rx)) return false;
-    if (!number_in(vm, args[1], 2, 300, 5000000, &baud)) FAIL("baud must be 300 to 5000000");
+    uint32_t port;
+    HalUart u = {.rx = HAL_NO_PIN, .direction = HAL_NO_PIN};
+    if (!is_array(vm, args[1], 4)) FAIL(NOT_CONNECTION);
+    if (!pin_arg(vm, om_get(vm, args[1], 0), &u.tx)) return false;
+    if (om_get(vm, args[1], 1) != OOP_NIL && !pin_arg(vm, om_get(vm, args[1], 1), &u.rx)) return false;
+    if (om_get(vm, args[1], 3) != OOP_NIL && !pin_arg(vm, om_get(vm, args[1], 3), &u.direction)) return false;
+    if (!number_in(vm, args[1], 2, 300, 5000000, &u.baud)) FAIL("baud must be 300 to 5000000");
     if (class_of(vm, args[2]) != vm->cls[C_Semaphore]) FAIL("expected a Semaphore");
-    const char *error = hal_uart_open(tx, rx, baud, vm_event, vm, &port);
+    const char *error = hal_uart_open(&u, vm_event, vm, &port);
     if (error) RAISE(C_DeviceError, error);
     vm->event_semaphores[port] = args[2];
     ANSWER(int_oop((int32_t)port));

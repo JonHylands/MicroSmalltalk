@@ -1255,13 +1255,17 @@ static void test_hardware(void)
     interrupt_soon(vm);
     expect(vm, "u next", "!interrupted");
     /* A semaphore that nothing else refers to survives, and several arrivals are one signal. */
-    expect(vm, "t := Semaphore new. p := Smalltalk uartOpen: #(2 3 9600) signal: t. Smalltalk uart: p write: 'a' from: 1. Smalltalk uart: p write: 'b' from: 1. Smalltalk wait: 1. t wait. "
+    expect(vm, "t := Semaphore new. p := Smalltalk uartOpen: #(2 3 9600 nil) signal: t. Smalltalk uart: p write: 'a' from: 1. Smalltalk uart: p write: 'b' from: 1. Smalltalk wait: 1. t wait. "
                "[t wait. r := #twice] fork. Smalltalk wait: 2. r == #twice", "false");
     expect(vm, "Processor terminateOthers. t := nil. Smalltalk garbageCollect. Smalltalk uart: p write: 'c' from: 1. Smalltalk wait: 1. Smalltalk uartClose: p. 0", "0");
     expect(vm, "Smalltalk uart: 0 write: 'abc' from: 5", "!out of bounds");
     expect(vm, "Smalltalk uartNext: 8", "!not open");
     expect(vm, "u close. u next", "!not open");
     expect(vm, "UART tx: 1 rx: 0", "!cannot be a serial port");
+    expect_hw(vm, "UART wire: 2 baud: 1000000", "an UART", "uart on 2 at 1000000 baud;on one wire;");
+    expect_hw(vm, "UART tx: 2 rx: 3 baud: 1000000 direction: 5", "an UART", "uart on 2 at 1000000 baud;direction on 5;");
+    expect(vm, "UART tx: 2 rx: 3 baud: 9600 direction: #zork", "!no pin of that name");
+    expect(vm, "Smalltalk uartOpen: #(2 3 9600) signal: Semaphore new", "!does not describe");
     expect(vm, "UART tx: 0 rx: 1 baud: 1", "!baud must be");
 
     expect_hw(vm, "p := PWM servo: 5. p pulse: 1500; duty: 500; duty: 1000; stop", "a PWM",

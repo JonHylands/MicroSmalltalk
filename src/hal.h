@@ -46,10 +46,13 @@ typedef struct { uint32_t sck, mosi, miso, hz, mode; } HalSpi; /* one of mosi an
 /* With n = 0 it only sets up the bus, so that the clock idles at the right level
  * before a device is selected. */
 const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n);
+/* rx HAL_NO_PIN: one wire, tx, for both. direction is high while the port sends,
+ * or HAL_NO_PIN. With either, the port does not hear what it sends itself. */
+typedef struct { uint32_t tx, rx, baud, direction; } HalUart;
 /* Open, or change, the port with these pins. received(ctx, *port) is called,
  * from anywhere, whenever there is something new to read. */
 #define HAL_UARTS 8 /* port numbers are below this */
-const char *hal_uart_open(uint32_t tx, uint32_t rx, uint32_t baud, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port);
+const char *hal_uart_open(const HalUart *uart, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port);
 void hal_uart_close(uint32_t port);
 /* These do not wait, and answer how many bytes it was. 0 if the port is not open. */
 size_t hal_uart_write(uint32_t port, const uint8_t *bytes, size_t n);
