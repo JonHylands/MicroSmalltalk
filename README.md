@@ -181,7 +181,7 @@ I2C is done in software (`src/i2c.c`), the same on all chips. Nothing else runs 
 I2C or SPI transfer; reading 14 bytes at 400 kHz takes about half a millisecond. I2C needs
 pull-up resistors, which most sensor boards have; those in the chip are too weak
 for more than a quick try. A sensor that does not answer is a `DeviceError`, which
-`on:do:` can handle (see "Exceptions"); `isThere:` answers a Boolean instead.
+`on:do:` can handle (see "Exceptions"); `hasDeviceAt:` answers a Boolean instead.
 
 `examples/imu` is a class for a real sensor, the ICM20948: acceleration, rotation and
 magnetic field.

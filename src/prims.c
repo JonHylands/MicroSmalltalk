@@ -633,7 +633,7 @@ static bool i2c_args(VM *vm, const oop *args, uint32_t *scl, uint32_t *sda, uint
     if (!is_int(args[2]) || oop_int(args[2]) < 0 || oop_int(args[2]) > 127) FAIL("an I2C address is 0 to 127");
     return true;
 }
-PRIM(p_i2cIsThere)
+PRIM(p_i2cHasDeviceAt)
 {
     uint32_t scl, sda, hz;
     bool there = true;
@@ -1046,7 +1046,7 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Semaphore, "signal", p_semaphoreSignal},
     {C_SystemDictionary, "bytesFree", p_bytesFree},
     {C_SystemDictionary, "objectCount", p_objectCount},
-    {C_SystemDictionary, "i2c:isThere:", p_i2cIsThere},
+    {C_SystemDictionary, "i2c:hasDeviceAt:", p_i2cHasDeviceAt},
     {C_SystemDictionary, "i2c:address:register:write:read:", p_i2c},
     {C_SystemDictionary, "spi:send:receive:", p_spi},
     {C_SystemDictionary, "uartOpen:signal:", p_uartOpen},

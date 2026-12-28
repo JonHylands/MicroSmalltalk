@@ -58,7 +58,7 @@ check(f"(Pin output: {pwm}) high; isHigh", "true", "then an ordinary pin")
 
 # I2C, with nothing there but the weak resistors in the chip
 check(f"i := I2C scl: {scl} sda: {sda} frequency: 100000. i scan", "()", "I2C scan of an empty bus")
-check(f"(Pin inputPullDown: {sda}) isHigh. (I2C scl: {scl} sda: {sda}) isThere: 104", "false", "I2C after other uses")
+check(f"(Pin inputPullDown: {sda}) isHigh. (I2C scl: {scl} sda: {sda}) hasDeviceAt: 104", "false", "I2C after other uses")
 
 def pulses(out, pin):
     b.ask(f"o := PWM servo: {out}. r := PulseInput servo: {pin}")

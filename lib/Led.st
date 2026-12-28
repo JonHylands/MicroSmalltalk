@@ -5,34 +5,57 @@ Object subclass: #Led
 
 !Led class methodsFor: 'instance creation'!
 new
-    ^super new initialize! !
+    "Answer the light on this board, switched off."
+
+    ^super new initialize; yourself.! !
 
 !Led methodsFor: 'initialization'!
 initialize
+    "Find out from the table of the board which kind of light it has, and switch it off."
+
     (Board includes: #led)
         ifTrue: [pin := Pin output: #led]
-        ifFalse: [
-            (Board includes: #neopixel) ifFalse: [^self error: 'the table of this board has no led or neopixel'].
-            (Board includes: #neopixelPower) ifTrue: [(Pin output: #neopixelPower) high].
-            pixel := NeoPixel pin: #neopixel].
-    self off! !
+        ifFalse: [self initializePixel].
+    self off.!
+
+initializePixel
+    "Use the color LED, and switch its power on if the board has a pin for that."
+
+    (Board includes: #neopixel) ifFalse: [
+        ^self error: 'the table of this board has no led or neopixel'].
+    (Board includes: #neopixelPower) ifTrue: [(Pin output: #neopixelPower) high].
+    pixel := NeoPixel pin: #neopixel.! !
 
 !Led methodsFor: 'switching'!
 on
-    self value: true!
+
+    self value: true.!
 
 off
-    self value: false!
+
+    self value: false.!
 
 toggle
-    self value: isOn not!
+    "Switch the light off if it is on, and on if it is off."
+
+    self value: isOn not.!
 
 isOn
-    ^isOn!
+
+    ^isOn.!
 
 value: aBoolean
-    "Some are on if the pin is low: ledOn in the table."
+    "Switch the light on for true, and off for false. A color LED is a dim blue."
+
     isOn := aBoolean.
-    pin isNil
-        ifTrue: [aBoolean ifTrue: [pixel red: 0 green: 0 blue: 20] ifFalse: [pixel off]]
-        ifFalse: [pin value: aBoolean == ((Board at: #ledOn ifAbsent: ['high']) = 'high')]! !
+    pin isNil ifFalse: [^pin value: aBoolean == self isOnWhenHigh].
+    aBoolean
+        ifTrue: [pixel red: 0 green: 0 blue: 20]
+        ifFalse: [pixel off].! !
+
+!Led methodsFor: 'private'!
+isOnWhenHigh
+    "Answer whether the light is on when its pin is high. On some boards it is on when the pin is
+    low; their table says so with ledOn."
+
+    ^(Board at: #ledOn ifAbsent: ['high']) = 'high'.! !

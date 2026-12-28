@@ -5,21 +5,31 @@ Object subclass: #Board
 
 !Board class methodsFor: 'accessing'!
 at: aName
-    "A number, or a String if it is none"
-    ^self at: aName ifAbsent: [self error: 'the table of this board has no ' , aName asString]!
+    "Answer what the table has for aName: a number, or a String if it is none. It is an error if the
+    table does not have that name."
+
+    ^self at: aName ifAbsent: [self error: 'the table of this board has no ' , aName asString].!
 
 at: aName ifAbsent: aBlock
+    "Answer what the table has for aName, or the value of aBlock if it does not have that name."
+
     | value |
     value := Smalltalk boardValueOf: aName.
     value isNil ifTrue: [^aBlock value].
-    ^value asNumber ifNil: [value]!
+    ^value asNumber ifNil: [value].!
 
 name
-    ^self at: #name ifAbsent: ['a board without a table']!
+    "Answer the name of this board, or of the device that it is."
+
+    ^self at: #name ifAbsent: ['a board without a table'].!
 
 includes: aName
-    ^(Smalltalk boardValueOf: aName) notNil! !
+    "Answer whether the table has that name."
+
+    ^(Smalltalk boardValueOf: aName) notNil.! !
 
 !Board class methodsFor: 'showing'!
 show
-    Transcript show: Smalltalk boardTable! !
+    "Show the whole table in the Transcript."
+
+    Transcript show: Smalltalk boardTable.! !

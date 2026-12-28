@@ -34,7 +34,7 @@ at: address
                 found := each]]].
     ^found!
 
-isThere: address
+hasDeviceAt: address
     ^(self at: address) notNil!
 
 write: bytes to: address

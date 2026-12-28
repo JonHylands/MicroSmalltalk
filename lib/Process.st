@@ -2,18 +2,26 @@ Process comment: 'An activity of its own, made with fork. It runs until it waits
 
 !Process methodsFor: 'accessing'!
 name
-    ^name!
+    "Answer the name that the list of processes shows."
+
+    ^name.!
 
 name: aString
-    name := aString!
+
+    name := aString.!
 
 priority
-    ^priority!
+    "Answer how important this process is. One with a higher number runs first."
+
+    ^priority.!
 
 error
-    "What stopped this process, or nil."
-    ^error! !
+    "Answer the error that stopped this process, or nil if there was none."
+
+    ^error.! !
 
 !Process methodsFor: 'testing'!
 isTerminated
-    ^self state == #terminated! !
+    "Answer whether this process has come to its end, or was terminated."
+
+    ^self state == #terminated.! !

@@ -28,12 +28,16 @@ this yet.
 ## Comments
 
 - A method that is not obvious starts with a comment that says what it accomplishes.
+- It begins with a verb: "Answer the count", "Set the pulse", "Switch the light off".
+- A method that hands its work to a primitive always has a comment, because the code does not show what
+  happens. It says what the arguments are and in which units, what is answered, and what can go wrong.
 - If a comment has to explain each line, better names can usually replace it.
 
 ## Names
 
 - A class name says what the class is for in this program: `ForwarderQueue`, not `LineQueue`, which only
   says what it is, and not `Mailbox`, which could be anything.
+- A method name says what about: `hasDeviceAt:`, not `isThere:`, which leaves open what is there.
 - A number with a meaning gets a name. Used once, right beside its name, as in
   `firmwareVersion: 2`, that is enough. Otherwise a method answers it.
 - An address or register number appears only in the class that owns it, in the getter and setter of

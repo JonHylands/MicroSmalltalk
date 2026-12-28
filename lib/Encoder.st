@@ -1,25 +1,35 @@
-Encoder comment: 'A quadrature encoder. The hardware counts every edge of its two signals.'!
+Encoder comment: 'A quadrature encoder, which tells how far something has turned and in which direction. It has two signals, a and b. The hardware counts every edge of both in the background, so none are missed.'!
 
 Object subclass: #Encoder
     instanceVariableNames: 'pin'!
 
 !Encoder class methodsFor: 'instance creation'!
 a: aPin b: anotherPin
-    "Starts at 0. Exchange the pins to count the other way."
-    ^self new setA: aPin b: anotherPin! !
+    "Answer an encoder on these pins, and begin to count at 0. Exchange the pins to count the other
+    way."
+
+    ^self new initialize: aPin b: anotherPin; yourself.! !
 
 !Encoder methodsFor: 'initialization'!
-setA: aPin b: anotherPin
+initialize: aPin b: anotherPin
+    "Have the hardware begin to count. It knows the encoder by its first pin."
+
     pin := aPin.
-    Smalltalk encoderOn: aPin and: anotherPin! !
+    Smalltalk encoderOn: aPin and: anotherPin.! !
 
 !Encoder methodsFor: 'accessing'!
 value
-    "Four for each line of the encoder. After 1073741823 comes -1073741824."
-    ^Smalltalk encoderAt: pin!
+    "Answer the count: up in one direction, and down in the other. Each line of the encoder counts
+    four times. After 1073741823 comes -1073741824."
+
+    ^Smalltalk encoderAt: pin.!
 
 value: anInteger
-    Smalltalk encoderAt: pin put: anInteger!
+    "Go on counting from anInteger."
+
+    Smalltalk encoderAt: pin put: anInteger.!
 
 reset
-    self value: 0! !
+    "Go on counting from 0."
+
+    self value: 0.! !

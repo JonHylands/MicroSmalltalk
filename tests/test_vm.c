@@ -1207,8 +1207,8 @@ static void test_hardware(void)
 
     /* I2C: the real code against a pretend device; [ start, + accepted, - not, ] stop */
     run(vm, "i := I2C scl: 8 sda: 9");
-    expect_hw(vm, "i isThere: 104", "true", "[d0+ ];");
-    expect_hw(vm, "i isThere: 105", "false", "[d2- ];");
+    expect_hw(vm, "i hasDeviceAt: 104", "true", "[d0+ ];");
+    expect_hw(vm, "i hasDeviceAt: 105", "false", "[d2- ];");
     expect_hw(vm, "i write: #[1 2 255] to: 104 register: 16. 0", "0", "[d0+ 10+ 01+ 02+ ff+ ];");
     expect_hw(vm, "i read: 3 from: 104 register: 16", "#[1 2 255]", "[d0+ 10+ [d1+ 01+ 02+ ff- ];");
     expect_hw(vm, "i byte: 200 to: 104 register: 5. i byteFrom: 104 register: 5", "200", "[d0+ 05+ c8+ ];[d0+ 05+ [d1+ c8- ];");
@@ -1228,11 +1228,11 @@ static void test_hardware(void)
     expect(vm, "(I2C scl: 8 sda: 8) scan", "!two pins");
     expect(vm, "(I2C scl: 8 sda: 99) scan", "!two pins");
     expect(vm, "(I2C scl: 8 sda: nil) scan", "!pin must be");
-    expect(vm, "Smalltalk i2c: #(1) isThere: 3", "!does not describe a connection");
+    expect(vm, "Smalltalk i2c: #(1) hasDeviceAt: 3", "!does not describe a connection");
     hal_linux_i2c_stuck = true;
-    expect(vm, "i isThere: 104", "!pull-up resistors");
+    expect(vm, "i hasDeviceAt: 104", "!pull-up resistors");
     hal_linux_i2c_stuck = false;
-    expect(vm, "i isThere: 104", "true");
+    expect(vm, "i hasDeviceAt: 104", "true");
     expect(vm, "1 to: 200 do: [:k | i read: 20 from: 104 register: 16]. (i read: 1 from: 104 register: 18) at: 1", "255");
 
     expect_hw(vm, "s := SPI sck: 1 mosi: 2 miso: 3 select: 4", "a SPI", "pin 4 mode 3;pin 4 = 1;");

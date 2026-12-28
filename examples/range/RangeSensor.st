@@ -37,7 +37,7 @@ start
 startNow
     self switchOff.
     shutdown isNil ifFalse: [Smalltalk wait: 10. shutdown high. Smalltalk wait: 50].
-    current := (i2c isThere: address) ifTrue: [address] ifFalse: [16r29].
+    current := (i2c hasDeviceAt: address) ifTrue: [address] ifFalse: [16r29].
     self isRightModel ifFalse: [^DeviceError signal: 'this is not a ' , self class name].
     self setUp.
     current = address ifFalse: [

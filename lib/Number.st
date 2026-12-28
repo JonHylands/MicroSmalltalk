@@ -80,32 +80,52 @@ ln
 
 !Number methodsFor: 'time'!
 milliseconds
-    "All times are whole milliseconds, up to 12 days: Smalltalk wait: 1.5 seconds."
-    ^self rounded!
+    "Answer the receiver's value as whole milliseconds. All times are, up to 12 days:
+    Smalltalk wait: 1.5 seconds."
+
+    ^self rounded.!
 
 ms
-    ^self milliseconds!
+    "Answer the receiver's value as whole milliseconds."
+
+    ^self milliseconds.!
 
 second
-    ^self seconds!
+    "Answer the receiver's value, in seconds, as milliseconds."
+
+    ^self seconds.!
 
 seconds
-    ^(self * 1000) rounded!
+    "Answer the receiver's value, in seconds, as milliseconds."
+
+    ^(self * 1000) rounded.!
 
 minute
-    ^self minutes!
+    "Answer the receiver's value, in minutes, as milliseconds."
+
+    ^self minutes.!
 
 minutes
-    ^(self * 60000) rounded!
+    "Answer the receiver's value, in minutes, as milliseconds."
+
+    ^(self * 60000) rounded.!
 
 hour
-    ^self hours!
+    "Answer the receiver's value, in hours, as milliseconds."
+
+    ^self hours.!
 
 hours
-    ^(self * 3600000) rounded!
+    "Answer the receiver's value, in hours, as milliseconds."
+
+    ^(self * 3600000) rounded.!
 
 day
-    ^self days!
+    "Answer the receiver's value, in days, as milliseconds."
+
+    ^self days.!
 
 days
-    ^(self * 86400000) rounded! !
+    "Answer the receiver's value, in days, as milliseconds."
+
+    ^(self * 86400000) rounded.! !

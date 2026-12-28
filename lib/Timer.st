@@ -5,70 +5,98 @@ Object subclass: #Timer
 
 !Timer class methodsFor: 'instance creation'!
 every: milliseconds do: aBlock
-    "Timer every: 10 ms do: [...]. The first time is after the first 10 ms. The block
-    can take the timer as its argument."
-    ^self new setPeriod: milliseconds repeats: true block: aBlock; start!
+    "Start a timer that evaluates aBlock again and again, and answer it. The first time is after
+    that many milliseconds, not at once. aBlock can take the timer as its argument, for example to
+    stop it."
+
+    ^self new
+        initialize: milliseconds repeats: true block: aBlock;
+        start;
+        yourself.!
 
 after: milliseconds do: aBlock
-    "Once. restart makes it wait from the beginning again."
-    ^self new setPeriod: milliseconds repeats: false block: aBlock; start! !
+    "Start a timer that evaluates aBlock once, after that many milliseconds, and answer it. restart
+    makes it wait from the beginning again."
+
+    ^self new
+        initialize: milliseconds repeats: false block: aBlock;
+        start;
+        yourself.! !
 
 !Timer methodsFor: 'initialization'!
-setPeriod: milliseconds repeats: aBoolean block: aBlock
+initialize: milliseconds repeats: aBoolean block: aBlock
+
     self period: milliseconds.
     repeats := aBoolean.
     block := aBlock.
-    priority := Processor userInterruptPriority! !
+    priority := Processor userInterruptPriority.! !
 
 !Timer methodsFor: 'accessing'!
 period
-    ^period!
+    "Answer the time between ticks, in milliseconds."
+
+    ^period.!
 
 period: milliseconds
-    "Counts from the next tick on."
+    "Set the time between ticks. It counts from the next tick on."
+
     milliseconds rounded < 1 ifTrue: [^self error: 'the time must be 1 ms or more'].
-    period := milliseconds rounded!
+    period := milliseconds rounded.!
 
 priority: aNumber
-    "It is 60 at first: above the prompt, so a block that never waits holds that up."
+    "Set the priority of the process that evaluates the block. It is 60 at first: above the prompt,
+    so a block that never waits holds that up."
+
     process == nil ifFalse: [process priority: aNumber].
-    priority := aNumber!
+    priority := aNumber.!
 
 error
-    "What stopped it, or nil."
-    ^process == nil ifFalse: [process error]! !
+    "Answer the error in the block that stopped this timer, or nil if there was none."
+
+    ^process == nil ifFalse: [process error].! !
 
 !Timer methodsFor: 'testing'!
 isRunning
-    "No more after an error in the block."
-    ^process ~~ nil and: [process isTerminated not and: [process error == nil]]! !
+    "Answer whether there will be more ticks. There are none after an error in the block."
+
+    ^process ~~ nil and: [process isTerminated not and: [process error == nil]].! !
 
 !Timer methodsFor: 'running'!
 start
-    "Also starts it again after stop or an error."
+    "Begin to count the time from now. This also starts the timer again after stop or an error."
+
     | begin |
     self stop.
     begin := Smalltalk milliseconds.
     process := [self runFrom: begin] newProcess.
-    process name: 'timer'; priority: priority; resume!
+    process
+        name: 'timer';
+        priority: priority;
+        resume.!
 
 restart
-    self start!
+    "Count the time from the beginning again."
+
+    self start.!
 
 stop
-    "In its own block, that still runs to its end. Otherwise the block is terminated if
-    it is waiting for something."
+    "End the ticks. If the block does this itself, it still runs to its end. Otherwise it is
+    terminated if it is waiting for something."
+
     | old |
     old := process.
     process := nil.
-    (old == nil or: [old == Processor activeProcess]) ifFalse: [old terminate]! !
+    (old == nil or: [old == Processor activeProcess]) ifFalse: [old terminate].! !
 
 !Timer methodsFor: 'private'!
 runFrom: begin
+    "Wait for each tick and evaluate the block. This is what the process of the timer does. It ends
+    when stop or start has put something else into process."
+
     | me due |
     me := Processor activeProcess.
     due := begin.
     [due := Smalltalk waitForTick: period after: due.
-     block cull: self.
-     repeats and: [process == me]] whileTrue.
-    process == me ifTrue: [process := nil]! !
+    block cull: self.
+    repeats and: [process == me]] whileTrue.
+    process == me ifTrue: [process := nil].! !

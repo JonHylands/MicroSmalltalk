@@ -1,22 +1,31 @@
+"A time to wait for: (Delay for: 2 seconds) wait. It is the same as Smalltalk wait: 2 seconds."!
+
 Object subclass: #Delay
     instanceVariableNames: 'milliseconds'!
 
 !Delay class methodsFor: 'instance creation'!
 for: milliseconds
-    "(Delay for: 2 seconds) wait"
-    ^self new setMilliseconds: milliseconds!
+    "Answer a delay of that many milliseconds. It does not begin before wait is sent."
+
+    ^self new initialize: milliseconds; yourself.!
 
 forMilliseconds: aNumber
-    ^self new setMilliseconds: aNumber!
+    "Answer a delay of that many milliseconds, as for: does. Other Smalltalks have this one."
+
+    ^self for: aNumber.!
 
 forSeconds: aNumber
-    ^self forMilliseconds: aNumber * 1000! !
+    "Answer a delay of that many seconds."
+
+    ^self for: aNumber seconds.! !
 
 !Delay methodsFor: 'initialization'!
-setMilliseconds: aNumber
-    milliseconds := aNumber rounded! !
+initialize: aNumber
+
+    milliseconds := aNumber rounded.! !
 
 !Delay methodsFor: 'waiting'!
 wait
-    "Other processes run meanwhile."
-    Smalltalk wait: milliseconds! !
+    "Hold up the process that sends this for that time. Other processes run meanwhile."
+
+    Smalltalk wait: milliseconds.! !
