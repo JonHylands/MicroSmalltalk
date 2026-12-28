@@ -490,7 +490,8 @@ would be one, such as `-1 sqrt`, is an error. `sqrt`, `sin`, `arcTan:`, `ln`,
   When that is full only it is collected, and what survives twice becomes old.
   Everything is collected only when the old objects need room, or by `Smalltalk
   garbageCollect`; that still takes a long time if there are many objects. Marking
-  uses a small fixed stack; if it overflows, the heap is rescanned.
+  uses a small fixed stack; if it overflows, the
+  objects still to be scanned are flagged, and found in the object table.
 - Running code cannot use the last 1 KB and 32 objects, so that the prompt can
   still compile `big := nil` after running out of memory.
 - Symbols are never collected.

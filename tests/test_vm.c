@@ -589,6 +589,9 @@ static void test_generations(void)
     expect(vm, "| n p | n := 0. p := k. [p isNil] whileFalse: [n := n + p key. p := p value]. n", "80200");
     run(vm, "k := nil. 1 to: 400 do: [:i | k := k -> i]. 1 to: 3000 do: [:i | junk := i printString]");
     expect(vm, "| n p | n := 0. p := k. [p isNil] whileFalse: [n := n + p value. p := p key]. n", "80200");
+    /* The same when everything is marked, and one with branches deeper than the mark stack */
+    run(vm, "k := nil. 1 to: 1500 do: [:i | k := {k. i. {i}}]. Smalltalk garbageCollect; garbageCollect");
+    expect(vm, "| n p | n := 0. p := k. [p isNil] whileFalse: [n := n + (p at: 2) + ((p at: 3) at: 1). p := p at: 1]. n", "2251500");
     /* Short-lived objects never get old. */
     run(vm, "k := old := w := junk := nil. Smalltalk garbageCollect");
     if (!stress && !flat) {

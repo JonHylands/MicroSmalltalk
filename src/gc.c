@@ -23,6 +23,7 @@
 #include <string.h>
 
 #define MARK 0x80u /* in ObjHeader.info */
+#define UNSCANNED 0x20u /* marked, but what it refers to is not */
 
 /* An unused table entry holds the next unused index, tagged with a low 1
  * that no address has. */
@@ -66,8 +67,8 @@ static inline bool mark_one(VM *vm, oop o)
  * and how far through its references we are, so a wide object needs one
  * entry; only depth uses up the stack. An entry is dropped on its last
  * reference, so lists linked by their last field need no depth either. If
- * the stack does fill up, the object stays marked but unscanned, and
- * mark_all looks for it afterwards. */
+ * the stack does fill up, the object is marked UNSCANNED, and mark_all looks
+ * for it afterwards. */
 static void mark(VM *vm, oop o)
 {
     MarkEntry *stack = vm->mark_stack;
@@ -82,7 +83,10 @@ static void mark(VM *vm, oop o)
         if (i >= pointer_count(h)) n--;
         if (!mark_one(vm, child)) continue;
         if (n < MARK_STACK) stack[n++] = (MarkEntry){child >> 2, 0};
-        else vm->mark_overflow = true;
+        else {
+            header_at(vm, child >> 2)->info |= UNSCANNED;
+            vm->mark_overflow = true;
+        }
     }
 }
 
@@ -140,7 +144,9 @@ static void mark_all(VM *vm, bool minor)
         for (uint32_t i = 1; i < vm->ot_used; i++) {
             uint8_t *p = vm->ot[i];
             if (!om_in_young(vm, p) && (minor || !entry_live(p) || !om_in_old(vm, p))) continue;
-            if (header_at(vm, i)->info & MARK) mark_references(vm, i);
+            if (!(header_at(vm, i)->info & UNSCANNED)) continue;
+            header_at(vm, i)->info &= ~UNSCANNED;
+            mark_references(vm, i);
         }
     }
 }
@@ -388,7 +394,7 @@ bool gc_check(const VM *vm)
         const ObjHeader *h = header_at(vm, i);
         if (om_in_young(vm, vm->ot[i]) ? vm->ot[i] >= vm->young + vm->young_used || !is_body(vm, vm->ot[i] - 4)
             : om_in_old(vm, vm->ot[i]) ? vm->ot[i] >= vm->heap + vm->heap_used : !om_permanent(vm, i)) return false;
-        if ((h->info & MARK) || !good_ref(vm, h->cls)) return false;
+        if ((h->info & (MARK | UNSCANNED)) || !good_ref(vm, h->cls)) return false;
         for (uint32_t k = 0; k < pointer_count(h); k++)
             if (!good_ref(vm, ((const oop *)(h + 1))[k])) return false;
     }
