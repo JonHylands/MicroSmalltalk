@@ -10,7 +10,7 @@ HEADERS = src/vm.h src/link.h src/hal.h src/i2c.h src/table.h src/settings.h src
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst build/mstlink build/lamps.img build/blink.img build/imu.img build/bno085.img build/range.img
+all: build/mst build/mstlink build/lamps.img build/blink.img build/imu.img build/bno085.img build/range.img build/display.img
 
 build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
@@ -39,6 +39,11 @@ build/blink.img: build/mstc build/base.img $(wildcard examples/blink/*.st)
 build/imu.img: build/mstc build/base.img $(wildcard examples/imu/*.st)
 	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/imu/*.st))
 
+DISPLAY_TEST = examples/display/Display.st $(sort $(wildcard tests/display/*.st))
+build/display_test.img: build/mstc build/base.img $(DISPLAY_TEST)
+	@./build/mstc -b build/base.img -o $@ $(DISPLAY_TEST) > /dev/null
+build/display.img: build/mstc build/base.img $(wildcard examples/display/*.st)
+	./build/mstc -b build/base.img -o $@ $(sort $(wildcard examples/display/*.st))
 RANGE = $(sort $(wildcard examples/range/*ange*.st examples/range/VL*.st tests/range/*.st))
 build/range_test.img: build/mstc build/base.img $(RANGE)
 	@./build/mstc -b build/base.img -o $@ $(RANGE) > /dev/null
@@ -56,7 +61,7 @@ build/test_vm: $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c $(HEADE
 	$(CC) $(WARN) $(SANITIZE) $(CORE) $(HAL) $(HOST) tests/test_vm.c build/base_image.c -o $@ -lm
 
 # Independent sections, run side by side by "make test".
-SECTIONS = settings gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink devices range table json page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
+SECTIONS = settings gc-flat snippets-flat exhaustion-flat debugger debugger-stress processes processes-stress link link-stress mstlink devices range display table json page snippets snippets-copied changes-copied image image-stress gc changes changes-stress exhaustion snippets-stress gc-stress exhaustion-stress \
            fuzz-1 fuzz-2 fuzz-3 fuzz-4 fuzz-stress exceptions-1 exceptions-2 exceptions-stress
 JOBS ?= $(shell n=$$(nproc 2>/dev/null || echo 2); [ $$n -gt 10 ] && echo 10 || echo $$n)
 
@@ -72,6 +77,8 @@ run-mstlink: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_mstlink.py
 run-devices: build/mst build/mstlink build/mstc build/base.img
 	@python3 tests/test_devices.py
+run-display: build/mst build/display_test.img
+	@python3 tests/test_display.py
 run-range: build/mst build/range_test.img
 	@python3 tests/test_range.py
 run-json: build/mst

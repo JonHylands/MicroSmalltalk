@@ -262,12 +262,14 @@ On an STM32F405 and an RP2040 the hardware does the transfer, if it can use the 
 that relies on nobody else running should read its sensors before that. Otherwise `src/i2c.c` switches the pins, and
 nothing else runs meanwhile; reading 14 bytes at 400 kHz takes about half a millisecond.
 
-There are classes for some sensors in `examples/`:
+There are classes for some devices in `examples/`:
 
 - `imu`: the ICM20948, for acceleration, rotation and magnetic field.
 - `bno085`: the BNO085, which sends its angles over a serial port.
 - `range`: the VL53L1X and the VL6180X, which measure distances. Several can share a bus, if each has a pin for its
   shutdown input. The VL6180X has not been tried with a real one.
+- `display`: small OLED displays with an SSD1306, 128 x 32 or 128 x 64, for text, lines and pictures. Those with an SH1106 have not
+  been tried.
 
 ### SPI
 
