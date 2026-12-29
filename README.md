@@ -51,7 +51,7 @@ Then change it while it runs, in the browser or in your own editor:
 | --- | --- | --- | --- |
 | Tried on | TinyS3 | WeAct Core Board, Adafruit Feather | Raspberry Pi Pico |
 | Pins, NeoPixels, PWM, analog inputs, SPI | yes | yes | yes |
-| I2C | in software | in software | by the hardware |
+| I2C | in software | by the hardware | by the hardware |
 | Serial ports | yes | yes | yes |
 | ... on one wire, `wire:` | | yes | |
 | ... with a direction pin, `direction:` | | yes | yes |
@@ -258,7 +258,7 @@ Any two pins will do. I2C needs pull-up resistors, which most sensor boards have
 a quick try. A sensor that does not answer is a `DeviceError` (see [Exceptions](#exceptions));
 `hasDeviceAt:` answers a Boolean instead.
 
-On an RP2040 the hardware does the transfer, if it can use the pins: the process that asks waits, and others run meanwhile. So code
+On an STM32F405 and an RP2040 the hardware does the transfer, if it can use the pins: the process that asks waits, and others run meanwhile. So code
 that relies on nobody else running should read its sensors before that. Otherwise `src/i2c.c` switches the pins, and
 nothing else runs meanwhile; reading 14 bytes at 400 kHz takes about half a millisecond.
 

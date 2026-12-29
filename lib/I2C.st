@@ -1,7 +1,7 @@
 "An I2C bus: devices on two wires, SCL and SDA, each with an address from 8 to 119. Any two
 pins will do. The wires need pull-up resistors, which most sensor boards have.
 
-On an RP2040 the hardware does the transfers, if it can use the pins: the process that asks
+On an STM32F405 and an RP2040 the hardware does the transfers, if it can use the pins: the process that asks
 waits, and others run meanwhile. Elsewhere nothing else runs during a transfer. If a device does
 not answer, or the wires do not work, that is a DeviceError.
 

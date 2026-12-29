@@ -244,7 +244,7 @@ const char *hal_pulses(uint32_t pin, uint32_t min_us, uint32_t max_us)
     int t = -1;
     uint32_t ch = 0;
     bool possible = false;
-    if (!pin_usable(pin)) return "this pin cannot measure pulses; the README has a list";
+    if (!pin_usable(pin)) return "this pin cannot measure pulses; docs/stm32f405.md has a list";
     timer_release(pin);
     for (uint32_t i = 0; i < NCLOCK; i++) {
         if (clock_pins[i].pin != pin) continue;
@@ -256,7 +256,7 @@ const char *hal_pulses(uint32_t pin, uint32_t min_us, uint32_t max_us)
         possible = true;
         if (channel_free(pwm_pins[i].timer, pwm_pins[i].channel, T_PULSES)) { t = pwm_pins[i].timer; ch = pwm_pins[i].channel; }
     }
-    if (!possible) return "this pin cannot measure pulses; the README has a list";
+    if (!possible) return "this pin cannot measure pulses; docs/stm32f405.md has a list";
     if (t < 0) return "the timer of this pin is in use for something else";
     TIM_TypeDef *tim = timers[t].tim;
     if (!timers[t].users && t != CLOCK_TIMER) {
@@ -337,7 +337,7 @@ const char *hal_encoder(uint32_t a, uint32_t b)
             t = pwm_pins[i].timer;
             swapped = pwm_pins[i].channel == 1;
         }
-    if (t < 0) return "these pins cannot read an encoder; the README has a list";
+    if (t < 0) return "these pins cannot read an encoder; docs/stm32f405.md has a list";
     timer_release(a);
     timer_release(b);
     if (timers[t].users) return "the timer of these pins is in use for something else";
@@ -477,7 +477,7 @@ const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
         miso = s->miso == HAL_NO_PIN ? 0 : spi_pin(s->miso, unit, 2);
         if (clock >= 0 && mosi >= 0 && miso >= 0) break;
     }
-    if (unit == 3) return "these pins cannot do SPI together; the README has a list";
+    if (unit == 3) return "these pins cannot do SPI together; docs/stm32f405.md has a list";
     SPI_TypeDef *spi = units[unit];
     RCC->APB1ENR |= RCC_APB1ENR_SPI2EN | RCC_APB1ENR_SPI3EN;
     RCC->APB2ENR |= RCC_APB2ENR_SPI1EN;
@@ -604,7 +604,7 @@ const char *hal_uart_open(const HalUart *wanted, void (*received)(void *ctx, uin
     uint32_t tx = wanted->tx, rx = wanted->rx, baud = wanted->baud, direction = wanted->direction, i = 0;
     bool one_wire = rx == HAL_NO_PIN;
     while (i < sizeof serial_pins / sizeof serial_pins[0] && (serial_pins[i].tx != tx || (!one_wire && serial_pins[i].rx != rx))) i++;
-    if (i == sizeof serial_pins / sizeof serial_pins[0]) return "these pins cannot be a serial port; the README has a list";
+    if (i == sizeof serial_pins / sizeof serial_pins[0]) return "these pins cannot be a serial port; docs/stm32f405.md has a list";
     uint32_t unit = serial_pins[i].unit, clock = unit == 0 || unit == 5 ? APB2 : APB1;
     if (baud > clock / 16 || clock / baud > 0xFFFF) return "this chip cannot do this baud rate on these pins";
     if (direction != HAL_NO_PIN && (direction == tx || direction == rx || !pin_usable(direction))) return "this cannot be the direction pin";
@@ -681,10 +681,6 @@ size_t hal_uart_read(uint32_t unit, uint8_t *bytes, size_t n)
  * An interrupt for each byte. The clock waits for it, so being late does no harm, if the
  * last three bytes that arrive are taken in the way that ST's manual (RM0090) describes. */
 
-/* Not tried on a board yet, so src/i2c.c still does it all: make HARDWARE_I2C=1 to try. */
-#ifndef HARDWARE_I2C
-#define HARDWARE_I2C 0
-#endif
 #define I2C_LATE 25 /* milliseconds that a device may hold the clock, all together */
 #define I2C_INTERRUPTS (I2C_CR2_ITEVTEN | I2C_CR2_ITERREN | I2C_CR2_ITBUFEN)
 typedef enum { I2C_START, I2C_ADDRESS, I2C_SEND, I2C_RECEIVE } I2cStep; /* what it waits for */
@@ -842,7 +838,6 @@ bool hal_i2c_busy(uint32_t pin)
 HalI2cStart hal_i2c_start(const HalI2c *i2c, const uint8_t *out, size_t nout, size_t nin,
                           void (*done)(void *ctx, uint32_t bus), void *ctx, uint32_t *bus)
 {
-    if (!HARDWARE_I2C) return HAL_I2C_NOT;
     uint32_t k = 0, npins = sizeof i2c_pins / sizeof i2c_pins[0];
     while (k < npins && (i2c_pins[k].scl != i2c->scl || i2c_pins[k].sda != i2c->sda)) k++;
     if (k == npins) return HAL_I2C_NOT;

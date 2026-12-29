@@ -95,7 +95,7 @@ const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n
 {
     uint32_t unit = spi->sck / 8 % 2;
     if (!spi_pin(spi->sck, 2, unit) || (spi->mosi != HAL_NO_PIN && !spi_pin(spi->mosi, 3, unit)) ||
-        (spi->miso != HAL_NO_PIN && !spi_pin(spi->miso, 0, unit))) return "these pins cannot be an SPI bus; the README has a list";
+        (spi->miso != HAL_NO_PIN && !spi_pin(spi->miso, 0, unit))) return "these pins cannot be an SPI bus; docs/rp2040.md has a list";
     /* clock / prescale, which is even, / (1 + rate) */
     uint32_t prescale = 2;
     if (!spi->hz) return "this frequency is too low";
