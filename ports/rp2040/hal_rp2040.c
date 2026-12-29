@@ -11,6 +11,7 @@
 #include "hardware/structs/timer.h"
 
 #include <stdio.h>
+#include <string.h>
 
 /* ---- Pins ---------------------------------------------------------------- */
 
@@ -242,6 +243,51 @@ const char *hal_watchdog(uint32_t milliseconds) { return milliseconds ? NOT_YET 
 void hal_watchdog_feed(void) {}
 void hal_watchdog_pause(bool paused) { (void)paused; }
 bool hal_crash(uint32_t index, char *text, size_t size) { (void)index; (void)text; (void)size; return false; }
-const uint8_t *hal_saved(int area, size_t *size) { (void)area; *size = 0; return NULL; }
-bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes) { (void)area; (void)offset; (void)words; (void)bytes; return false; }
-bool hal_saved_erase(int area) { (void)area; return false; }
+
+/* ---- What programs save --------------------------------------------------------
+ * While flash is written or erased, nothing can be read from it, so no interrupt may
+ * come: it would run from there. The SDK's functions are in RAM. */
+static bool saved_range(int area, uint32_t offset, size_t bytes) { return (area == 0 || area == 1) && offset <= SAVED_SIZE && bytes <= SAVED_SIZE - offset; }
+
+const uint8_t *hal_saved(int area, size_t *size)
+{
+    *size = SAVED_SIZE;
+    return SAVED + area * SAVED_SIZE;
+}
+/* The chip writes pages of 256 bytes. Bytes of all ones leave what is there. */
+bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes)
+{
+    static uint8_t page[FLASH_PAGE_SIZE];
+    if (offset % 4 || bytes % 4 || !saved_range(area, offset, bytes)) return false;
+    size_t size;
+    const uint8_t *to = hal_saved(area, &size) + offset, *from = words;
+    for (size_t done = 0; done < bytes;) {
+        uint32_t at = (uint32_t)(uintptr_t)(to + done) - XIP_BASE, skip = at % FLASH_PAGE_SIZE;
+        size_t n = FLASH_PAGE_SIZE - skip < bytes - done ? FLASH_PAGE_SIZE - skip : bytes - done;
+        memset(page, 0xFF, sizeof page);
+        memcpy(page + skip, from + done, n);
+        uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        flash_range_program(at - skip, page, sizeof page);
+        __set_PRIMASK(mask);
+        done += n;
+    }
+    return !memcmp(to, words, bytes);
+}
+bool hal_saved_erase(int area)
+{
+    if (!saved_range(area, 0, SAVED_SIZE)) return false;
+    size_t size;
+    const uint8_t *from = hal_saved(area, &size);
+    /* In pieces, because the start has a time limit: see count_starts. */
+    for (size_t done = 0; done < SAVED_SIZE; done += FLASH_BLOCK_SIZE) {
+        uint32_t mask = __get_PRIMASK();
+        __disable_irq();
+        flash_range_erase((uint32_t)(uintptr_t)(from + done) - XIP_BASE, FLASH_BLOCK_SIZE);
+        __set_PRIMASK(mask);
+        start_goes_on();
+    }
+    for (size_t i = 0; i < SAVED_SIZE; i++)
+        if (from[i] != 0xFF) return false;
+    return true;
+}

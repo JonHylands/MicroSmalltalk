@@ -122,6 +122,7 @@ static void count_starts(void)
     watchdog_hw->load = 0xFFFFFF; /* 8 seconds, later; for now the clock is slower */
     hw_set_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);
 }
+void start_goes_on(void) { watchdog_hw->load = 0xFFFFFF; }
 void start_succeeded(void)
 {
     hw_clear_bits(&watchdog_hw->ctrl, WATCHDOG_CTRL_ENABLE_BITS);

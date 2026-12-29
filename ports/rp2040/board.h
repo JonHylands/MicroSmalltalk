@@ -25,6 +25,8 @@ typedef enum { HardFault_IRQn = -13, SVCall_IRQn = -5, PendSV_IRQn = -2, SysTick
 #define BOARD_TABLE ((const void *)0x10080000)
 #define BUNDLE ((const uint32_t *)0x10100000)
 #define BUNDLE_SIZE (512 * 1024)
+#define SAVED ((const uint8_t *)0x10180000)
+#define SAVED_SIZE (128 * 1024) /* two of these; 256 KB behind them are free */
 
 #define PINS 30
 
@@ -32,6 +34,7 @@ typedef enum { HardFault_IRQn = -13, SVCall_IRQn = -5, PendSV_IRQn = -2, SysTick
 _Noreturn void restart(void);
 _Noreturn void enter_bootloader(void);
 void start_succeeded(void);
+void start_goes_on(void); /* it takes longer, but is all right */
 const char *crash_report(void); /* about the last run, or NULL */
 extern uint8_t memory_start[], memory_end[]; /* what is left */
 

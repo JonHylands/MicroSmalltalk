@@ -56,7 +56,7 @@ Then change it while it runs, in the browser or in your own editor:
 | ... on one wire, `wire:` | | yes | |
 | ... with a direction pin, `direction:` | | yes | yes |
 | `Encoder`, `PulseInput` | | yes | |
-| `Settings`, `File` | | yes | |
+| `Settings`, `File` | | yes | yes |
 | `Watchdog`, `CrashLog` | | yes | |
 
 SPI has not been tried with a real device on the RP2040.
