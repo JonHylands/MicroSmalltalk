@@ -62,7 +62,7 @@ Then change it while it runs, in the browser or in your own editor:
 SPI has not been tried with a real device on the RP2040.
 
 Not in the language yet: class-side instance variables, one-way `becomeForward:`, `allInstances`, `thisContext`,
-LargeIntegers and Fractions.
+LargeIntegers, Fractions and Streams (`ReadStream`, `WriteStream`).
 
 ## Applications
 
