@@ -466,8 +466,15 @@ static int spi_pin(uint32_t pin, uint32_t unit, uint32_t role)
     return -1;
 }
 
+#define ONE_LINE "this chip cannot do SPI with four data pins"
+const char *hal_spi_quad(const HalSpi *s, const uint8_t *out, size_t n)
+{
+    (void)s, (void)out, (void)n;
+    return ONE_LINE;
+}
 const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
 {
+    if (s->data2 != HAL_NO_PIN) return ONE_LINE;
     static SPI_TypeDef *const units[] = {SPI1, SPI2, SPI3};
     uint32_t unit = 0;
     int clock = -1, mosi = -1, miso = -1;

@@ -623,6 +623,30 @@ spi: connection send: bytes receive: aBoolean
     number instead of bytes sends that many zeros, and 0 only sets up the bus. connection is an Array
     with the clock, output and input pins, the frequency and the mode. See SPI."!
 
+spi: connection sendQuad: bytes from: first to: last
+    "Send some of the bytes to an SPI device, four bits at a time. connection has an Array of four data pins in
+    place of the output pin. See SPI."!
+
+canvas: canvas rectangle: anArray color: color
+    "Fill a rectangle: x, y, width and height. canvas is an Array with a ByteArray, the width and the height. See
+    Canvas."!
+
+canvas: canvas line: anArray color: color
+    "Draw a line with round ends: from x, y, to x, y, and how thick."!
+
+canvas: canvas ring: anArray color: color
+    "Draw a ring or a part of it: the x and y of its middle, the outer and the inner radius, the first angle and how
+    many degrees, clockwise from the top."!
+
+canvas: canvas at: anArray color: color text: aString font: aByteArray
+    "Draw a text with its left upper corner at x, y."!
+
+widthOf: aString font: aByteArray
+    "Answer how many pixels wide a text is."!
+
+canvas: canvas copy: anArray from: anotherCanvas
+    "Copy a part of another canvas to x, y. The part is given by its left, top, width and height."!
+
 uartOpen: connection signal: aSemaphore
     "Open a serial port, and answer its number. aSemaphore is signaled whenever something arrives.
     connection is an Array with the pins to send and to receive on, the baud rate, and the direction

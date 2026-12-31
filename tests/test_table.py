@@ -66,6 +66,10 @@ with tempfile.TemporaryDirectory() as folder:
     for path in sorted(glob.glob("boards/*.txt")):
         ok, said = table(t, open(path).read())
         check(ok, path, said)
+        if "led=" not in said and "neopixel=" not in said:
+            out, log = run(t, "Led new")
+            check("has no led or neopixel" in out, f"{path}: it has no LED", out + log)
+            continue
         out, log = run(t, "l := Led new. l on. a := l isOn. l toggle. {a. l isOn}")
         check(out == "(true false)\n" and ("= 1]" in log or "grb 000014" in log), f"{path}: its LED", out + log)
     with open(folder + "/device.txt", "w") as f:

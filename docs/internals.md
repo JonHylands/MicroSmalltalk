@@ -17,6 +17,7 @@ How each port works is on the page of its chip.
 | `src/process.c` | Processes: scheduling, waiting, switching |
 | `src/exceptions.c` | `on:do:` and `signal`; errors of the VM become exceptions |
 | `src/prims.c`, `src/prims_net.c` | Methods written in C; those for the network do nothing without `MST_NETWORK` |
+| `src/prims_draw.c` | Drawing on a canvas |
 | `src/compiler.c` | Tokenizer and compiler |
 | `src/print.c` | `printString` |
 | `src/classes.c` | Defining and changing classes |
@@ -26,6 +27,7 @@ How each port works is on the page of its chip.
 | `src/net.h`, `src/sockets.c` | Sockets that never wait, for Linux and ESP-IDF |
 | `src/radio.h`, `src/bluetooth.h` | What a port with a radio provides; `radio_linux.c` and `bluetooth_linux.c` are fakes |
 | `net/` | Classes for the network, for devices that want them |
+| `display/` | Classes for color displays, the same way |
 | `src/i2c.c` | I2C, by switching pins |
 | `src/table.c` | The table of the board |
 | `src/link.c`, `src/link.h` | Requests from `mstlink`, and how they are packed |

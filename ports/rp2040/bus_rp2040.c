@@ -91,8 +91,15 @@ const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)
 /* Which unit a pin belongs to follows from bit 3, and its role from the last two bits. */
 static bool spi_pin(uint32_t pin, uint32_t role, uint32_t unit) { return pin < PINS && pin % 4 == role && pin / 8 % 2 == unit; }
 
+#define ONE_LINE "this chip cannot do SPI with four data pins"
+const char *hal_spi_quad(const HalSpi *s, const uint8_t *out, size_t n)
+{
+    (void)s, (void)out, (void)n;
+    return ONE_LINE;
+}
 const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n)
 {
+    if (spi->data2 != HAL_NO_PIN) return ONE_LINE;
     uint32_t unit = spi->sck / 8 % 2;
     if (!spi_pin(spi->sck, 2, unit) || (spi->mosi != HAL_NO_PIN && !spi_pin(spi->mosi, 3, unit)) ||
         (spi->miso != HAL_NO_PIN && !spi_pin(spi->miso, 0, unit))) return "these pins cannot be an SPI bus; docs/rp2040.md has a list";

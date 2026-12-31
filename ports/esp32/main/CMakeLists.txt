@@ -1,5 +1,5 @@
 set(ROOT ${CMAKE_CURRENT_LIST_DIR}/../../..)
-set(CORE objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table settings prims_net sockets)
+set(CORE objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table settings prims_net prims_draw sockets)
 list(TRANSFORM CORE PREPEND ${ROOT}/src/)
 list(TRANSFORM CORE APPEND .c)
 

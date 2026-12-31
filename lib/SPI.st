@@ -5,7 +5,8 @@ a transfer to that device, and high otherwise. Data sheets call it CS, for chip 
 Instance variables:
     connection    An Array with the clock pin, the pin for what is sent (mosi), the pin for what is
                   received (miso), the frequency in hertz and the mode. A data pin that is not used
-                  is nil.
+                  is nil. For a device with four data lines the second is an Array with all four, the
+                  lowest bit first, and the third is nil.
     selectPin     The Pin that selects the device, or nil if that is done elsewhere.
     isSelected    Whether selectPin is low now, because a transfer or during: is under way."!
 
@@ -25,6 +26,16 @@ sck: clockPin mosi: outPin miso: inPin selectPin: aPin frequency: hertz mode: mo
 
     ^self new
         initialize: {clockPin. outPin. inPin. hertz. mode} selectPin: aPin;
+        yourself.! !
+
+!SPI class methodsFor: 'instance creation'!
+sck: clockPin data: fourPins selectPin: aPin frequency: hertz mode: mode
+    "Answer a device with four data lines, such as many displays with QSPI. fourPins is an Array, with the pin
+    for the lowest bit first. write: sends on that one alone, and writeQuad: on all of them. Nothing can be
+    received. Only the ESP32-S3 can do this."
+
+    ^self new
+        initialize: {clockPin. fourPins. nil. hertz. mode} selectPin: aPin;
         yourself.! !
 
 !SPI methodsFor: 'initialization'!
@@ -47,6 +58,16 @@ write: bytes
     "Send a ByteArray, and ignore what the device sends."
 
     self during: [Smalltalk spi: connection send: bytes receive: false].!
+
+writeQuad: bytes
+    "Send a ByteArray on four data lines at once."
+
+    self writeQuad: bytes from: 1 to: bytes size.!
+
+writeQuad: bytes from: first to: last
+    "The same with a part of a ByteArray, without making a copy of it."
+
+    self during: [Smalltalk spi: connection sendQuad: bytes from: first to: last].!
 
 read: count
     "Answer a ByteArray with count bytes from the device. Zeros are sent meanwhile."

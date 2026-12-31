@@ -49,4 +49,13 @@ NET_PRIM(p_bleNotify);
 NET_PRIM(p_bleAsk);
 NET_PRIM(p_bleRoom);
 
+#define PRIM_DRAW(name) bool name(VM *vm, const oop *args, oop *result)
+/* prims_draw.c */
+PRIM_DRAW(p_drawRectangle);
+PRIM_DRAW(p_drawLine);
+PRIM_DRAW(p_drawRing);
+PRIM_DRAW(p_drawText);
+PRIM_DRAW(p_widthOfText);
+PRIM_DRAW(p_drawCanvas);
+
 #endif

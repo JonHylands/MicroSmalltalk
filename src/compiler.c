@@ -437,20 +437,23 @@ static oop symbol_literal(Compiler *c)
     return intern(c->vm, buf, n);
 }
 
+/* Counted first and then filled in, since fonts and pictures are too long for the stack. */
 static oop byte_array(Compiler *c)
 {
     VM *vm = c->vm;
-    uint32_t base = vm->sp;
-    for (advance(c); c->lx.type != T_RBRACKET; advance(c)) {
+    Lexer start = c->lx;
+    uint32_t n = 0;
+    for (advance(c); c->lx.type != T_RBRACKET; advance(c), n++)
         if (c->lx.type != T_INT || c->lx.value < 0 || c->lx.value > 255)
             ERROR(c, "a ByteArray holds integers from 0 to 255");
-        push(vm, int_oop(c->lx.value));
-    }
-    uint32_t n = vm->sp - base;
-    vm->sp = base;
     if (c->first_pass) return OOP_NIL;
     oop o = om_alloc(vm, vm->cls[C_ByteArray], FMT_BYTES, n);
-    for (uint32_t i = 0; i < n; i++) om_bytes(vm, o)[i] = (uint8_t)oop_int(vm->stack[base + i]);
+    c->lx = start;
+    for (uint32_t i = 0; i < n; i++) {
+        advance(c);
+        om_bytes(vm, o)[i] = (uint8_t)c->lx.value;
+    }
+    advance(c);
     return o;
 }
 

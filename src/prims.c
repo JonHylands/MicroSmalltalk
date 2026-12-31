@@ -703,15 +703,42 @@ PRIM(p_i2cFinish) /* bus, count -> what was received, nil if it is still going o
     memcpy(om_bytes(vm, o), in, n);
     ANSWER(o);
 }
+/* The second element is the pin to send on, or an Array with four data pins. */
+static bool spi_args(VM *vm, oop connection, HalSpi *s)
+{
+    *s = (HalSpi){.mosi = HAL_NO_PIN, .miso = HAL_NO_PIN, .data2 = HAL_NO_PIN, .data3 = HAL_NO_PIN};
+    if (!is_array(vm, connection, 5)) FAIL(NOT_CONNECTION);
+    if (!pin_arg(vm, om_get(vm, connection, 0), &s->sck)) return false;
+    oop out = om_get(vm, connection, 1), in = om_get(vm, connection, 2);
+    if (is_array(vm, out, 4)) {
+        uint32_t *pins[4] = {&s->mosi, &s->miso, &s->data2, &s->data3};
+        for (uint32_t i = 0; i < 4; i++)
+            if (!pin_arg(vm, om_get(vm, out, i), pins[i])) return false;
+    } else {
+        if (out != OOP_NIL && !pin_arg(vm, out, &s->mosi)) return false;
+        if (in != OOP_NIL && !pin_arg(vm, in, &s->miso)) return false;
+    }
+    if (!number_in(vm, connection, 3, 1000, 80000000, &s->hz)) FAIL("SPI frequency must be 1000 to 80000000");
+    if (!number_in(vm, connection, 4, 0, 3, &s->mode)) FAIL("SPI mode must be 0 to 3");
+    return true;
+}
+PRIM(p_spiQuad) /* connection, bytes, first, last */
+{
+    HalSpi s;
+    if (!spi_args(vm, args[1], &s)) return false;
+    if (s.data2 == HAL_NO_PIN) FAIL("this needs four data pins");
+    if (!is_bytes(vm, args[2])) FAIL(NOT_BYTES);
+    if (!is_int(args[3]) || !is_int(args[4]) || oop_int(args[3]) < 1 || oop_int(args[4]) > (int64_t)om_size(vm, args[2])) FAIL("index out of bounds");
+    if (oop_int(args[4]) < oop_int(args[3])) ANSWER(args[0]);
+    const char *error = hal_spi_quad(&s, om_bytes(vm, args[2]) + oop_int(args[3]) - 1, (size_t)(oop_int(args[4]) - oop_int(args[3]) + 1));
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(args[0]);
+}
 PRIM(p_spi) /* connection, bytes or count, whether to answer what was received */
 {
-    HalSpi s = {.mosi = HAL_NO_PIN, .miso = HAL_NO_PIN};
-    if (!is_array(vm, args[1], 5)) FAIL(NOT_CONNECTION);
-    if (!pin_arg(vm, om_get(vm, args[1], 0), &s.sck)) return false;
-    if (om_get(vm, args[1], 1) != OOP_NIL && !pin_arg(vm, om_get(vm, args[1], 1), &s.mosi)) return false;
-    if (om_get(vm, args[1], 2) != OOP_NIL && !pin_arg(vm, om_get(vm, args[1], 2), &s.miso)) return false;
-    if (!number_in(vm, args[1], 3, 1000, 80000000, &s.hz)) FAIL("SPI frequency must be 1000 to 80000000");
-    if (!number_in(vm, args[1], 4, 0, 3, &s.mode)) FAIL("SPI mode must be 0 to 3");
+    HalSpi s;
+    if (!spi_args(vm, args[1], &s)) return false;
+    if (s.data2 != HAL_NO_PIN && args[3] == OOP_TRUE) FAIL("with four data pins SPI can only send");
     bool send = !is_int(args[2]);
     if (send && !is_bytes(vm, args[2])) FAIL(NOT_BYTES);
     if (!send && (oop_int(args[2]) < 0 || oop_int(args[2]) > MAX_TRANSFER)) FAIL("count must be 0 to 65536");
@@ -1215,6 +1242,13 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "i2c:hasDeviceAt:", p_i2cHasDeviceAt},
     {C_SystemDictionary, "i2c:address:register:write:read:", p_i2c},
     {C_SystemDictionary, "spi:send:receive:", p_spi},
+    {C_SystemDictionary, "spi:sendQuad:from:to:", p_spiQuad},
+    {C_SystemDictionary, "canvas:rectangle:color:", p_drawRectangle},
+    {C_SystemDictionary, "canvas:line:color:", p_drawLine},
+    {C_SystemDictionary, "canvas:ring:color:", p_drawRing},
+    {C_SystemDictionary, "canvas:at:color:text:font:", p_drawText},
+    {C_SystemDictionary, "widthOf:font:", p_widthOfText},
+    {C_SystemDictionary, "canvas:copy:from:", p_drawCanvas},
     {C_SystemDictionary, "uartOpen:signal:", p_uartOpen},
     {C_SystemDictionary, "uartClose:", p_uartClose},
     {C_SystemDictionary, "uart:write:from:", p_uartWrite},

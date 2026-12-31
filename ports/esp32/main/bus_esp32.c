@@ -162,25 +162,32 @@ static void spi_close(int i)
     spi_bus_free(SPI2_HOST + i);
     buses[i].on = false;
 }
-static bool spi_uses(const HalSpi *s, uint32_t pin) { return s->sck == pin || s->mosi == pin || s->miso == pin; }
+static bool spi_uses(const HalSpi *s, uint32_t pin) { return s->sck == pin || s->mosi == pin || s->miso == pin || s->data2 == pin || s->data3 == pin; }
 
-const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
+/* Find the bus with these pins, or set it up. */
+static const char *spi_bus(const HalSpi *s, int *which)
 {
     static uint32_t uses;
+    bool quad = s->data2 != HAL_NO_PIN;
     int i = 0;
     while (i < 2 && !(buses[i].on && memcmp(&buses[i].s, s, sizeof *s) == 0)) i++;
     if (i == 2) {
-        if (!pin_usable(s->sck) || (s->mosi != HAL_NO_PIN && !pin_usable(s->mosi)) || (s->miso != HAL_NO_PIN && !pin_usable(s->miso))) return "these pins cannot do SPI together";
+        if (!pin_usable(s->sck) || (s->mosi != HAL_NO_PIN && !pin_usable(s->mosi)) || (s->miso != HAL_NO_PIN && !pin_usable(s->miso)) ||
+            (quad && (!pin_usable(s->data2) || !pin_usable(s->data3)))) return "these pins cannot do SPI together";
         pin_release(s->sck);
         if (s->mosi != HAL_NO_PIN) pin_release(s->mosi);
         if (s->miso != HAL_NO_PIN) pin_release(s->miso);
+        if (quad) {
+            pin_release(s->data2);
+            pin_release(s->data3);
+        }
         i = !buses[0].on ? 0 : !buses[1].on ? 1 : buses[0].used < buses[1].used ? 0 : 1;
         spi_close(i);
         spi_bus_config_t bus = {
             .sclk_io_num = s->sck, .mosi_io_num = s->mosi == HAL_NO_PIN ? -1 : (int)s->mosi, .miso_io_num = s->miso == HAL_NO_PIN ? -1 : (int)s->miso,
-            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = CHUNK,
+            .quadwp_io_num = quad ? (int)s->data2 : -1, .quadhd_io_num = quad ? (int)s->data3 : -1, .max_transfer_sz = CHUNK,
         };
-        spi_device_interface_config_t cfg = {.mode = s->mode, .clock_speed_hz = s->hz, .spics_io_num = -1, .queue_size = 1, .flags = SPI_DEVICE_NO_DUMMY};
+        spi_device_interface_config_t cfg = {.mode = s->mode, .clock_speed_hz = s->hz, .spics_io_num = -1, .queue_size = 1, .flags = SPI_DEVICE_NO_DUMMY | (quad ? SPI_DEVICE_HALFDUPLEX : 0)};
         if (spi_bus_initialize(SPI2_HOST + i, &bus, SPI_DMA_CH_AUTO) != ESP_OK) return "these pins cannot do SPI together";
         if (spi_bus_add_device(SPI2_HOST + i, &cfg, &buses[i].device) != ESP_OK) {
             spi_bus_free(SPI2_HOST + i);
@@ -193,6 +200,28 @@ const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
         buses[i].s = *s;
     }
     buses[i].used = ++uses;
+    *which = i;
+    return NULL;
+}
+
+const char *hal_spi_quad(const HalSpi *s, const uint8_t *out, size_t n)
+{
+    int i;
+    const char *error = spi_bus(s, &i);
+    if (error) return error;
+    for (size_t k; n; n -= k, out += k) {
+        k = n < CHUNK ? n : CHUNK;
+        spi_transaction_t t = {.length = k * 8, .tx_buffer = out, .flags = SPI_TRANS_MODE_QIO};
+        if (spi_device_polling_transmit(buses[i].device, &t) != ESP_OK) return "the SPI transfer failed";
+    }
+    return NULL;
+}
+
+const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
+{
+    int i;
+    const char *error = spi_bus(s, &i);
+    if (error) return error;
     while (n) {
         size_t k = n < CHUNK ? n : CHUNK;
         spi_transaction_t t = {.length = k * 8, .tx_buffer = out, .rx_buffer = in};
@@ -202,7 +231,7 @@ const char *hal_spi(const HalSpi *s, const uint8_t *out, uint8_t *in, size_t n)
             t.tx_buffer = zeros;
         }
         if (s->mosi == HAL_NO_PIN) t.tx_buffer = NULL;
-        if (s->miso == HAL_NO_PIN) t.rx_buffer = NULL;
+        if (s->miso == HAL_NO_PIN || s->data2 != HAL_NO_PIN) t.rx_buffer = NULL;
         if (!t.tx_buffer && !t.rx_buffer) t.tx_buffer = zeros;
         if (spi_device_polling_transmit(buses[i].device, &t) != ESP_OK) return "the SPI transfer failed";
         if (out) out += k;

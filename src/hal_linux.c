@@ -352,6 +352,16 @@ const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n
     return NULL;
 }
 
+const char *hal_spi_quad(const HalSpi *spi, const uint8_t *out, size_t n)
+{
+    char line[200];
+    if (spi->sck >= PINS) return "these pins cannot do SPI together";
+    int at = snprintf(line, sizeof line, "spi %u on 4 lines, %u bytes:", (unsigned)spi->sck, (unsigned)n);
+    for (size_t i = 0; i < n && i < 20; i++) at += snprintf(line + at, sizeof line - (size_t)at, " %02x", out[i]);
+    report_text(line);
+    return NULL;
+}
+
 /* The same. Only pins 0 to 7 are for this. */
 static struct { bool open; uint8_t data[64]; size_t n; void (*received)(void *, uint32_t); void *ctx; } uarts[4];
 const char *hal_uart_open(const HalUart *u, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)

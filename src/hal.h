@@ -54,11 +54,14 @@ bool hal_encoder_set(uint32_t a, int32_t count);
 /* 0 to 4095, or millivolts */
 const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value);
 #define HAL_NO_PIN UINT32_MAX
-typedef struct { uint32_t sck, mosi, miso, hz, mode; } HalSpi; /* one of mosi and miso may be HAL_NO_PIN */
+typedef struct { uint32_t sck, mosi, miso, hz, mode, data2, data3; } HalSpi; /* one of mosi and miso may be HAL_NO_PIN */
 /* Send and receive n bytes at once. out NULL: zeros; in NULL: ignore them. */
 /* With n = 0 it only sets up the bus, so that the clock idles at the right level
  * before a device is selected. */
 const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n);
+/* Send four bits at a time, the lowest on mosi, then miso, data2 and data3. All of them
+ * have to be there. With such a bus hal_spi only sends, on mosi. */
+const char *hal_spi_quad(const HalSpi *spi, const uint8_t *out, size_t n);
 /* rx HAL_NO_PIN: one wire, tx, for both. direction is high while the port sends,
  * or HAL_NO_PIN. With either, the port does not hear what it sends itself. */
 typedef struct { uint32_t tx, rx, baud, direction; } HalUart;

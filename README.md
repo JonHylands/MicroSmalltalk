@@ -60,9 +60,10 @@ Then change it while it runs, in the browser or in your own editor:
 | `Encoder`, `PulseInput` | yes | yes | |
 | `Settings`, `File` | yes | yes | yes |
 | `Watchdog`, `CrashLog` | yes | yes | |
+| [Color displays](docs/displays.md), SPI with four data lines | yes | | |
 | [WiFi, sockets, HTTP, ESP-NOW, Bluetooth](docs/network.md) | yes | | |
 
-SPI has not been tried with a real device on the RP2040, nor I2C by the hardware of the ESP32-S3. What of the network has been tried is on
+SPI has not been tried with a real device on the RP2040. What of the network has been tried is on
 [its page](docs/network.md#tests).
 
 Not in the language yet: class-side instance variables, one-way `becomeForward:`, `allInstances`, `thisContext`,
@@ -274,6 +275,8 @@ There are classes for some devices in `examples/`:
   shutdown input. The VL6180X has not been tried with a real one.
 - `display`: small OLED displays with an SSD1306, 128 x 32 or 128 x 64, for text, lines and pictures. Those with an SH1106 have not
   been tried.
+
+Larger displays, with colors and touch, have [a page of their own](docs/displays.md).
 
 ### SPI
 
@@ -557,4 +560,4 @@ are found by compiling the method's source again. `src/link.h` lists the request
 
 ## License
 
-MIT, see `LICENSE`. The parts of other projects in `ports/` have their own licenses with them.
+MIT, see `LICENSE`. The parts of other projects in `ports/` and `display/` have their own licenses with them.

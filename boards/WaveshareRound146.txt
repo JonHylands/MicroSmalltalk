@@ -1,0 +1,22 @@
+# Waveshare ESP32-S3-Touch-LCD-1.46 and 1.46B: round, 412 x 412. It needs the firmware for octal PSRAM.
+chip = ESP32-S3
+name = Waveshare Round 1.46
+button = 0              # BOOT
+scl = 10                # the bus of the touch panel, the pin expander, the IMU and the clock
+sda = 11
+lcdClock = 40           # the display, an SPD2010
+lcdData0 = 46
+lcdData1 = 45
+lcdData2 = 42
+lcdData3 = 41
+lcdSelect = 21
+lcdTearing = 18
+lcdLight = 5
+touchInterrupt = 4
+clockInterrupt = 9
+powerKey = 6            # low while PWR is pressed
+powerHold = 7           # high keeps the battery on
+batteryVoltage = 8      # a third of it
+# On the pin expander, counted from 0
+expanderTouchReset = 0
+expanderLcdReset = 1
