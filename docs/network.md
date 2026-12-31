@@ -73,6 +73,6 @@ encryption yet, so everybody nearby can connect.
 `tests/test_net.py` runs with `make test`. `tests/radio_on_board.py` needs only a board, with `build/net_test.img` as its application.
 
 - Tried with other machines: joining a network and being one, both web classes, https, and the clock.
-- ESP-NOW has not been tried with a second board: only sending, and being told that nobody has taken a message.
-- Bluetooth: another computer has found the board and connected, but the signal there was too weak for more. Reading, writing and
-  notifying have only been tried on Linux, where the board talks to itself.
+- ESP-NOW and Bluetooth: tried between a TinyS3 and a TinyPICO with a test program in C. ESP-NOW both ways, to one board and to
+  all, and encrypted; 1000 messages of 250 bytes each way arrived without a loss. Bluetooth offering and using services: reading,
+  writing, notifying, and `BluetoothSerial`. Neither has been tried between two boards with MicroSmalltalk, nor Bluetooth with a phone.
