@@ -21,7 +21,10 @@ Boards with octal PSRAM (usually 8 MB or more) need another build:
     idf.py -B build-octal -D SDKCONFIG=build-octal/sdkconfig \
         -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.octal" build flash
 
-If the board runs something else that has taken over USB, hold BOOT and press RESET first. The prompt is on the chip's own USB port
+This one has been tried on a Seeed XIAO ESP32-S3.
+
+If the board runs something else that has taken over USB, hold BOOT and press RESET first, or hold BOOT while
+plugging it in. If it still waits for a download after flashing, `esptool.py --after watchdog_reset chip_id` starts it. The prompt is on the chip's own USB port
 (GPIO 19 and 20).
 
 Hold BOOT just after a reset to start without the application, or another button if the table has one.

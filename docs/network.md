@@ -75,4 +75,7 @@ encryption yet, so everybody nearby can connect.
 - Tried with other machines: joining a network and being one, both web classes, https, and the clock.
 - ESP-NOW and Bluetooth: tried between a TinyS3 and a TinyPICO with a test program in C. ESP-NOW both ways, to one board and to
   all, and encrypted; 1000 messages of 250 bytes each way arrived without a loss. Bluetooth offering and using services: reading,
-  writing, notifying, and `BluetoothSerial`. Neither has been tried between two boards with MicroSmalltalk, nor Bluetooth with a phone.
+  writing, notifying, and `BluetoothSerial`. The same between
+  a TinyS3 and a XIAO ESP32-S3 that both run MicroSmalltalk. Bluetooth has not been tried with a phone.
+- The radio sends with 19 dBm at most. At 20, the usual setting, the XIAO garbled most of what it sent. Messages to one board are
+  repeated and arrived all the same, but those to all boards were lost.
