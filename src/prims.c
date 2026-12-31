@@ -1,21 +1,17 @@
 /* Primitives: methods implemented in C.
  *
- * A primitive gets the receiver and arguments, and either sets *result and
- * returns true, or returns FAIL("why"). It must check every argument.
+ * See prims.h for how they answer.
  */
 #include "settings.h"
 #include "hal.h"
 #include "i2c.h"
-#include "vm.h"
+#include "prims.h"
 #include "table.h"
 
 #include <math.h>
 #include <string.h>
 
 #define PRIM(name) static bool name(VM *vm, const oop *args, oop *result)
-#define FAIL(why) return (vm->prim_error = (why), false)
-#define RAISE(kind, why) return (vm->prim_error = (why), vm->prim_kind = (kind), false)
-#define ANSWER(x) return (*result = (x), true)
 
 /* ---- Object ------------------------------------------------------------ */
 
@@ -1252,6 +1248,43 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "removeFile:", p_removeFile},
     {C_SystemDictionary, "i2cStart:signal:", p_i2cStart},
     {C_SystemDictionary, "i2cFinish:read:", p_i2cFinish},
+    {C_SystemDictionary, "socketOpen:readable:writable:", p_socketOpen},
+    {C_SystemDictionary, "socketAccept:readable:writable:", p_socketAccept},
+    {C_SystemDictionary, "socketState:", p_socketState},
+    {C_SystemDictionary, "socket:read:", p_socketRead},
+    {C_SystemDictionary, "socket:write:from:", p_socketWrite},
+    {C_SystemDictionary, "socketReceive:", p_socketReceive},
+    {C_SystemDictionary, "socket:send:to:port:", p_socketSend},
+    {C_SystemDictionary, "socketEnds:", p_socketEnds},
+    {C_SystemDictionary, "socketClose:", p_socketClose},
+    {C_SystemDictionary, "wifiMode:signal:", p_wifiMode},
+    {C_SystemDictionary, "wifiJoin:password:", p_wifiJoin},
+    {C_SystemDictionary, "wifiHost:password:channel:", p_wifiHost},
+    {C_SystemDictionary, "wifiFixAddress:", p_wifiFixAddress},
+    {C_SystemDictionary, "wifiLeave", p_wifiLeave},
+    {C_SystemDictionary, "wifiChannel:", p_wifiChannel},
+    {C_SystemDictionary, "wifiState", p_wifiState},
+    {C_SystemDictionary, "wifiProblem", p_wifiProblem},
+    {C_SystemDictionary, "wifiAddresses:", p_wifiAddresses},
+    {C_SystemDictionary, "wifiScan", p_wifiScan},
+    {C_SystemDictionary, "wifiFound", p_wifiFound},
+    {C_SystemDictionary, "espNowArrived:sent:", p_espNowStart},
+    {C_SystemDictionary, "espNowPeer:key:add:", p_espNowPeer},
+    {C_SystemDictionary, "espNowSend:to:", p_espNowSend},
+    {C_SystemDictionary, "espNowSent", p_espNowSent},
+    {C_SystemDictionary, "espNowReceive", p_espNowReceive},
+    {C_SystemDictionary, "bluetoothStart:services:signal:", p_bleStart},
+    {C_SystemDictionary, "bluetoothStop", p_bleStop},
+    {C_SystemDictionary, "bluetoothNext", p_bleNext},
+    {C_SystemDictionary, "bluetoothAddress", p_bleAddress},
+    {C_SystemDictionary, "bluetoothAdvertise:", p_bleAdvertise},
+    {C_SystemDictionary, "bluetoothScan:active:", p_bleScan},
+    {C_SystemDictionary, "bluetoothConnectTo:within:", p_bleConnect},
+    {C_SystemDictionary, "bluetoothDisconnect:", p_bleDisconnect},
+    {C_SystemDictionary, "bluetoothSet:to:", p_bleSet},
+    {C_SystemDictionary, "bluetoothNotify:at:with:", p_bleNotify},
+    {C_SystemDictionary, "bluetoothAsk:", p_bleAsk},
+    {C_SystemDictionary, "bluetoothRoom:", p_bleRoom},
 };
 #define NPRIMS (sizeof table / sizeof table[0])
 

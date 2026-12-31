@@ -1,0 +1,4 @@
+name = Network test
+board = TinyS3
+path = ../..
+uses = net net/http net/bluetooth

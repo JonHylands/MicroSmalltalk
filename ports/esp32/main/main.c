@@ -1,11 +1,13 @@
 /* Micro Smalltalk on the ESP32-S3: a prompt on the USB port. */
 #include "table.h"
 #include "console.h"
+#include "settings.h"
+#include "start.h"
 
 #include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_partition.h"
-#include "esp_system.h"
+#include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -14,10 +16,13 @@
 #define VM_STACK (32 * 1024) /* the compiler and printer are recursive */
 #define BOOT_BUTTON 0
 
+#define FOR_THE_RADIO (140 * 1024) /* of the fast memory: WiFi and Bluetooth together, and connections */
+
 static void *alloc(size_t bytes, bool fast)
 {
     void *p = NULL;
-    if (fast) p = heap_caps_calloc(1, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    bool room = !heap_caps_get_total_size(MALLOC_CAP_SPIRAM) || heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= bytes + FOR_THE_RADIO;
+    if (fast && room) p = heap_caps_calloc(1, bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!p) p = heap_caps_calloc(1, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!p) p = heap_caps_calloc(1, bytes, MALLOC_CAP_8BIT);
     return p;
@@ -37,10 +42,7 @@ static const void *find(esp_partition_subtype_t type, const char *name, size_t *
 /* Why the application should not be started, or NULL. */
 static const char *safe_boot_reason(void)
 {
-    switch (esp_reset_reason()) {
-    case ESP_RST_PANIC: case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "the last run crashed";
-    default: break;
-    }
+    if (crash_report()) return crash_report();
     size_t n;
     board_text(&n);
     if (n) return NULL; /* the table says which button */
@@ -52,6 +54,7 @@ static const char *safe_boot_reason(void)
 
 static void run(void *arg)
 {
+    settings_start();
     /* Half of the PSRAM; the rest is for display buffers and the like. */
     size_t psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
     VMConfig cfg = {
@@ -67,11 +70,15 @@ static void run(void *arg)
     const void *table = find(0x41, "board", &size);
     if (table) board_use(table, size);
     const void *bundle = find(0x40, "bundle", &size);
-    port_run(vm_new(&cfg), chip, bundle, size, safe_boot_reason);
+    VM *vm = vm_new(&cfg);
+    crash_watch(vm);
+    port_run(vm, chip, bundle, size, safe_boot_reason);
 }
 
 void app_main(void)
 {
+    esp_log_level_set("*", ESP_LOG_NONE); /* it would come out at the prompt */
+    start_from_flash();
     port_packets.cap = 36 * 1024;
     port_packets.buf = alloc(port_packets.cap, false);
     if (!port_packets.buf) port_packets.cap = 0;

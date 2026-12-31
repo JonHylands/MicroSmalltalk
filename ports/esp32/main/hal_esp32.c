@@ -1,6 +1,9 @@
 #include "pins.h"
 
 #include "driver/gpio.h"
+#include "esp_heap_caps.h"
+#include "console.h"
+#include <stdio.h>
 #include "driver/rmt_tx.h"
 #include "esp_private/esp_gpio_reserve.h"
 #include "esp_rom_gpio.h"
@@ -10,6 +13,12 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#ifdef MST_TEST_HOOKS
+#include "soc/gpio_reg.h"
+#include "soc/io_mux_reg.h"
+#include "soc/gpio_periph.h"
+#include <string.h>
+#endif
 
 static uint64_t outputs; /* pins in output mode */
 
@@ -26,7 +35,38 @@ bool pin_usable(uint32_t pin)
     return !(reserved & BIT64(pin)); /* flash and PSRAM */
 }
 
+#ifndef MST_TEST_HOOKS
 bool hal_pin_named(const char *name, size_t n, uint32_t *pin) { return false; } /* they have numbers */
+#else
+/* For tests without wires. #copy0506 makes pin 6 carry what a device sends to pin 5, and
+ * #also0006 makes pin 6 an output as well, while an input device goes on using it.
+ * #crash000 and #crash001 do what they say. #fast0000 says how much
+ * internal memory is free. */
+bool hal_pin_named(const char *name, size_t n, uint32_t *pin)
+{
+    if (n == 8 && !memcmp(name, "crash000", 8)) { static int *volatile nowhere; *nowhere = 0; }
+    if (n == 8 && !memcmp(name, "fast0000", 8)) {
+        uint32_t kind = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+        char line[80];
+        int m = snprintf(line, sizeof line, "fast memory: %u KB free, %u in one piece, %u at least so far\r\n", (unsigned)heap_caps_get_free_size(kind) / 1024,
+                         (unsigned)heap_caps_get_largest_free_block(kind) / 1024, (unsigned)heap_caps_get_minimum_free_size(kind) / 1024);
+        console_put(line, (size_t)m);
+        return false;
+    }
+    if (n == 8 && !memcmp(name, "crash001", 8)) { portDISABLE_INTERRUPTS(); for (;;) {} }
+    if (n != 8 || (memcmp(name, "copy", 4) && memcmp(name, "also", 4))) return false;
+    uint32_t from = (name[4] - '0') * 10 + name[5] - '0', to = (name[6] - '0') * 10 + name[7] - '0';
+    REG_SET_BIT(GPIO_PIN_MUX_REG[to], FUN_IE);
+    PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[to], PIN_FUNC_GPIO);
+    uint32_t signal = name[0] == 'a' ? SIG_GPIO_OUT_IDX : REG_READ(GPIO_FUNC0_OUT_SEL_CFG_REG + 4 * from);
+    if (name[0] == 'a') outputs |= BIT64(to);
+    else if ((signal & 0x1FF) == SIG_GPIO_OUT_IDX) return false; /* not a device */
+    REG_WRITE(GPIO_FUNC0_OUT_SEL_CFG_REG + 4 * to, signal);
+    REG_WRITE(GPIO_ENABLE_W1TS_REG, 1u << to);
+    *pin = to;
+    return true;
+}
+#endif
 
 /* For NeoPixels. The pin may be used for something else afterwards. */
 static rmt_channel_handle_t channel;
@@ -51,8 +91,9 @@ bool hal_pin_mode(uint32_t pin, HalPinMode mode)
         .pull_up_en = mode == HAL_INPUT_PULLUP,
         .pull_down_en = mode == HAL_INPUT_PULLDOWN,
     };
+    /* Not what a driver sent there. This makes the pin an output, so it comes first. */
+    esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false);
     if (gpio_config(&cfg) != ESP_OK) return false;
-    esp_rom_gpio_connect_out_signal(pin, SIG_GPIO_OUT_IDX, false, false); /* not what a driver sent there */
     if (mode == HAL_OUTPUT) outputs |= BIT64(pin);
     else outputs &= ~BIT64(pin);
     return true;
@@ -126,13 +167,3 @@ void hal_wake(void)
     portYIELD_FROM_ISR(woken);
 }
 void hal_idle(void) { xSemaphoreTake(wakes, portMAX_DELAY); }
-
-/* ---- Not on this chip yet ------------------------------------------------ */
-
-const char *hal_watchdog(uint32_t milliseconds) { return milliseconds ? "this board has no watchdog yet" : NULL; }
-void hal_watchdog_feed(void) {}
-void hal_watchdog_pause(bool paused) { (void)paused; }
-bool hal_crash(uint32_t index, char *text, size_t size) { (void)index; (void)text; (void)size; return false; }
-const uint8_t *hal_saved(int area, size_t *size) { (void)area; *size = 0; return NULL; }
-bool hal_saved_write(int area, uint32_t offset, const void *words, size_t bytes) { (void)area; (void)offset; (void)words; (void)bytes; return false; }
-bool hal_saved_erase(int area) { (void)area; return false; }

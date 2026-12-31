@@ -280,7 +280,13 @@ typedef struct {
 #define MARK_STACK 128
 typedef struct { uint32_t index, next; } MarkEntry;
 
-#define MAX_EVENTS 10 /* one per serial port, then one per I2C bus */
+/* One per serial port, then one per I2C bus, two per socket, and those for the radio */
+enum { EVENT_SOCKETS = 10, EVENT_WIFI = 42, EVENT_ESPNOW = 43, EVENT_BLUETOOTH = 45, EVENT_LAST = 45 };
+#ifdef MST_NETWORK
+#define MAX_EVENTS 48
+#else
+#define MAX_EVENTS 10
+#endif
 
 typedef struct VM {
     /* Object memory */
@@ -350,7 +356,7 @@ typedef struct VM {
     bool eval_done;
     uint64_t alarm_at, interrupt_at;
     oop event_semaphores[MAX_EVENTS]; /* or OOP_NONE */
-    uint32_t events; /* a bit for each that has happened, by vm_event */
+    uint32_t events[(MAX_EVENTS + 31) / 32]; /* a bit for each that has happened, by vm_event */
 
     /* The running process */
     oop stack[STACK_OOPS];

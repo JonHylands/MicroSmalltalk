@@ -11,7 +11,7 @@ ROOT = ../..
 BUILD ?= $(ROOT)/build/stm32
 CROSS = arm-none-eabi-
 USB = $(ROOT)/ports/third_party/tinyusb/src
-CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table settings
+CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table settings prims_net
 SRC = $(CORE:%=$(ROOT)/src/%.c) $(ROOT)/ports/port.c $(ROOT)/build/base_image.c $(ROOT)/ports/c_library.c $(ROOT)/ports/usb_console.c \
       start.c hal_stm32.c bus_stm32.c main.c \
       $(USB)/tusb.c $(USB)/common/tusb_fifo.c $(USB)/device/usbd.c $(USB)/device/usbd_control.c \

@@ -15,7 +15,7 @@ BUILD ?= $(ROOT)/build/rp2040
 CROSS = arm-none-eabi-
 USB = $(ROOT)/ports/third_party/tinyusb/src
 SDK ?= third_party/pico-sdk
-CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table settings
+CORE = objmem gc interp process exceptions prims compiler print floats classes image api link debug i2c table settings prims_net
 SRC = $(CORE:%=$(ROOT)/src/%.c) $(ROOT)/ports/port.c $(ROOT)/build/base_image.c $(ROOT)/ports/c_library.c $(ROOT)/ports/usb_console.c \
       start.c hal_rp2040.c bus_rp2040.c main.c \
       $(SDK)/rp2_common/hardware_flash/flash.c $(SDK)/rp2_common/pico_bootrom/bootrom.c \

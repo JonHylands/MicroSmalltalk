@@ -35,7 +35,7 @@ void vm_interrupt(VM *vm) { vm->interrupt = true; poke(vm); }
 void vm_request(VM *vm) { vm->request = true; poke(vm); }
 void vm_event(void *vm, uint32_t n)
 {
-    __atomic_fetch_or(&((VM *)vm)->events, 1u << n, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&((VM *)vm)->events[n / 32], 1u << n % 32, __ATOMIC_RELEASE);
     poke(vm);
 }
 void vm_input(VM *vm) { vm->input = true; poke(vm); }
@@ -273,10 +273,13 @@ static oop release_one(VM *vm, oop semaphore)
 
 static void take_events(VM *vm)
 {
-    uint32_t events = __atomic_exchange_n(&vm->events, 0, __ATOMIC_ACQUIRE);
-    for (int i = 0; events; i++, events >>= 1) {
-        oop s = vm->event_semaphores[i];
-        if ((events & 1) && s && !release_one(vm, s)) set_field(vm, s, SEMAPHORE_SIGNALS, 1);
+    for (uint32_t word = 0; word < sizeof vm->events / 4; word++) {
+        if (!__atomic_load_n(&vm->events[word], __ATOMIC_RELAXED)) continue;
+        uint32_t events = __atomic_exchange_n(&vm->events[word], 0, __ATOMIC_ACQUIRE);
+        for (uint32_t i = word * 32; events; i++, events >>= 1) {
+            oop s = vm->event_semaphores[i];
+            if ((events & 1) && s && !release_one(vm, s)) set_field(vm, s, SEMAPHORE_SIGNALS, 1);
+        }
     }
 }
 
@@ -308,7 +311,7 @@ static bool reschedule(VM *vm)
         if (vm->debug_until && now >= vm->debug_until) debugger_gone(vm); /* without saying so */
         if (vm->interrupt) take_interrupt(vm, now);
         if (vm->input && vm->idle && !vm->until_quiet && state(vm, vm->prompt) == P_IDLE) enter(vm, vm->prompt, P_READY);
-        if (vm->events) take_events(vm);
+        take_events(vm);
         hal_watchdog_pause(debugger_holds(vm));
         wake_sleepers(vm, now);
         oop best = choose(vm);

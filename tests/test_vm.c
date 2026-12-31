@@ -1349,6 +1349,35 @@ static void test_hardware(void)
     expect(vm, "Smalltalk uartOpen: #(2 3 9600) signal: Semaphore new", "!does not describe");
     expect(vm, "UART tx: 0 rx: 1 baud: 1", "!baud must be");
 
+    /* The primitives for the network. Their classes are not here: see tests/test_net.py. */
+    expect(vm, "r := Semaphore new. w := Semaphore new. l := Smalltalk socketOpen: {0. nil. 0} readable: r writable: w. p := (Smalltalk socketEnds: l) at: 1. (Smalltalk socketAccept: l readable: r writable: w) isNil", "true");
+    expect(vm, "c := Smalltalk socketOpen: {0. '127.0.0.1'. p} readable: Semaphore new writable: w. [(Smalltalk socketState: c) isNil] whileTrue: [w wait]. [(a := Smalltalk socketAccept: l readable: r writable: Semaphore new) isNil] whileTrue: [r wait]. "
+               "t := Semaphore new. {Smalltalk socketState: c. (Smalltalk socketEnds: a) at: 2. ((Smalltalk socketEnds: c) at: 3) = p. Smalltalk socket: a read: 5}", "(true '127.0.0.1' true nil)");
+    expect(vm, "Smalltalk socket: c write: 'hello' from: 2. [(x := Smalltalk socket: a read: 9) isNil] whileTrue: [r wait]. x", "#[101 108 108 111]");
+    expect(vm, "Smalltalk socketClose: c. [(x := Smalltalk socket: a read: 9) isNil] whileTrue: [r wait]. Smalltalk socketClose: a. Smalltalk socketClose: l. x", "#[]");
+    expect(vm, "u := Smalltalk socketOpen: {2. nil. 0} readable: r writable: w. p := (Smalltalk socketEnds: u) at: 1. {Smalltalk socketReceive: u. Smalltalk socket: u send: #[7] to: '127.0.0.1' port: p}", "(nil true)");
+    expect(vm, "[(x := Smalltalk socketReceive: u) isNil] whileTrue: [r wait]. Smalltalk socketClose: u. {x at: 1. x at: 2. (x at: 3) = p}", "(#[7] '127.0.0.1' true)");
+    expect(vm, "Smalltalk socketClose: 77", "!not open");
+    expect(vm, "Smalltalk socketOpen: #(0 1 2) readable: r writable: w", "!must be a String");
+    expect(vm, "Smalltalk socketOpen: #(0 nil) readable: r writable: w", "!does not describe");
+    expect(vm, "Smalltalk socketOpen: #(9 nil 80) readable: r writable: w", "!no such kind");
+    expect(vm, "Smalltalk socketOpen: #(0 nil 80) readable: nil writable: w", "!expected a Semaphore");
+    expect(vm, "Smalltalk wifiMode: 3 signal: r. Smalltalk wifiScan. {Smalltalk wifiFound. Smalltalk wifiFound size. Smalltalk wifiFound first first. Smalltalk wifiState. Smalltalk wifiProblem}", "(nil 2 'home' #idle nil)");
+    expect(vm, "Smalltalk wifiJoin: 'home' password: 'nonsense'. {Smalltalk wifiState. Smalltalk wifiProblem. (Smalltalk wifiAddresses: true) at: 1. (Smalltalk wifiAddresses: false) at: 5}", "(#connecting 'the password is wrong' '127.0.0.1' #[2 0 0 0 0 1])");
+    expect(vm, "Smalltalk wifiJoin: '' password: nil", "!1 to 32");
+    expect(vm, "Smalltalk wifiFixAddress: #('1.2.3.4' nil nil nil)", "!expected an address");
+    expect(vm, "Smalltalk espNowArrived: r sent: w. Smalltalk espNowPeer: #[255 255 255 255 255 255] key: nil add: true. Smalltalk espNowSend: 'abc' to: #[255 255 255 255 255 255]. {Smalltalk espNowSent. Smalltalk espNowReceive. Smalltalk espNowReceive}", "(true (#[97 98 99] #[2 0 0 0 0 1] -40 true 0) nil)");
+    expect(vm, "Smalltalk espNowPeer: #[1 2] key: nil add: true", "!6 bytes");
+    expect(vm, "Smalltalk espNowPeer: #[1 2 3 4 5 6] key: 'short' add: true", "!16 bytes");
+    expect(vm, "Smalltalk espNowArrived: nil sent: nil. Smalltalk wifiMode: 0 signal: r. Smalltalk wifiState", "#off");
+    expect(vm, "Smalltalk bluetoothStart: 'x' services: {{#[15 24]. {{#[25 42]. 18}}}} signal: r. Smalltalk bluetoothSet: 0 to: 'q'. Smalltalk bluetoothAdvertise: {#[2 1 6]. #[]. true. 100}. Smalltalk bluetoothScan: 5 active: true. "
+               "{Smalltalk bluetoothNext. Smalltalk bluetoothNext. Smalltalk bluetoothNext first. Smalltalk bluetoothNext}", "((#ready 0 0 0 #[] 0) (#found 0 1 -45 #[2 0 0 0 0 1 0 2 1 6] 0) #scanned nil)");
+    expect(vm, "Smalltalk bluetoothConnectTo: Smalltalk bluetoothAddress within: 5. Smalltalk bluetoothNext. Smalltalk bluetoothNext. Smalltalk bluetoothAsk: {3. 1. 101. 0. #[]}. {Smalltalk bluetoothNext. Smalltalk bluetoothRoom: 1}", "((#answered 1 0 0 #[113] 0) 20)");
+    expect(vm, "Smalltalk bluetoothNotify: 2 at: 0 with: 'new'. x := Smalltalk bluetoothNext. Smalltalk bluetoothDisconnect: 1. Smalltalk bluetoothStop. x", "(#notified 1 101 0 #[110 101 119] 0)");
+    expect(vm, "Smalltalk bluetoothStart: 'x' services: #((1 2)) signal: r", "!does not describe services");
+    expect(vm, "Smalltalk bluetoothStart: 'x' services: {{#[1]. #()}} signal: r", "!2 or 16 bytes");
+    expect(vm, "Smalltalk bluetoothAsk: #(0 1)", "!no question");
+
     expect_hw(vm, "p := PWM servo: 5. p pulse: 1500; duty: 500; duty: 1000; stop", "a PWM",
               "pin 5: 0 ns at 50 Hz;pin 5: 1500000 ns at 50 Hz;pin 5: 10000500 ns at 50 Hz;pin 5: 20001000 ns at 50 Hz;pin 5: 0 ns at 0 Hz;");
     expect(vm, "p pulse: -1", "!shorter than 0");

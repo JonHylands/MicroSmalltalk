@@ -14,6 +14,8 @@ the RP2040.
   [watchdog and crash log](#watchdog-and-crash-log), [tables](#tables), [devices and projects](#devices-and-projects)
 - Working on a running board: [mstlink](#mstlink), [the browser](#the-browser), [the debugger](#the-debugger)
 
+For WiFi, the web, ESP-NOW and Bluetooth see [docs/network.md](docs/network.md).
+
 How to flash each kind of board, and which of its pins can do what:
 **[ESP32-S3](docs/esp32-s3.md)**, **[STM32F405](docs/stm32f405.md)**, **[RP2040](docs/rp2040.md)**.
 
@@ -51,15 +53,17 @@ Then change it while it runs, in the browser or in your own editor:
 | --- | --- | --- | --- |
 | Tried on | TinyS3 | WeAct Core Board, Adafruit Feather | Raspberry Pi Pico |
 | Pins, NeoPixels, PWM, analog inputs, SPI | yes | yes | yes |
-| I2C | in software | by the hardware | by the hardware |
+| I2C | by the hardware | by the hardware | by the hardware |
 | Serial ports | yes | yes | yes |
-| ... on one wire, `wire:` | | yes | |
-| ... with a direction pin, `direction:` | | yes | yes |
-| `Encoder`, `PulseInput` | | yes | |
-| `Settings`, `File` | | yes | yes |
-| `Watchdog`, `CrashLog` | | yes | |
+| ... on one wire, `wire:` | yes | yes | |
+| ... with a direction pin, `direction:` | yes | yes | yes |
+| `Encoder`, `PulseInput` | yes | yes | |
+| `Settings`, `File` | yes | yes | yes |
+| `Watchdog`, `CrashLog` | yes | yes | |
+| [WiFi, sockets, HTTP, ESP-NOW, Bluetooth](docs/network.md) | yes | | |
 
-SPI has not been tried with a real device on the RP2040.
+SPI has not been tried with a real device on the RP2040, nor I2C by the hardware of the ESP32-S3. What of the network has been tried is on
+[its page](docs/network.md#tests).
 
 Not in the language yet: class-side instance variables, one-way `becomeForward:`, `allInstances`, `thisContext`,
 LargeIntegers, Fractions and Streams (`ReadStream`, `WriteStream`).
@@ -258,7 +262,7 @@ Any two pins will do. I2C needs pull-up resistors, which most sensor boards have
 a quick try. A sensor that does not answer is a `DeviceError` (see [Exceptions](#exceptions));
 `hasDeviceAt:` answers a Boolean instead.
 
-On an STM32F405 and an RP2040 the hardware does the transfer, if it can use the pins: the process that asks waits, and others run meanwhile. So code
+The hardware does the transfer, if it can use the pins: the process that asks waits, and others run meanwhile. So code
 that relies on nobody else running should read its sensors before that. Otherwise `src/i2c.c` switches the pins, and
 nothing else runs meanwhile; reading 14 bytes at 400 kHz takes about half a millisecond.
 

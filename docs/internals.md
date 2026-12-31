@@ -16,13 +16,16 @@ How each port works is on the page of its chip.
 | `src/interp.c` | Bytecode interpreter, sends, errors |
 | `src/process.c` | Processes: scheduling, waiting, switching |
 | `src/exceptions.c` | `on:do:` and `signal`; errors of the VM become exceptions |
-| `src/prims.c` | Methods written in C |
+| `src/prims.c`, `src/prims_net.c` | Methods written in C; those for the network do nothing without `MST_NETWORK` |
 | `src/compiler.c` | Tokenizer and compiler |
 | `src/print.c` | `printString` |
 | `src/classes.c` | Defining and changing classes |
 | `src/image.c` | Loading images, reading source code |
 | `src/api.c` | What a port uses: starting, evaluating, the REPL step |
 | `src/hal.h`, `src/hal_linux.c` | What a port provides for pins and time; a fake for Linux |
+| `src/net.h`, `src/sockets.c` | Sockets that never wait, for Linux and ESP-IDF |
+| `src/radio.h`, `src/bluetooth.h` | What a port with a radio provides; `radio_linux.c` and `bluetooth_linux.c` are fakes |
+| `net/` | Classes for the network, for devices that want them |
 | `src/i2c.c` | I2C, by switching pins |
 | `src/table.c` | The table of the board |
 | `src/link.c`, `src/link.h` | Requests from `mstlink`, and how they are packed |
@@ -95,7 +98,7 @@ How each port works is on the page of its chip.
 - `new` does not send `initialize`.
 - The collector marks, then slides the survivors together, so free memory is
   always one piece and allocation is a pointer bump. Small objects start out in a
-  small memory of their own (`young_bytes`; on the ESP32-S3, 32 KB inside the chip).
+  small memory of their own (`young_bytes`; on the ESP32-S3, 32 KB).
   When that is full only it is collected, and what survives twice becomes old.
   Everything is collected only when the old objects need room, or by `Smalltalk
   garbageCollect`; that still takes a long time if there are many objects. Marking

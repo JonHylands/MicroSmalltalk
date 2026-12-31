@@ -482,6 +482,142 @@ i2cFinish: anInteger read: count
     "Answer the count bytes that the transfer on a bus has received, or nil if it has not ended yet. The
     bus is free afterwards. See I2C."!
 
+socketOpen: anArray readable: aSemaphore writable: anotherSemaphore
+    "Open a socket, and answer its number. anArray has its kind, a host or nil, and a port. The kinds are
+    0 for TCP, 1 for TCP with encryption, 2 for UDP, and 3 only to look for the address of the host.
+    Without a host it waits for others at the port. This does not wait: ask socketState: whether it is
+    connected. The semaphores are signaled when something can be read or written that could not be
+    before. See Socket."!
+
+socketAccept: listener readable: aSemaphore writable: anotherSemaphore
+    "Answer the number of a socket for the next one who has connected to a listening socket, or nil if there
+    is nobody. See ServerSocket."!
+
+socketState: socket
+    "Answer true if a socket is open, nil if it is still connecting, and false if it is closed. It is a
+    DeviceError if it could not connect."!
+
+socket: socket read: count
+    "Answer a ByteArray with what has arrived, but at most count bytes. Answer nil if there is nothing yet, and
+    an empty one if the other end has closed the connection. This does not wait."!
+
+socket: socket write: bytes from: start
+    "Send bytes, from start on, as far as there is room. Answer how many it was. This does not wait."!
+
+socketReceive: socket
+    "Answer an Array with the bytes of the next UDP packet, the address where it is from, and the port, or nil if
+    there is none. This does not wait."!
+
+socket: socket send: bytes to: address port: port
+    "Send a UDP packet. Answer false if there is no room for it yet. address has four numbers, as in
+    '192.168.1.20'."!
+
+socketEnds: socket
+    "Answer an Array with the port of a socket at this end, and the address and the port of the other end."!
+
+socketClose: socket
+    "Close a socket. What was written is still sent."!
+
+wifiMode: anInteger signal: aSemaphore
+    "Switch the radio on as a station (1), as a network of its own (2) or both (3), or off (0). aSemaphore is
+    signaled when anything about it changes. See WiFi."!
+
+wifiJoin: name password: password
+    "Begin to connect to a network, and again whenever that is lost. password can be nil. See WiFi."!
+
+wifiHost: name password: password channel: channel
+    "Offer a network with this name. password can be nil. See WiFi."!
+
+wifiFixAddress: anArray
+    "Use fixed addresses in the network that is joined next: that of the board, the mask, the gateway and
+    the name server. nil means that the network decides."!
+
+wifiLeave
+    "Leave the network that was joined."!
+
+wifiChannel: channel
+    "Use this channel, from 1 to 13. A station that is connected cannot."!
+
+wifiState
+    "Answer #off, #idle, #connecting or #connected."!
+
+wifiProblem
+    "Answer a String that says why the last attempt to connect failed, or nil."!
+
+wifiAddresses: aBoolean
+    "Answer an Array with the address, the mask, the gateway, the name server, the hardware address, the channel,
+    how many boards are connected to this one, and the signal strength in dBm. aBoolean says
+    whether this is about the network of the board itself. Answer nil if that is off."!
+
+wifiScan
+    "Begin to look for networks."!
+
+wifiFound
+    "Answer an Array with the networks that were found, or nil while it is still looking. Each is an Array
+    with its name, signal strength, channel, whether it needs no password, and hardware address."!
+
+espNowArrived: aSemaphore sent: anotherSemaphore
+    "Begin to use ESP-NOW, or end that with nil. The semaphores are signaled when a message has arrived, and when
+    it is known what became of the last one that was sent. See EspNow."!
+
+espNowPeer: address key: key add: aBoolean
+    "Add a board that messages can be sent to, or remove it. address has 6 bytes, and key 16 or is nil."!
+
+espNowSend: bytes to: address
+    "Send up to 250 bytes to a board that was added. This does not wait: see espNowSent."!
+
+espNowSent
+    "Answer whether the last message has arrived, or nil if that is not known yet."!
+
+espNowReceive
+    "Answer an Array with the bytes of the next message, the address of the board that sent it, the signal
+    strength, whether it was for everybody, and how many messages before it were lost for want of
+    room. Answer nil if there is none. This does not wait."!
+
+bluetoothStart: name services: anArray signal: aSemaphore
+    "Switch Bluetooth on. anArray has {id. {{id. flags}. ...}} for each service: its characteristics, with 2 for
+    read, 4 and 8 for write without and with an answer, 16 for notify, and 32 for indicate. An id has 2 or
+    16 bytes, the last first. aSemaphore is signaled when bluetoothNext has something. See
+    Bluetooth."!
+
+bluetoothStop
+    "Switch Bluetooth off."!
+
+bluetoothNext
+    "Answer an Array with the next thing that has happened: what, the number of the connection, a handle, a number,
+    bytes, and how many were lost before it. Answer nil if there is nothing. This does not wait."!
+
+bluetoothAddress
+    "Answer a ByteArray with the six bytes of the address of this board and one for its kind, or nil if
+    Bluetooth is off."!
+
+bluetoothAdvertise: anArray
+    "Let others find this board, or stop that with nil. anArray has the bytes to send, those for whoever asks for
+    more, whether they can connect, and how many milliseconds are in between."!
+
+bluetoothScan: milliseconds active: aBoolean
+    "Look for others for that long, or stop if it is 0. aBoolean says whether to ask them for more."!
+
+bluetoothConnectTo: address within: milliseconds
+    "Begin to connect. address has seven bytes: see bluetoothAddress."!
+
+bluetoothDisconnect: connection
+    "End a connection."!
+
+bluetoothSet: number to: bytes
+    "Set what others read from a characteristic of this board. The first one has number 0."!
+
+bluetoothNotify: connection at: number with: bytes
+    "Send a new value of a characteristic of this board to somebody. Answer false if there is no room yet."!
+
+bluetoothAsk: anArray
+    "Ask the other end of a connection. anArray has what, the connection, a handle, the last handle, and bytes. What is
+    0 for its services, 1 for characteristics, 2 for descriptors, 3 for a value, 4 to write one, and 5 to write
+    without an answer. The answer comes with bluetoothNext."!
+
+bluetoothRoom: connection
+    "Answer how many bytes fit into one packet for a connection, or 0 if there is none."!
+
 spi: connection send: bytes receive: aBoolean
     "Send bytes to an SPI device. If aBoolean is true, answer those that it sends at the same time. A
     number instead of bytes sends that many zeros, and 0 only sets up the bus. connection is an Array
