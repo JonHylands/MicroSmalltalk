@@ -560,4 +560,4 @@ are found by compiling the method's source again. `src/link.h` lists the request
 
 ## License
 
-MIT, see `LICENSE`. The parts of other projects in `ports/` and `display/` have their own licenses with them.
+MIT, see `LICENSE`. The parts of other projects in `ports/`, `display/` and `src/third_party/` have their own licenses with them.

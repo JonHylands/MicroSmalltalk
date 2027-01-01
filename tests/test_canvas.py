@@ -17,6 +17,14 @@ def new(width, height):
     return f"c := Canvas width: {width} height: {height}. "
 
 
+# A JPEG picture of 16 x 16 red pixels
+RED = "#[" + " ".join(map(str, bytes.fromhex(
+    "ffd8ffe000104a46494600010100000100010000ffdb0043000101010101010101010101010101010101010101010101010101010101010101010101"
+    "0101010101010101010101010101010101010101010101010101010101ffdb0043010101010101010101010101010101010101010101010101010101"
+    "0101010101010101010101010101010101010101010101010101010101010101010101010101ffc00011080010001003011100021101031101ffc400"
+    "1500010100000000000000000000000000000009ffc40014100100000000000000000000000000000000ffc400160101010100000000000000000000"
+    "00000000090affc40014110100000000000000000000000000000000ffda000c03010002110311003f008be94edfc00000ffd9"))) + "]"
+
 tests = [  # what to do, and the answer; ! is an error with that text
     (new(4, 2) + "c fillX: 1 y: 0 width: 2 height: 1 color: 16rFF0000; fillX: 3 y: 1 width: 9 height: 9 color: 16r0000FF." + SHOW, rows(".rr.", "...b")),
     (new(3, 2) + "c fill: 16r00FF00." + SHOW, rows("ggg", "ggg")),
@@ -33,6 +41,19 @@ tests = [  # what to do, and the answer; ! is an error with that text
     (new(9, 9) + f"c arcX: 4 y: 4 radius: 4 width: 4 from: 0 sweep: 90 color: {W}. " + "#(#(6 2) #(6 6) #(2 6) #(2 2)) collect: [:p | (c pixels at: (p at: 2) * 9 + (p at: 1) * 2 + 1) > 0]", "(true false false false)"),
     (new(9, 9) + f"c arcX: 4 y: 4 radius: 4 width: 4 from: 0 sweep: -90 color: {W}. " + "#(#(6 2) #(6 6) #(2 6) #(2 2)) collect: [:p | (c pixels at: (p at: 2) * 9 + (p at: 1) * 2 + 1) > 0]", "(false false false true)"),
     (new(9, 9) + f"c arcX: 4 y: 4 radius: 4 width: 4 from: 90 sweep: 270 color: {W}. " + "#(#(6 2) #(6 6) #(2 6) #(2 2)) collect: [:p | (c pixels at: (p at: 2) * 9 + (p at: 1) * 2 + 1) > 0]", "(false true true true)"),
+    # Round ends reach half the width farther.
+    (new(9, 9) + f"c arcX: 4 y: 4 radius: 4 width: 2 from: 90 sweep: 90 color: {W}. a := (c pixels at: 3 * 9 + 7 * 2 + 1). c roundArcX: 4 y: 4 radius: 4 width: 2 from: 90 sweep: 90 color: {W}. " + "{a. (c pixels at: 3 * 9 + 7 * 2 + 1) > a}", "(0 true)"),
+    (new(6, 5) + f"c triangleX: 0 y: 0 x: 4 y: 0 x: 0 y: 4 color: {W}. c triangleX: 5 y: 4 x: 5 y: 4 x: 5 y: 1 color: {W}. Main show: c. (c pixels at: 1 * 12 + 3)", rows("+++++.", "+##+..", "+#+...", "++....", "+.....", "255")),
+    # Colors that cover only a part
+    (new(3, 1) + "c fill: 16rFFFFFF; fillX: 0 y: 0 width: 1 height: 1 color: #(0 100); fillX: 1 y: 0 width: 1 height: 1 color: #(0 0); fillX: 2 y: 0 width: 1 height: 1 color: #(0 50). Main show: c. c pixels unsignedShortAt: 5 bigEndian: true", rows(".#+", str(16 << 11 | 32 << 5 | 16))),
+    ("c fill: #(0 101)", "!0 to 100 percent"),
+    ("c fill: #(0 50 50)", "!a color is"),
+    (new(2, 3) + "c fillX: 0 y: 0 width: 2 height: 3 from: 16rFFFFFF to: 0. (Main nameOf: (c pixels unsignedShortAt: 1 bigEndian: true)) , (Main nameOf: (c pixels unsignedShortAt: 9 bigEndian: true))", "'#.'"),
+    # Pictures: a red one of 16 x 16
+    (new(4, 3) + f"c jpeg: {RED} x: 2 y: 1. Main show: c. Main nameOf: 16rF800", rows("....", "..rr", "..rr", "'r'")),
+    (new(4, 3) + f"c jpeg: {RED} x: -14 y: -14; jpeg: {RED} x: 99 y: 99." + SHOW, rows("rr..", "rr..", "....")),
+    ("c jpeg: #[1 2 3] x: 0 y: 0", "!not a JPEG"),
+    (f"Smalltalk canvas: c canvas at: #(0 0) jpeg: {RED} workspace: (ByteArray new: 100)", "!more room"),
     # Copying, also within one canvas, both ways
     (new(4, 2) + "c fillX: 0 y: 0 width: 1 height: 1 color: 16rFF0000; fillX: 1 y: 0 width: 1 height: 1 color: 16r00FF00; draw: c x: 1 y: 1; draw: c x: 1 y: 0 left: 0 top: 0 width: 3 height: 1." + SHOW, rows("rrg.", ".rg.")),
     (new(3, 3) + "d := Canvas width: 2 height: 2. d fill: 16r0000FF. c draw: d x: -1 y: 2; draw: d x: 2 y: -1; draw: d x: 9 y: 9." + SHOW, rows("..b", "...", "b..")),
@@ -61,6 +82,9 @@ tests = [  # what to do, and the answer; ! is an error with that text
     ("Bus report: #[0 0 0 0 1 44 200 16 50 0]. t check. {Seen. t fingers}", "((#down 300 200) ((300 200 50)))"),
     ("Bus report: #[0 0 0 0 1 44 200 16 50 0]. t check. Bus report: #[0 0 0 0 1 45 200 16 50 0 2 1 2 1 9 0]. t check. {Seen. t fingers}", "((#down 300 200 #moved 301 200) ((301 200 50) (1 258 9)))"),
     ("Bus report: #[0 0 0 0 1 45 200 16 0 0]. t check; check. {Seen. t fingers}", "((#down 300 200 #moved 301 200 #up 301 200) ())"),
+    # It may miss when a finger leaves. Then there is nothing new, and the next touch must count again.
+    ("Seen := #(). Bus report: #[0 0 0 0 1 44 200 16 50 0]. 6 timesRepeat: [t check]. {Seen. t fingers}", "((#down 300 200) ((300 200 50)))"),
+    ("t check. Bus report: #[0 0 0 0 1 10 20 0 50 0]. t check. Seen", "(#down 300 200 #up 300 200 #down 10 20)"),
 ]
 
 display = ("(SPD2010 on: (SPI sck: 10 data: #(11 12 13 14) selectPin: 9 frequency: 40000000 mode: 0) width: 16 height: 3)"
@@ -76,7 +100,7 @@ def ask(lines, *options):
 
 if __name__ == "__main__":
     failures = 0
-    names = ["c", "d", "e", "t", "p", "n"]
+    names = ["a", "c", "d", "e", "t", "p", "n"]
     got, run = ask([f"{n} := nil" for n in names] + ["[Bus isNil] whileTrue: [Smalltalk wait: 1]. nil"] + [line for line, _ in tests])
     got = got[len(names) + 1:]
     for (line, want), answer in zip(tests, got):
@@ -109,6 +133,10 @@ if __name__ == "__main__":
             f"c arcX: {n()} y: {n()} radius: {n()} width: {n()} from: {n()} sweep: {n()} color: 65280. 0",
             f"c circleX: {n()} y: {n()} radius: {n()} width: {n()} color: 65280. 0",
             f"c fillX: {n()} y: {n()} width: {n()} height: {n()} color: 77777. 0",
+            f"c roundArcX: {n()} y: {n()} radius: {n()} width: {n()} from: {n()} sweep: {n()} color: {{65280. 40}}. 0",
+            f"c triangleX: {n()} y: {n()} x: {n()} y: {n()} x: {n()} y: {n()} color: {{255. 70}}. 0",
+            f"c fillX: {n()} y: {n()} width: {n()} height: {n()} from: 255 to: 16rFF0000. 0",
+            f"c jpeg: {RED} x: {n()} y: {n()}. 0" if r.random() < .1 else "0",
             f"c text: 'gW~ 1' x: {n()} y: {n()} font: Fonts medium color: 77777. 0",
             f"c draw: c x: {n()} y: {n()} left: {n()} top: {n()} width: {n()} height: {n()}. 0"]))
     got, run = ask(["c := nil"] + lines)

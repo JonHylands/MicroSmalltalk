@@ -31,7 +31,9 @@ It is the only board this has been tried on.
         text: 'Hello' centerX: 206 y: 150 font: Fonts large color: 16rFFFFFF;
         show.
 
-- A color is `16rRRGGBB`. The display has 5 bits of red, 6 of green and 5 of blue.
+- `fillX:y:width:height:from:to:` is a gradient, `roundArcX:...` an arc with round ends, and `triangleX:...` a triangle.
+- `jpeg:x:y:` draws a JPEG picture, from a ByteArray with the contents of the file. It has to be a baseline one, not progressive.
+- A color is `16rRRGGBB`, or `{16rRRGGBB. 50}` to cover only 50 percent of what is below. The display has 5 bits of red, 6 of green and 5 of blue.
 - x 0 and y 0 is the left upper corner, also of a round display. What is outside is left out. Numbers can be Floats.
 - Angles are degrees, clockwise from the top.
 - Drawing happens in memory. `show` sends all of it, `showX:y:width:height:` only a part, which is faster.

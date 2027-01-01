@@ -636,7 +636,16 @@ canvas: canvas line: anArray color: color
 
 canvas: canvas ring: anArray color: color
     "Draw a ring or a part of it: the x and y of its middle, the outer and the inner radius, the first angle and how
-    many degrees, clockwise from the top."!
+    many degrees, clockwise from the top, and 1 for round ends or 0."!
+
+canvas: canvas triangle: anArray color: color
+    "Fill a triangle with these three corners: x, y, x, y, x, y."!
+
+canvas: canvas gradient: anArray colors: twoColors
+    "Fill a rectangle, x, y, width and height, from the first color at the top to the second at the bottom."!
+
+canvas: canvas at: anArray jpeg: bytes workspace: aByteArray
+    "Draw a JPEG picture with its left upper corner at x, y. The workspace is any ByteArray of 4096 bytes."!
 
 canvas: canvas at: anArray color: color text: aString font: aByteArray
     "Draw a text with its left upper corner at x, y."!

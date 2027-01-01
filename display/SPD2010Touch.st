@@ -17,10 +17,11 @@ Instance variables:
     down       A block for x and y, or nil.
     moved      The same.
     up         The same.
+    silent     How many times in a row the chip had nothing new to tell.
     timer      A Timer that asks the chip again and again."!
 
 Object subclass: #SPD2010Touch
-    instanceVariableNames: 'i2c fingers last down moved up timer'!
+    instanceVariableNames: 'i2c fingers last down moved up silent timer'!
 
 !SPD2010Touch class methodsFor: 'instance creation'!
 on: anI2C
@@ -31,7 +32,8 @@ on: anI2C
 initialize: anI2C
 
     i2c := anI2C.
-    fingers := #().! !
+    fingers := #().
+    silent := 0.! !
 
 !SPD2010Touch methodsFor: 'reacting'!
 whenDown: aBlock
@@ -76,7 +78,15 @@ check
     "Look, and evaluate the blocks. The chip does not always answer while it is busy; then the next time will do."
 
     [self update] on: DeviceError do: [:e | ^self].
-    self tell.!
+    self
+        forgetLostFingers;
+        tell.!
+
+forgetLostFingers
+    "While a finger is down there is something new 50 times a second, also if it does not move. If not, it has left, and the chip
+    told that while nobody looked, since it does not keep what was not read."
+
+    silent > 5 ifTrue: [fingers := #()].!
 
 tell
     "Evaluate the block for what the first finger has done."
@@ -99,6 +109,7 @@ update
     "Ask the chip for its state, and do what that calls for: start it in steps after a reset, or read the fingers."
 
     | status what state length |
+    silent := silent + 1.
     status := self read: 4 from: #[16r20 0].
     what := status at: 1.
     state := status at: 2.
@@ -120,6 +131,7 @@ readReport: length hasFingers: aBoolean
 
     | report status tries more |
     report := self read: length from: #[0 3].
+    silent := 0.
     fingers := aBoolean ifTrue: [self fingersIn: report] ifFalse: [#()].
     tries := 0.
     [status := self read: 8 from: #[16rFC 2].

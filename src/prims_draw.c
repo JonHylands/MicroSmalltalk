@@ -1,14 +1,18 @@
 /* Drawing on a canvas: an Array with a ByteArray, the width and the height. A pixel is
  * 16 bits, red in the upper 5, green in 6, blue in 5, with the high byte first, as displays
- * want it. Colors come as 16rRRGGBB. What is outside of the canvas is left out.
+ * want it. Colors come as 16rRRGGBB, or as an Array with that and how much it covers in
+ * percent. What is outside of the canvas is left out.
  * A pixel's middle is at a whole number, and edges are smoothed over one pixel. */
 #include "prims.h"
+#pragma GCC diagnostic push
+#include "third_party/tjpgd.h"
+#pragma GCC diagnostic pop
 
 #include <math.h>
 #include <string.h>
 
 typedef struct { uint8_t *pixels; int32_t width, height; } Canvas;
-typedef struct { uint32_t r, g, b; uint8_t high, low; } Color;
+typedef struct { uint32_t r, g, b, cover; uint8_t high, low; } Color; /* cover is 0 to 256 */
 
 #define FAR 100000 /* keeps the arithmetic within bounds */
 
@@ -32,6 +36,13 @@ static bool drawable(VM *vm, oop o)
 }
 static bool color_arg(VM *vm, oop o, Color *c)
 {
+    c->cover = 256;
+    if (class_of(vm, o) == vm->cls[C_Array] && om_size(vm, o) == 2) {
+        oop percent = om_get(vm, o, 1);
+        if (!is_int(percent) || oop_int(percent) < 0 || oop_int(percent) > 100) FAIL("a color covers 0 to 100 percent");
+        c->cover = (uint32_t)(oop_int(percent) * 256 + 50) / 100;
+        o = om_get(vm, o, 0);
+    }
     if (!is_int(o) || oop_int(o) < 0 || oop_int(o) > 0xFFFFFF) FAIL("a color is 0 to 16rFFFFFF");
     uint32_t v = (uint32_t)oop_int(o);
     c->r = v >> 19;
@@ -56,6 +67,7 @@ static bool numbers_arg(VM *vm, oop o, float *v, uint32_t n)
 
 static inline void blend(uint8_t *p, const Color *c, uint32_t cover) /* 0 to 256 */
 {
+    if (c->cover < 256) cover = cover * c->cover >> 8;
     if (cover >= 256) {
         p[0] = c->high;
         p[1] = c->low;
@@ -79,6 +91,10 @@ static void span(const Canvas *c, int32_t y, int32_t from, int32_t to, const Col
     if (from < 0) from = 0;
     if (to >= c->width) to = c->width - 1;
     uint8_t *p = c->pixels + (size_t)(y * c->width + from) * 2;
+    if (color->cover < 256) {
+        for (int32_t x = from; x <= to; x++, p += 2) blend(p, color, 256);
+        return;
+    }
     for (int32_t x = from; x <= to; x++, p += 2) {
         p[0] = color->high;
         p[1] = color->low;
@@ -138,13 +154,14 @@ PRIM_DRAW(p_drawLine) /* canvas, {x1. y1. x2. y2. thickness}, color */
     ANSWER(args[0]);
 }
 
-/* A disk, a ring or a part of one. Angles are degrees, clockwise from the top. */
-PRIM_DRAW(p_drawRing) /* canvas, {x. y. outer radius. inner radius. first angle. degrees}, color */
+/* A disk, a ring or a part of one. Angles are degrees, clockwise from the top. With round ends
+ * a part goes on for half the width of the ring at both. */
+PRIM_DRAW(p_drawRing) /* canvas, {x. y. outer radius. inner radius. first angle. degrees. 1 for round ends}, color */
 {
     Canvas c;
     Color color;
-    float v[6];
-    if (!drawable(vm, args[1]) || !canvas_arg(vm, args[1], &c) || !numbers_arg(vm, args[2], v, 6) || !color_arg(vm, args[3], &color)) return false;
+    float v[7];
+    if (!drawable(vm, args[1]) || !canvas_arg(vm, args[1], &c) || !numbers_arg(vm, args[2], v, 7) || !color_arg(vm, args[3], &color)) return false;
     float cx = v[0], cy = v[1], outer = v[2], inner = v[3] > 0 ? v[3] : -1, degrees = v[5];
     if (degrees < 0) {
         v[4] += degrees;
@@ -156,14 +173,37 @@ PRIM_DRAW(p_drawRing) /* canvas, {x. y. outer radius. inner radius. first angle.
     const float radian = 3.14159265f / 180;
     float a = fmodf(v[4], 360) * radian, b = a + degrees * radian;
     float ax = sinf(a), ay = -cosf(a), bx = sinf(b), by = -cosf(b);
+    float middle = (outer + (inner > 0 ? inner : 0)) / 2, end = (outer - (inner > 0 ? inner : 0)) / 2 + 0.5f;
+    bool round = v[6] > 0;
     float reach = outer + 0.5f, reach2 = reach * reach, full2 = outer > 0.5f ? (outer - 0.5f) * (outer - 0.5f) : -1;
     float hole = inner - 0.5f, hole2 = hole > 0 ? hole * hole : -1, rim2 = inner >= 0 ? (inner + 0.5f) * (inner + 0.5f) : -1;
-    int32_t top = clip(ceilf(cy - reach), 0, c.height), bottom = clip(floorf(cy + reach), -1, c.height - 1);
+    /* The box around a part: its corners, and where it goes through the top, right, bottom or left. */
+    float west = -reach, east = reach, north = -reach, south = reach;
+    if (!whole) {
+        float in = inner > 0 ? inner : 0, more = round ? end + 1 : 1.5f;
+        west = fminf(fminf(ax * outer, bx * outer), fminf(ax * in, bx * in));
+        east = fmaxf(fmaxf(ax * outer, bx * outer), fmaxf(ax * in, bx * in));
+        north = fminf(fminf(ay * outer, by * outer), fminf(ay * in, by * in));
+        south = fmaxf(fmaxf(ay * outer, by * outer), fmaxf(ay * in, by * in));
+        float start = fmodf(fmodf(v[4], 360) + 360, 360);
+        for (int k = 0; k < 8; k++) {
+            if ((float)k * 90 < start || (float)k * 90 > start + degrees) continue;
+            if (k % 4 == 0) north = -outer;
+            if (k % 4 == 1) east = outer;
+            if (k % 4 == 2) south = outer;
+            if (k % 4 == 3) west = -outer;
+        }
+        west -= more;
+        east += more;
+        north -= more;
+        south += more;
+    }
+    int32_t top = clip(ceilf(cy + fmaxf(north, -reach)), 0, c.height), bottom = clip(floorf(cy + fminf(south, reach)), -1, c.height - 1);
     for (int32_t y = top; y <= bottom; y++) {
         float py = (float)y - cy, rest = reach2 - py * py;
         if (rest < 0) continue;
         float half = sqrtf(rest), gap = hole2 - py * py > 0 ? sqrtf(hole2 - py * py) : -1;
-        int32_t first = clip(ceilf(cx - half), 0, c.width), last = clip(floorf(cx + half), -1, c.width - 1);
+        int32_t first = clip(ceilf(cx + fmaxf(west, -half)), 0, c.width), last = clip(floorf(cx + fminf(east, half)), -1, c.width - 1);
         /* A disk is full between its edges. */
         for (int32_t x = first; x <= last; x++) {
             float px = (float)x - cx, d2 = px * px + py * py, cover = 1;
@@ -179,11 +219,127 @@ PRIM_DRAW(p_drawRing) /* canvas, {x. y. outer radius. inner radius. first angle.
             if (!whole) {
                 float from = ax * py - ay * px + 0.5f, to = by * px - bx * py + 0.5f; /* how far past the first edge, and before the second */
                 float part = degrees <= 180 ? fminf(from, to) : fmaxf(from, to);
+                if (round && part < cover) {
+                    float qx = px - ax * middle, qy = py - ay * middle, rx = px - bx * middle, ry = py - by * middle;
+                    float near = fminf(qx * qx + qy * qy, rx * rx + ry * ry);
+                    if (near < end * end) part = fmaxf(part, end - sqrtf(near));
+                }
                 if (part < cover) cover = part;
             }
             blend_part(c.pixels + (size_t)(y * c.width + x) * 2, &color, cover);
         }
     }
+    ANSWER(args[0]);
+}
+
+PRIM_DRAW(p_drawTriangle) /* canvas, {x1. y1. x2. y2. x3. y3}, color */
+{
+    Canvas c;
+    Color color;
+    float v[6], nx[3], ny[3], d[3];
+    if (!drawable(vm, args[1]) || !canvas_arg(vm, args[1], &c) || !numbers_arg(vm, args[2], v, 6) || !color_arg(vm, args[3], &color)) return false;
+    float turn = (v[2] - v[0]) * (v[5] - v[1]) - (v[3] - v[1]) * (v[4] - v[0]);
+    if (fabsf(turn) < 0.001f) ANSWER(args[0]);
+    for (int i = 0; i < 3; i++) { /* how far a point is inside of each edge */
+        const float *p = v + 2 * i, *q = v + 2 * ((i + 1) % 3);
+        float ex = q[0] - p[0], ey = q[1] - p[1], length = sqrtf(ex * ex + ey * ey) * (turn > 0 ? 1 : -1);
+        nx[i] = -ey / length;
+        ny[i] = ex / length;
+        d[i] = 0.5f - nx[i] * p[0] - ny[i] * p[1];
+    }
+    int32_t left = clip(floorf(fminf(v[0], fminf(v[2], v[4]))), 0, c.width), right = clip(ceilf(fmaxf(v[0], fmaxf(v[2], v[4]))), -1, c.width - 1);
+    int32_t top = clip(floorf(fminf(v[1], fminf(v[3], v[5]))), 0, c.height), bottom = clip(ceilf(fmaxf(v[1], fmaxf(v[3], v[5]))), -1, c.height - 1);
+    for (int32_t y = top; y <= bottom; y++) {
+        for (int32_t x = left; x <= right; x++) {
+            float cover = 1;
+            for (int i = 0; i < 3; i++) cover = fminf(cover, nx[i] * (float)x + ny[i] * (float)y + d[i]);
+            blend_part(c.pixels + (size_t)(y * c.width + x) * 2, &color, cover);
+        }
+    }
+    ANSWER(args[0]);
+}
+
+/* From one color at the top to another at the bottom. 16 bits have only 32 steps of red and blue,
+ * which would be visible as bands, so the pixels between two steps are mixed in a pattern. */
+PRIM_DRAW(p_drawGradient) /* canvas, {x. y. width. height}, {color. color} */
+{
+    static const uint8_t order[8][8] = {
+        {0, 32, 8, 40, 2, 34, 10, 42}, {48, 16, 56, 24, 50, 18, 58, 26}, {12, 44, 4, 36, 14, 46, 6, 38}, {60, 28, 52, 20, 62, 30, 54, 22},
+        {3, 35, 11, 43, 1, 33, 9, 41}, {51, 19, 59, 27, 49, 17, 57, 25}, {15, 47, 7, 39, 13, 45, 5, 37}, {63, 31, 55, 23, 61, 29, 53, 21}};
+    static const uint8_t steps[3] = {31, 63, 31};
+    Canvas c;
+    float v[4];
+    if (!drawable(vm, args[1]) || !canvas_arg(vm, args[1], &c) || !numbers_arg(vm, args[2], v, 4)) return false;
+    if (class_of(vm, args[3]) != vm->cls[C_Array] || om_size(vm, args[3]) != 2) FAIL("a gradient needs two colors");
+    oop from = om_get(vm, args[3], 0), to = om_get(vm, args[3], 1);
+    if (!is_int(from) || oop_int(from) < 0 || oop_int(from) > 0xFFFFFF || !is_int(to) || oop_int(to) < 0 || oop_int(to) > 0xFFFFFF) FAIL("a color is 0 to 16rFFFFFF");
+    int32_t left = (int32_t)floorf(v[0] + 0.5f), top = (int32_t)floorf(v[1] + 0.5f), width = (int32_t)floorf(v[2] + 0.5f), height = (int32_t)floorf(v[3] + 0.5f);
+    int32_t first = left < 0 ? 0 : left, last = left + width > c.width ? c.width - 1 : left + width - 1;
+    for (int32_t y = top < 0 ? 0 : top; y < top + height && y < c.height && first <= last; y++) {
+        /* The row is the same every 8 pixels. */
+        uint8_t row[8][2];
+        float part = height > 1 ? (float)(y - top) / (float)(height - 1) : 0;
+        for (int x = 0; x < 8; x++) {
+            uint32_t level[3];
+            for (int i = 0; i < 3; i++) {
+                float a = (float)(oop_int(from) >> (16 - 8 * i) & 255), b = (float)(oop_int(to) >> (16 - 8 * i) & 255);
+                level[i] = (uint32_t)((a + (b - a) * part) * steps[i] / 255 + ((float)order[y & 7][x] + 0.5f) / 64);
+                if (level[i] > steps[i]) level[i] = steps[i];
+            }
+            uint32_t pixel = level[0] << 11 | level[1] << 5 | level[2];
+            row[x][0] = (uint8_t)(pixel >> 8);
+            row[x][1] = (uint8_t)pixel;
+        }
+        uint8_t *p = c.pixels + (size_t)(y * c.width + first) * 2;
+        int32_t x = first;
+        for (; x <= last && x & 7; x++, p += 2) memcpy(p, row[x & 7], 2);
+        for (; x + 7 <= last; x += 8, p += 16) memcpy(p, row, 16);
+        for (; x <= last; x++, p += 2) memcpy(p, row[x & 7], 2);
+    }
+    ANSWER(args[0]);
+}
+
+typedef struct { const uint8_t *bytes; size_t size, at; Canvas canvas; int32_t x, y; } Picture;
+static size_t picture_read(JDEC *decoder, uint8_t *to, size_t n)
+{
+    Picture *p = decoder->device;
+    if (n > p->size - p->at) n = p->size - p->at;
+    if (to) memcpy(to, p->bytes + p->at, n);
+    p->at += n;
+    return n;
+}
+static int picture_write(JDEC *decoder, void *pixels, JRECT *r)
+{
+    Picture *p = decoder->device;
+    const uint8_t *from = pixels;
+    for (int32_t y = p->y + r->top; y <= p->y + r->bottom; y++) {
+        for (int32_t x = p->x + r->left; x <= p->x + r->right; x++, from += 3) {
+            if (x < 0 || y < 0 || x >= p->canvas.width || y >= p->canvas.height) continue;
+            uint8_t *to = p->canvas.pixels + (size_t)(y * p->canvas.width + x) * 2;
+            to[0] = (uint8_t)((from[0] & 0xF8) | from[1] >> 5);
+            to[1] = (uint8_t)((from[1] & 0x1C) << 3 | from[2] >> 3);
+        }
+    }
+    return 1;
+}
+PRIM_DRAW(p_drawJpeg) /* canvas, {x. y}, bytes, a ByteArray to work in */
+{
+    Picture p;
+    float v[2];
+    if (!is_obj(args[3]) || om_format(vm, args[3]) != FMT_BYTES || !is_obj(args[4]) || om_format(vm, args[4]) != FMT_BYTES) FAIL("expected a ByteArray");
+    om_unshare(vm, args[4]);
+    if (!drawable(vm, args[1]) || !canvas_arg(vm, args[1], &p.canvas) || !numbers_arg(vm, args[2], v, 2)) return false;
+    p.bytes = om_bytes(vm, args[3]);
+    p.size = om_size(vm, args[3]);
+    p.at = 0;
+    p.x = (int32_t)floorf(v[0] + 0.5f);
+    p.y = (int32_t)floorf(v[1] + 0.5f);
+    JDEC decoder;
+    JRESULT r = jd_prepare(&decoder, picture_read, om_bytes(vm, args[4]), om_size(vm, args[4]), &p);
+    if (r == JDR_OK) r = jd_decomp(&decoder, picture_write, 0);
+    if (r == JDR_MEM1 || r == JDR_MEM2) FAIL("a JPEG picture needs more room to work in");
+    if (r == JDR_FMT3) FAIL("this kind of JPEG picture is not supported; it has to be baseline");
+    if (r != JDR_OK) FAIL("this is not a JPEG picture, or it is damaged");
     ANSWER(args[0]);
 }
 

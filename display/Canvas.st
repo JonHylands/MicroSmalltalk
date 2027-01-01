@@ -7,7 +7,8 @@ show itself, such as SPD2010.
         diskX: 50 y: 50 radius: 30 color: 16rFF8000;
         text: 'Hello' x: 100 y: 40 font: Fonts small color: 16rFFFFFF.
 
-A color is 16rRRGGBB: red, green and blue, each from 0 to 16rFF. The left upper corner is x 0 and y 0. Edges are smooth, and
+A color is 16rRRGGBB: red, green and blue, each from 0 to 16rFF. To let what is below shine through, use an Array with the color and
+how much it covers in percent, {16rFF8000. 50}. The left upper corner is x 0 and y 0. Edges are smooth, and
 numbers can be Floats. What is outside is left out. A pixel takes 2 bytes, so this is for boards with PSRAM.
 
 Instance variables:
@@ -60,7 +61,17 @@ fillX: x y: y width: columns height: lines color: color
 diskX: x y: y radius: radius color: color
     "Fill a circle around x, y."
 
-    Smalltalk canvas: canvas ring: {x. y. radius. 0. 0. 360} color: color.! !
+    Smalltalk canvas: canvas ring: {x. y. radius. 0. 0. 360. 0} color: color.!
+
+triangleX: x1 y: y1 x: x2 y: y2 x: x3 y: y3 color: color
+    "Fill a triangle."
+
+    Smalltalk canvas: canvas triangle: {x1. y1. x2. y2. x3. y3} color: color.!
+
+fillX: x y: y width: columns height: lines from: topColor to: bottomColor
+    "Fill a rectangle with one color that becomes another from the top to the bottom."
+
+    Smalltalk canvas: canvas gradient: {x. y. columns. lines} colors: {topColor. bottomColor}.! !
 
 !Canvas methodsFor: 'lines'!
 lineFromX: x1 y: y1 toX: x2 y: y2 width: thickness color: color
@@ -71,13 +82,18 @@ lineFromX: x1 y: y1 toX: x2 y: y2 width: thickness color: color
 circleX: x y: y radius: radius width: thickness color: color
     "Draw a circle around x, y. The line is inside of the radius."
 
-    Smalltalk canvas: canvas ring: {x. y. radius. radius - thickness. 0. 360} color: color.!
+    Smalltalk canvas: canvas ring: {x. y. radius. radius - thickness. 0. 360. 0} color: color.!
 
 arcX: x y: y radius: radius width: thickness from: degrees sweep: moreDegrees color: color
     "Draw a part of a circle. It begins at degrees, clockwise from the top, and goes on for moreDegrees, or back if that
     is negative. The line is inside of the radius."
 
-    Smalltalk canvas: canvas ring: {x. y. radius. radius - thickness. degrees. moreDegrees} color: color.! !
+    Smalltalk canvas: canvas ring: {x. y. radius. radius - thickness. degrees. moreDegrees. 0} color: color.!
+
+roundArcX: x y: y radius: radius width: thickness from: degrees sweep: moreDegrees color: color
+    "The same with round ends, which are added at both."
+
+    Smalltalk canvas: canvas ring: {x. y. radius. radius - thickness. degrees. moreDegrees. 1} color: color.! !
 
 !Canvas methodsFor: 'text'!
 text: aString x: x y: y font: aFont color: color
@@ -101,6 +117,11 @@ heightOf: aFont
     ^aFont at: 1.! !
 
 !Canvas methodsFor: 'copying pictures'!
+jpeg: bytes x: x y: y
+    "Draw a JPEG picture, as it is in a file. It has to be a baseline one, not progressive."
+
+    Smalltalk canvas: canvas at: {x. y} jpeg: bytes workspace: (ByteArray new: 4096).!
+
 draw: aCanvas x: x y: y
     "Copy another canvas to x, y."
 

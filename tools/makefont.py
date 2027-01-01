@@ -3,6 +3,8 @@
 
     tools/makefont.py > display/Fonts.st
 
+A project with fonts of its own can import this and call show.
+
 The format is described in src/prims_draw.c."""
 from PIL import Image, ImageDraw, ImageFont
 
@@ -18,7 +20,7 @@ FONTS = [  # method, file, size, characters, comment
 
 
 def make(file, size, characters):
-    font = ImageFont.truetype(FOLDER + file, size)
+    font = ImageFont.truetype(file, size)
     up, down = font.getmetrics()
     # Rows above the highest and below the lowest character are left out.
     boxes = [font.getbbox(c) for c in characters]
@@ -42,20 +44,26 @@ def make(file, size, characters):
     return bytes([height, ord(characters[0]), len(characters)] + head) + pictures
 
 
-print('''"The letters that a Canvas can draw. Made by tools/makefont.py from DejaVu Sans, which may be used and changed freely;
-its license is in display/DejaVu-license.txt. Each is a ByteArray, which stays in flash."!
+def show(class_name, comment, fonts):
+    """Print a class. Each of the fonts is a method name, a file, a size, the characters and a comment."""
+    print(f'''"{comment}"!
 
-Object subclass: #Fonts
+Object subclass: #{class_name}
     instanceVariableNames: ''!
 
-!Fonts class methodsFor: 'fonts'!''')
-for i, (name, file, size, characters, comment) in enumerate(FONTS):
-    data = make(file, size, characters)
-    lines, line = [], ""
-    for b in data:
-        if len(line) + 4 > 110:
-            lines.append(line)
-            line = ""
-        line += (" " if line else "") + str(b)
-    lines.append(line)
-    print(f'{name}\n    "{comment}"\n\n    ^#[' + "\n        ".join(lines) + "]." + ("! !" if i == len(FONTS) - 1 else "!\n"))
+!{class_name} class methodsFor: 'fonts'!''')
+    for i, (name, file, size, characters, about) in enumerate(fonts):
+        lines, line = [], ""
+        for b in make(file, size, characters):
+            if len(line) + 4 > 110:
+                lines.append(line)
+                line = ""
+            line += (" " if line else "") + str(b)
+        lines.append(line)
+        print(f'{name}\n    "{about}"\n\n    ^#[' + "\n        ".join(lines) + "]." + ("! !" if i == len(fonts) - 1 else "!\n"))
+
+
+if __name__ == "__main__":
+    show("Fonts", """The letters that a Canvas can draw. Made by tools/makefont.py from DejaVu Sans, which may be used and changed freely;
+its license is in display/DejaVu-license.txt. Each is a ByteArray, which stays in flash.""",
+         [(name, FOLDER + file, *rest) for name, file, *rest in FONTS])

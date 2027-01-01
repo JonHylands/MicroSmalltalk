@@ -17,7 +17,7 @@ How each port works is on the page of its chip.
 | `src/process.c` | Processes: scheduling, waiting, switching |
 | `src/exceptions.c` | `on:do:` and `signal`; errors of the VM become exceptions |
 | `src/prims.c`, `src/prims_net.c` | Methods written in C; those for the network do nothing without `MST_NETWORK` |
-| `src/prims_draw.c` | Drawing on a canvas |
+| `src/prims_draw.c` | Drawing on a canvas; `src/third_party/tjpgd.c` decodes JPEG for it |
 | `src/compiler.c` | Tokenizer and compiler |
 | `src/print.c` | `printString` |
 | `src/classes.c` | Defining and changing classes |

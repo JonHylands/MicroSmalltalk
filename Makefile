@@ -1,7 +1,7 @@
 CC ?= cc
 WARN = -std=gnu11 -Wall -Wextra -Wshadow -Wstrict-prototypes -Werror -pthread -DMST_NETWORK
 # The VM itself, as it runs on a chip
-CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/exceptions.c src/prims.c src/compiler.c src/print.c src/classes.c src/floats.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c src/table.c src/settings.c src/prims_net.c src/prims_draw.c
+CORE = src/objmem.c src/gc.c src/interp.c src/process.c src/exceptions.c src/prims.c src/compiler.c src/print.c src/classes.c src/floats.c src/image.c src/api.c src/link.c src/debug.c src/i2c.c src/table.c src/settings.c src/prims_net.c src/prims_draw.c src/third_party/tjpgd.c
 # The pretend hardware used on Linux, and its real network
 HAL = src/hal_linux.c src/radio_linux.c src/bluetooth_linux.c src/sockets.c
 # Added on the host, to build images
