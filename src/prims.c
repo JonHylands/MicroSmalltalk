@@ -830,6 +830,46 @@ PRIM(p_spi) /* connection, bytes or count, whether to answer what was received *
     ANSWER(in == OOP_NIL ? args[0] : in);
 }
 
+PRIM(p_soundOn) /* clock, frame and data pin, and rate; or nil */
+{
+    HalSound s = {.clock = 0};
+    if (args[1] != OOP_NIL) {
+        if (class_of(vm, args[1]) != vm->cls[C_Array] || om_size(vm, args[1]) != 4) FAIL("this needs three pins and a sample rate");
+        if (!pin_arg(vm, om_get(vm, args[1], 0), &s.clock) || !pin_arg(vm, om_get(vm, args[1], 1), &s.frame) || !pin_arg(vm, om_get(vm, args[1], 2), &s.data)) return false;
+        if (!number_in(vm, args[1], 3, 16000, 48000, &s.rate)) FAIL("sample rate must be 16000 to 48000");
+    }
+    const char *error = hal_sound(&s);
+    if (error) RAISE(C_DeviceError, error);
+    ANSWER(args[0]);
+}
+PRIM(p_sound) /* bytes, index of the first -> how many were taken */
+{
+    if (!is_bytes(vm, args[1])) FAIL(NOT_BYTES);
+    uint32_t n = om_size(vm, args[1]);
+    if (!is_int(args[2]) || oop_int(args[2]) < 1 || (uint32_t)oop_int(args[2]) > n + 1) FAIL("index out of bounds");
+    uint32_t from = (uint32_t)oop_int(args[2]) - 1, count = (n - from) & ~1u;
+    ANSWER(int_oop(count ? (int32_t)hal_sound_write(om_bytes(vm, args[1]) + from, count) : 0));
+}
+/* Fill bytes with a tone. It begins and ends softly, over 5 ms, since a step is heard as a click. */
+PRIM(p_tone) /* bytes, hertz, rate, percent */
+{
+    if (!is_bytes(vm, args[1])) FAIL(NOT_BYTES);
+    if (!is_int(args[2]) || oop_int(args[2]) < 0 || oop_int(args[2]) > 20000) FAIL("frequency must be 0 to 20000");
+    if (!is_int(args[3]) || oop_int(args[3]) < 16000 || oop_int(args[3]) > 48000) FAIL("sample rate must be 16000 to 48000");
+    if (!is_int(args[4]) || oop_int(args[4]) < 0 || oop_int(args[4]) > 100) FAIL("volume must be 0 to 100 percent");
+    om_unshare(vm, args[1]);
+    uint8_t *p = om_bytes(vm, args[1]);
+    uint32_t n = om_size(vm, args[1]) / 2, rate = (uint32_t)oop_int(args[3]), soft = rate / 200;
+    float turn = 6.2831853f / (float)rate, loud = (float)oop_int(args[4]) * 327.67f;
+    for (uint32_t i = 0, phase = 0; i < n; i++, phase = (phase + (uint32_t)oop_int(args[2])) % rate) {
+        uint32_t edge = i < n - 1 - i ? i : n - 1 - i;
+        int32_t v = (int32_t)(sinf((float)phase * turn) * loud * (edge < soft ? (float)edge / (float)soft : 1));
+        p[2 * i] = (uint8_t)v;
+        p[2 * i + 1] = (uint8_t)(v >> 8);
+    }
+    ANSWER(args[1]);
+}
+
 static bool port_arg(VM *vm, oop o, uint32_t *port)
 {
     if (!is_int(o) || oop_int(o) < 0 || oop_int(o) >= HAL_UARTS) FAIL("this serial port is not open");
@@ -1335,6 +1375,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_SystemDictionary, "i2c:address:register:write:read:", p_i2c},
     {C_SystemDictionary, "spi:send:receive:", p_spi},
     {C_SystemDictionary, "spi:sendQuad:from:to:", p_spiQuad},
+    {C_SystemDictionary, "soundOn:", p_soundOn},
+    {C_SystemDictionary, "sound:from:", p_sound},
+    {C_SystemDictionary, "tone:hertz:rate:volume:", p_tone},
     {C_SystemDictionary, "canvas:rectangle:color:", p_drawRectangle},
     {C_SystemDictionary, "canvas:line:color:", p_drawLine},
     {C_SystemDictionary, "canvas:ring:color:", p_drawRing},

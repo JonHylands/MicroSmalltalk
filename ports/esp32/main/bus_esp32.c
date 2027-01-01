@@ -457,6 +457,7 @@ void pin_release(uint32_t pin)
 {
     pwm_release(pin);
     count_release(pin);
+    sound_release(pin);
     i2c_release(pin);
     for (int i = 0; i < 2; i++)
         if (buses[i].on && spi_uses(&buses[i].s, pin)) spi_close(i);

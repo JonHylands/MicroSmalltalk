@@ -61,6 +61,7 @@ Then change it while it runs, in the browser or in your own editor:
 | `Settings`, `File` | yes | yes | yes |
 | `Watchdog`, `CrashLog` | yes | yes | |
 | [Color displays](docs/displays.md), SPI with four data lines | yes | | |
+| [Sound](docs/sound.md), I2S | yes | | |
 | [WiFi, sockets, HTTP, ESP-NOW, Bluetooth](docs/network.md) | yes | | |
 
 SPI has not been tried with a real device on the RP2040. What of the network has been tried is on

@@ -62,6 +62,13 @@ const char *hal_spi(const HalSpi *spi, const uint8_t *out, uint8_t *in, size_t n
 /* Send four bits at a time, the lowest on mosi, then miso, data2 and data3. All of them
  * have to be there. With such a bus hal_spi only sends, on mosi. */
 const char *hal_spi_quad(const HalSpi *spi, const uint8_t *out, size_t n);
+/* Sound for a chip on I2S: 16-bit samples of one channel, which it gets on both. There is one
+ * such output at a time. rate 0: switch it off. */
+typedef struct { uint32_t clock, frame, data, rate; } HalSound;
+const char *hal_sound(const HalSound *sound);
+/* Take what there is room for, and answer how many bytes that was. They are played in the
+ * background, and after them silence. */
+size_t hal_sound_write(const uint8_t *samples, size_t n);
 /* rx HAL_NO_PIN: one wire, tx, for both. direction is high while the port sends,
  * or HAL_NO_PIN. With either, the port does not hear what it sends itself. */
 typedef struct { uint32_t tx, rx, baud, direction; } HalUart;

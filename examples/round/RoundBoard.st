@@ -6,11 +6,12 @@ Instance variables:
     display     The SPD2010.
     touch       The SPD2010Touch.
     light       A PWM for the light behind the display.
+    speaker     The Speaker. Its volume is set with a small knob on the board.
     power       The Pin that keeps the battery on.
     powerKey    The Pin of the PWR button."!
 
 Object subclass: #RoundBoard
-    instanceVariableNames: 'i2c expander display touch light power powerKey'!
+    instanceVariableNames: 'i2c expander display touch light speaker power powerKey'!
 
 !RoundBoard class methodsFor: 'instance creation'!
 new
@@ -27,6 +28,7 @@ initialize
     i2c := I2C scl: #scl sda: #sda.
     expander := PinExpander on: i2c.
     touch := SPD2010Touch on: i2c.
+    speaker := Speaker clock: #soundClock frame: #soundFrame data: #soundData.
     light := PWM pin: #lcdLight frequency: 5000.
     display := SPD2010
         on: (SPI
@@ -50,6 +52,10 @@ display
 touch
 
     ^touch.!
+
+speaker
+
+    ^speaker.!
 
 brightness: percent
     "0 switches the light off."

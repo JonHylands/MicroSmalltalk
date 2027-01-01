@@ -671,6 +671,17 @@ spi: connection sendQuad: bytes from: first to: last
     "Send some of the bytes to an SPI device, four bits at a time. connection has an Array of four data pins in
     place of the output pin. See SPI."!
 
+soundOn: anArray
+    "Send sound to a chip on I2S from now on. anArray has the clock, frame and data pins, and how many samples
+    there are per second. nil switches it off. See Speaker."!
+
+sound: bytes from: index
+    "Play the samples in a ByteArray, from that byte on, in the background. Answer how many bytes there was
+    room for. Each sample has two, the low one first."!
+
+tone: bytes hertz: hertz rate: samplesPerSecond volume: percent
+    "Fill a ByteArray with a tone, which begins and ends softly. Answer it. See Sound."!
+
 canvas: canvas rectangle: anArray color: color
     "Fill a rectangle: x, y, width and height. canvas is an Array with a ByteArray, the width and the height. See
     Canvas."!

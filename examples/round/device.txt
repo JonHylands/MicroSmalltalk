@@ -1,4 +1,4 @@
 name = Round display
 board = WaveshareRound146
 path = ../..
-uses = display
+uses = display sound

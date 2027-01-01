@@ -17,6 +17,9 @@ clockInterrupt = 9
 powerKey = 6            # low while PWR is pressed
 powerHold = 7           # high keeps the battery on
 batteryVoltage = 8      # a third of it
+soundClock = 48         # the PCM5101, with an amplifier and a speaker
+soundFrame = 38
+soundData = 47
 # On the pin expander, counted from 0
 expanderTouchReset = 0
 expanderLcdReset = 1

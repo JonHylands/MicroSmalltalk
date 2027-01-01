@@ -362,6 +362,26 @@ const char *hal_spi_quad(const HalSpi *spi, const uint8_t *out, size_t n)
     return NULL;
 }
 
+/* There is always room for 4096 bytes. */
+static bool sound_on;
+const char *hal_sound(const HalSound *s)
+{
+    char line[100];
+    if (s->rate && (s->clock >= PINS || s->frame >= PINS || s->data >= PINS)) return "these pins cannot be used for sound";
+    sound_on = s->rate > 0;
+    snprintf(line, sizeof line, "sound on %u %u %u at %u", (unsigned)s->clock, (unsigned)s->frame, (unsigned)s->data, (unsigned)s->rate);
+    report_text(sound_on ? line : "sound off");
+    return NULL;
+}
+size_t hal_sound_write(const uint8_t *samples, size_t n)
+{
+    (void)samples;
+    if (!sound_on) return 0;
+    if (n > 4096) n = 4096;
+    report("sound: %u bytes", (uint32_t)n, 0);
+    return n;
+}
+
 /* The same. Only pins 0 to 7 are for this. */
 static struct { bool open; uint8_t data[64]; size_t n; void (*received)(void *, uint32_t); void *ctx; } uarts[4];
 const char *hal_uart_open(const HalUart *u, void (*received)(void *ctx, uint32_t port), void *ctx, uint32_t *port)

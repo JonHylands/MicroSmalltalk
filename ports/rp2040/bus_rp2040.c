@@ -91,6 +91,16 @@ const char *hal_analog(uint32_t pin, bool millivolts, int32_t *value)
 /* Which unit a pin belongs to follows from bit 3, and its role from the last two bits. */
 static bool spi_pin(uint32_t pin, uint32_t role, uint32_t unit) { return pin < PINS && pin % 4 == role && pin / 8 % 2 == unit; }
 
+const char *hal_sound(const HalSound *s)
+{
+    return s->rate ? "this chip cannot play sound yet" : NULL;
+}
+size_t hal_sound_write(const uint8_t *samples, size_t n)
+{
+    (void)samples, (void)n;
+    return 0;
+}
+
 #define ONE_LINE "this chip cannot do SPI with four data pins"
 const char *hal_spi_quad(const HalSpi *s, const uint8_t *out, size_t n)
 {

@@ -466,6 +466,16 @@ static int spi_pin(uint32_t pin, uint32_t unit, uint32_t role)
     return -1;
 }
 
+const char *hal_sound(const HalSound *s)
+{
+    return s->rate ? "this chip cannot play sound yet" : NULL;
+}
+size_t hal_sound_write(const uint8_t *samples, size_t n)
+{
+    (void)samples, (void)n;
+    return 0;
+}
+
 #define ONE_LINE "this chip cannot do SPI with four data pins"
 const char *hal_spi_quad(const HalSpi *s, const uint8_t *out, size_t n)
 {
