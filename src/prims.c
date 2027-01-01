@@ -126,18 +126,95 @@ PRIM(p_indexOfFrom)
     ANSWER(int_oop(at ? (int32_t)(at - b) + 1 : 0));
 }
 
+/* ---- Looking inside objects --------------------------------------------- */
+
+/* Variables of these are what the VM goes by. */
+static bool relied_on(const VM *vm, oop o)
+{
+    return o == OOP_NIL || o == OOP_TRUE || o == OOP_FALSE || is_class(vm, o) || om_format(vm, o) == FMT_METHOD ||
+           class_of(vm, o) == vm->cls[C_Symbol] || class_of(vm, o) == vm->cls[C_Process] || inherits_from(vm, class_of(vm, o), vm->cls[C_Semaphore]) ||
+           o == vm->symbols || o == vm->globals || o == vm->processes || o == vm->handles || o == vm->boot_list;
+}
+
+static bool can_become(VM *vm, oop o)
+{
+    if (!is_obj(o)) FAIL("integers and characters cannot become something else");
+    if (relied_on(vm, o)) FAIL("the system relies on this object, so it cannot become another");
+    return true;
+}
+
 /* Swap what two references mean, everywhere, by swapping table entries. */
 PRIM(p_become)
 {
-    for (int i = 0; i < 2; i++) {
-        oop o = args[i];
-        if (!is_obj(o)) FAIL("integers and characters cannot become something else");
-        if (o == OOP_NIL || o == OOP_TRUE || o == OOP_FALSE || is_class(vm, o) || om_format(vm, o) == FMT_METHOD ||
-            class_of(vm, o) == vm->cls[C_Symbol] || class_of(vm, o) == vm->cls[C_Process])
-            FAIL("the system relies on this object, so it cannot become another");
-    }
+    if (!can_become(vm, args[0]) || !can_become(vm, args[1])) return false;
     om_swap(vm, args[0], args[1]);
     ANSWER(args[0]);
+}
+
+/* Named variables first, then the indexed ones that are not bytes. */
+static bool check_variable(VM *vm, const oop *args, uint32_t *i)
+{
+    if (!is_int(args[1])) FAIL("index must be an integer");
+    int32_t n = oop_int(args[1]);
+    bool some = is_obj(args[0]) && (om_format(vm, args[0]) == FMT_FIXED || om_format(vm, args[0]) == FMT_POINTERS);
+    if (n < 1 || !some || (uint32_t)n > om_size(vm, args[0])) FAIL("there is no instance variable with this index");
+    *i = (uint32_t)n - 1;
+    return true;
+}
+
+PRIM(p_instVarAt)
+{
+    uint32_t i;
+    if (!check_variable(vm, args, &i)) return false;
+    oop v = om_get(vm, args[0], i);
+    ANSWER(v == OOP_NONE ? OOP_NIL : v);
+}
+
+PRIM(p_instVarAtPut)
+{
+    uint32_t i;
+    if (!check_variable(vm, args, &i)) return false;
+    oop cls = class_of(vm, args[0]);
+    if (relied_on(vm, args[0]) || cls == vm->cls[C_BlockClosure] || (i == EXCEPTION_CONTEXT && inherits_from(vm, cls, vm->cls[C_Exception]))) FAIL("the system relies on the variables of this object");
+    om_unshare(vm, args[0]);
+    om_store(vm, args[0], i, args[2]);
+    ANSWER(args[2]);
+}
+
+PRIM(p_basicSize) { return p_size(vm, args, result); }
+PRIM(p_basicAt) { return p_at(vm, args, result); }
+PRIM(p_basicAtPut) { return p_atPut(vm, args, result); }
+
+/* Those that nobody refers to any more are still there until everything is collected. */
+PRIM(p_allInstances)
+{
+    uint32_t n = 0, k = 0;
+    gc_collect(vm);
+    for (oop o = om_next(vm, OOP_NONE); o != OOP_NONE; o = om_next(vm, o)) n += class_of(vm, o) == args[0];
+    oop a = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, n);
+    for (oop o = om_next(vm, OOP_NONE); o != OOP_NONE && k < n; o = om_next(vm, o))
+        if (o != a && class_of(vm, o) == args[0]) om_store(vm, a, k++, o);
+    ANSWER(a);
+}
+
+PRIM(p_allClasses)
+{
+    uint32_t n = 0, k = 0, size = om_size(vm, vm->globals);
+    (void)args;
+    oop a = OOP_NIL;
+    for (int fill = 0; fill < 2; fill++) {
+        if (fill) a = om_alloc(vm, vm->cls[C_Array], FMT_POINTERS, n);
+        for (uint32_t i = 1; i < size; i += 2) {
+            oop name = om_get(vm, vm->globals, i);
+            if (name == OOP_NIL) continue;
+            oop c = om_get(vm, om_get(vm, vm->globals, i + 1), ASSOC_VALUE);
+            /* A class may also be in a variable of another name. */
+            if (!is_class(vm, c) || class_of(vm, c) == vm->cls[C_Metaclass] || om_get(vm, c, CLASS_NAME) != name) continue;
+            if (fill) om_store(vm, a, k++, c);
+            else n++;
+        }
+    }
+    ANSWER(a);
 }
 
 /* ---- Sending computed messages ----------------------------------------- */
@@ -437,6 +514,8 @@ PRIM(p_newSize)
     if (!is_int(args[1])) FAIL("size must be an integer");
     return instantiate(vm, args[0], oop_int(args[1]), result);
 }
+PRIM(p_basicNew) { return p_new(vm, args, result); }
+PRIM(p_basicNewSize) { return p_newSize(vm, args, result); }
 
 PRIM(p_subclass)
 {
@@ -490,6 +569,8 @@ PRIM(p_selectors)
     ANSWER(a);
 }
 
+PRIM(p_methodSelector) { ANSWER(om_get(vm, args[0], METHOD_SELECTOR)); }
+PRIM(p_methodClass) { ANSWER(om_get(vm, args[0], METHOD_CLASS)); }
 PRIM(p_source) { ANSWER(method_source(vm, args[0])); }
 
 PRIM(p_removeSelector)
@@ -1122,6 +1203,11 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_ProtoObject, "identityHash", p_identityHash},
     {C_ProtoObject, "doesNotUnderstand:", p_doesNotUnderstand},
     {C_ProtoObject, "become:", p_become},
+    {C_ProtoObject, "instVarAt:", p_instVarAt},
+    {C_ProtoObject, "instVarAt:put:", p_instVarAtPut},
+    {C_Object, "basicSize", p_basicSize},
+    {C_Object, "basicAt:", p_basicAt},
+    {C_Object, "basicAt:put:", p_basicAtPut},
     {C_Object, "perform:", p_perform0},
     {C_Object, "perform:with:", p_perform1},
     {C_Object, "perform:with:with:", p_perform2},
@@ -1198,6 +1284,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Object, "error:", p_error},
     {C_Behavior, "new", p_new},
     {C_Behavior, "new:", p_newSize},
+    {C_Behavior, "basicNew", p_basicNew},
+    {C_Behavior, "basicNew:", p_basicNewSize},
+    {C_Behavior, "allInstances", p_allInstances},
     {C_Behavior, "compile:", p_compile},
     {C_Class, "subclass:", p_subclassKeeping},
     {C_Class, "subclass:instanceVariableNames:", p_subclass},
@@ -1205,6 +1294,9 @@ static const struct { uint8_t cls; const char *selector; PrimFn fn; } table[] = 
     {C_Behavior, "selectors", p_selectors},
     {C_Behavior, "removeSelector:", p_removeSelector},
     {C_CompiledMethod, "source", p_source},
+    {C_CompiledMethod, "selector", p_methodSelector},
+    {C_CompiledMethod, "methodClass", p_methodClass},
+    {C_SystemDictionary, "allClasses", p_allClasses},
     {C_BlockClosure, "value", p_value0},
     {C_BlockClosure, "value:", p_value1},
     {C_BlockClosure, "value:value:", p_value2},

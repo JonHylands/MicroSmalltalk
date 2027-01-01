@@ -20,7 +20,18 @@ doesNotUnderstand: aMessage
 
 become: anObject
     "Exchange the two objects: everything that refers to one of them refers to the other from now
-    on. Classes, symbols, processes, integers and characters cannot do this."! !
+    on. Classes, symbols, processes, semaphores, integers and characters cannot do this."! !
+
+!ProtoObject methodsFor: 'reflection'!
+instVarAt: index
+    "Answer the instance variable with that position, whatever the class says about it. Inherited
+    ones come first, and the elements of an Array, if this is something like that, last. See
+    allInstVarNames."!
+
+instVarAt: index put: anObject
+    "Set an instance variable, and answer anObject. Nothing checks whether the methods of this object
+    can live with that. Classes, processes, semaphores and blocks refuse it, since the VM relies on
+    their variables, and so does the context of an exception."! !
 
 !Object methodsFor: 'comparing'!
 = anObject
@@ -40,6 +51,16 @@ at: index
 
 at: index put: anObject
     "Store anObject at index, and answer it. The first is 1."! !
+
+!Object methodsFor: 'reflection'!
+basicSize
+    "The same as size, for classes that have another one."!
+
+basicAt: index
+    "The same as at:, for classes that have another one."!
+
+basicAt: index put: anObject
+    "The same as at:put:, for classes that have another one."! !
 
 !Object methodsFor: 'converting'!
 -> anObject
@@ -79,7 +100,20 @@ new
 
 new: size
     "Answer a new instance with size indexed elements. They are nil, 0 in a ByteArray, and the
-    character with the code 0 in a String."! !
+    character with the code 0 in a String."!
+
+basicNew
+    "The same as new, for classes that have another one. Do not override this."!
+
+basicNew: size
+    "The same as new:, for classes that have another one. Do not override this."! !
+
+!Behavior methodsFor: 'instances'!
+allInstances
+    "Answer an Array with all instances of this class, and not those of its subclasses. Integers,
+    Floats and Characters are not among the objects that can be found. First everything that is not
+    used any more is collected. For Array this also finds those that the system uses for itself;
+    better not change them."! !
 
 !Behavior methodsFor: 'methods'!
 canUnderstand: aSymbol
@@ -111,7 +145,17 @@ subclass: aSymbol instanceVariableNames: aString
 
 !CompiledMethod methodsFor: 'accessing'!
 source
-    "Answer the text of this method, or nil if it is written in C or was built without source."! !
+    "Answer the text of this method, or nil if it is written in C or was built without source."!
+
+selector
+    "Answer the name of this method, a Symbol."!
+
+methodClass
+    "Answer the class that has this method."! !
+
+!SystemDictionary methodsFor: 'classes'!
+allClasses
+    "Answer an Array with all classes, in no particular order."! !
 
 !SmallInteger methodsFor: 'arithmetic'!
 + aNumber

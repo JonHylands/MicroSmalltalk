@@ -66,8 +66,8 @@ Then change it while it runs, in the browser or in your own editor:
 SPI has not been tried with a real device on the RP2040. What of the network has been tried is on
 [its page](docs/network.md#tests).
 
-Not in the language yet: class-side instance variables, one-way `becomeForward:`, `allInstances`, `thisContext`,
-LargeIntegers, Fractions and Streams (`ReadStream`, `WriteStream`).
+Not in the language yet: class-side instance variables, `thisContext`, LargeIntegers, Fractions and Streams (`ReadStream`,
+`WriteStream`).
 
 ## Applications
 
@@ -137,6 +137,9 @@ Such changes last until the next reset; [mstlink](#mstlink) makes this easier.
 - Defining a class again changes it, and its instances keep the variables that remain. Plain `subclass:`
   leaves the variables of an existing class alone.
 - `doesNotUnderstand:`, `perform:`, `respondsTo:` and two-way `become:` work as usual.
+- Objects and classes can be looked into: `instVarAt:`, `instVarNamed:`, both also with `put:`, `allInstVarNames`,
+  `compiledMethodAt:`, `lookupSelector:`, `subclasses`, `allInstances`, `Smalltalk allClasses` and others, in the categories
+  `reflection`, `methods`, `hierarchy` and `instances`. `allInstances` collects everything first.
 - `Smalltalk garbageCollect` answers the free bytes; there are also `Smalltalk bytesFree` and `objectCount`.
 
 ## Numbers
