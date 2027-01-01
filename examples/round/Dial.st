@@ -1,7 +1,7 @@
-"A first picture for a round display: a dial with ticks, a hand, and the time since the start.
+"A first picture for a display: a dial with ticks, a hand, and the time since the start.
 
 Instance variables:
-    canvas    What to draw on. It is as wide as it is high."!
+    canvas    What to draw on. If it is higher than wide, the dial is in the middle."!
 
 Object subclass: #Dial
     instanceVariableNames: 'canvas'!
@@ -45,23 +45,23 @@ drawArc: seconds
     "Draw how much of the minute is over, along the edge."
 
     canvas
-        circleX: self middle y: self middle radius: self middle width: 14 color: 16r203050;
-        arcX: self middle y: self middle radius: self middle width: 14 from: 0 sweep: seconds \\ 60 * 6 color: 16rFF9000.!
+        circleX: self middle y: self middleY radius: self middle width: 14 color: 16r203050;
+        arcX: self middle y: self middleY radius: self middle width: 14 from: 0 sweep: seconds \\ 60 * 6 color: 16rFF9000.!
 
 drawHand: seconds
 
     self drawRay: seconds \\ 60 * 6 from: -30 to: self middle - 52 width: 6 color: 16rFF3030.
-    canvas diskX: self middle y: self middle radius: 12 color: 16rFF3030.!
+    canvas diskX: self middle y: self middleY radius: 12 color: 16rFF3030.!
 
 drawTime: seconds
 
     | whole |
     whole := seconds truncated.
     canvas
-        text: 'MicroSmalltalk' centerX: self middle y: self middle - 90 font: Fonts medium color: 16rFFFFFF;
+        text: 'MicroSmalltalk' centerX: self middle y: self middleY - 90 font: Fonts medium color: 16rFFFFFF;
         text: (self twoDigits: whole // 60) , ':' , (self twoDigits: whole \\ 60)
             centerX: self middle
-            y: self middle + 40
+            y: self middleY + 40
             font: Fonts digits
             color: 16r40E0A0.!
 
@@ -74,9 +74,9 @@ drawRay: degrees from: near to: far width: thickness color: color
     down := angle cos negated.
     canvas
         lineFromX: across * near + self middle
-        y: down * near + self middle
+        y: down * near + self middleY
         toX: across * far + self middle
-        y: down * far + self middle
+        y: down * far + self middleY
         width: thickness
         color: color.! !
 
@@ -84,6 +84,10 @@ drawRay: degrees from: near to: far width: thickness color: color
 middle
 
     ^canvas width - 1 / 2.0.!
+
+middleY
+
+    ^canvas height - 1 / 2.0.!
 
 twoDigits: anInteger
 

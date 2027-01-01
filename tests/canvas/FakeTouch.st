@@ -1,4 +1,4 @@
-"For tests: an I2C bus with a pin expander at 16r20, and the touch part of an SPD2010 at 16r53.
+"For tests: an I2C bus with a pin expander at 16r20, the touch part of an SPD2010 at 16r53, and an FT3168.
 
 Instance variables:
     registers    The four bytes of the pin expander.
@@ -54,6 +54,11 @@ write: bytes to: address
     (bytes at: 1) = 4 ifTrue: [state := 16r20].
     (bytes at: 1) = 16r46 ifTrue: [state := 8].
     (bytes at: 1) = 2 ifTrue: [report := nil].!
+
+read: count from: address register: register
+    "Only an FT3168 is read like this."
+
+    ^report.!
 
 read: count from: address
 

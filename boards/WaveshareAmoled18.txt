@@ -1,0 +1,14 @@
+# Waveshare ESP32-S3-Touch-AMOLED-1.8, version 1: 368 x 448. It needs the firmware for octal PSRAM.
+# Version 2 has the same pins, but other chips for the display (CO5300) and its touch panel (CST820).
+chip = ESP32-S3
+name = Waveshare AMOLED 1.8
+button = 0              # BOOT
+scl = 14                # the bus of the touch panel, the pin expander, the power chip, the IMU, the clock and the sound
+sda = 15
+lcdClock = 11           # the display, an SH8601
+lcdData0 = 4
+lcdData1 = 5
+lcdData2 = 6
+lcdData3 = 7
+lcdSelect = 12
+touchInterrupt = 21

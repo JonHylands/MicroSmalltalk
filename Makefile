@@ -10,7 +10,7 @@ HEADERS = src/net.h src/radio.h src/bluetooth.h src/prims.h src/vm.h src/link.h 
 LIB = $(sort $(wildcard lib/*.st))
 SANITIZE = -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
 
-all: build/mst build/mstlink build/lamps.img build/blink.img build/imu.img build/bno085.img build/range.img build/display.img build/round.img
+all: build/mst build/mstlink build/lamps.img build/blink.img build/imu.img build/bno085.img build/range.img build/display.img build/round.img build/amoled.img
 
 build/mstc: $(CORE) $(HAL) $(HOST) tools/mstc.c $(HEADERS) Makefile
 	@mkdir -p build
@@ -45,6 +45,8 @@ build/display_test.img: build/mstc build/base.img $(DISPLAY_TEST)
 CANVAS = $(sort $(wildcard display/*.st tests/canvas/*.st))
 build/canvas_test.img: build/mstc build/base.img $(CANVAS)
 	@./build/mstc -b build/base.img -o $@ $(CANVAS) > /dev/null
+build/amoled.img: build/mstc build/base.img boards/WaveshareAmoled18.txt $(wildcard display/*.st examples/round/*.st examples/amoled/*)
+	./build/mstc -b build/base.img -o $@ examples/amoled
 build/round.img: build/mstc build/base.img boards/WaveshareRound146.txt $(wildcard display/*.st examples/round/*)
 	./build/mstc -b build/base.img -o $@ examples/round
 build/display.img: build/mstc build/base.img $(wildcard examples/display/*.st)

@@ -1,29 +1,12 @@
-"A round or square display with the chip SPD2010, which is connected with four data lines (QSPI), such as the one with 412 x 412
-pixels of the Waveshare ESP32-S3-Touch-LCD-1.46. It is a Canvas; show sends it to the display:
+"A display with the chip SPD2010, such as the round one with 412 x 412 pixels of the Waveshare ESP32-S3-Touch-LCD-1.46. See
+QuadDisplay. The light behind it is separate."!
 
-    display := SPD2010
-        on: (SPI sck: 40 data: #(46 45 42 41) selectPin: 21 frequency: 80000000 mode: 0)
-        width: 412 height: 412.
-    display start; fill: 16r0000FF; show.
-
-Reset it before start, by its reset line. The light behind it is separate.
-
-Instance variables:
-    spi     An SPI with four data lines.
-    turn    A Semaphore that lets one process at a time show something."!
-
-Canvas subclass: #SPD2010
-    instanceVariableNames: 'spi turn'!
-
-!SPD2010 class methodsFor: 'instance creation'!
-on: anSPI width: columns height: lines
-
-    ^(self width: columns height: lines) spi: anSPI; yourself.! !
+QuadDisplay subclass: #SPD2010
+    instanceVariableNames: ''!
 
 !SPD2010 class methodsFor: 'constants'!
 setup
-    "Answer what the chip has to be told about its panel: a command, how many bytes follow, and those bytes, again and
-    again. This is from Espressif's driver esp_lcd_spd2010 2.0.0, Copyright 2023 Espressif Systems, Apache License 2.0."
+    "This is from Espressif's driver esp_lcd_spd2010 2.0.0, Copyright 2023 Espressif Systems, Apache License 2.0."
 
     ^#[255 3 32 16 16 12 1 17 16 1 2 17 1 17 21 1 66 22 1 17 26 1 2 27 1 17 97 1 128 98 1 128 84 1 68 88 1 136 92 1
         204 255 3 32 16 16 32 1 128 33 1 129 34 1 49 35 1 32 36 1 17 37 1 17 38 1 18 39 1 18 48 1 128 49 1 129 50 1
@@ -57,90 +40,14 @@ setup
         1 22 39 1 24 40 1 26 41 1 28 255 3 32 16 24 31 1 2 255 3 32 16 17 21 1 153 22 1 153 28 1 136 29 1 136 30 1 136
         19 1 240 20 1 52 255 3 32 16 18 18 1 137 6 1 6 24 1 0 255 3 32 16 17 10 1 0 11 1 240 12 1 240 106 1 16 255 3
         32 16 0 255 3 32 16 17 8 1 112 9 1 0 255 3 32 16 0 53 1 0 255 3 32 16 18 33 1 112 255 3 32 16 45 2 1 0 255 3
-        32 16 0].! !
+        32 16 0].!
 
-!SPD2010 methodsFor: 'initialization'!
-spi: anSPI
+columnGroup
 
-    spi := anSPI.
-    turn := Semaphore forMutualExclusion.! !
+    ^4.! !
 
 !SPD2010 methodsFor: 'running'!
 start
-    "Set up the chip, show what is drawn so far, and switch the display on."
 
-    | setup index count |
-    self
-        command: 16rFF with: #[16r20 16r10 0]; "the usual commands"
-        command: 16r36 with: #[0]; "the right way up; red comes first"
-        command: 16r3A with: #[16r55]. "16 bits for each pixel"
-    setup := self class setup.
-    index := 1.
-    [index < setup size] whileTrue: [
-        count := setup at: index + 1.
-        self command: (setup at: index) with: (setup copyFrom: index + 2 to: index + 1 + count).
-        index := index + 2 + count].
-    self command: 16r11 with: #[]. "wake up, which takes a moment"
-    Smalltalk wait: 120.
-    self
-        show;
-        isOn: true.!
-
-isOn: aBoolean
-    "Switch the picture on or off. The display keeps it."
-
-    self command: (aBoolean ifTrue: [16r29] ifFalse: [16r28]) with: #[].! !
-
-!SPD2010 methodsFor: 'showing'!
-show
-    "Send all that is drawn to the display."
-
-    self showY: 0 height: self height.!
-
-showY: top height: lines
-    "Send only some of the lines, which is faster."
-
-    self showX: 0 y: top width: self width height: lines.!
-
-showX: left y: top width: columns height: lines
-    "Send only a part. The chip wants columns in groups of 4, so it can be a little more."
-
-    | first last from to |
-    first := (left max: 0) // 4 * 4.
-    last := ((left + columns + 3) // 4 * 4 min: self width) - 1.
-    from := top max: 0.
-    to := (top + lines min: self height) - 1.
-    (first > last or: [from > to]) ifTrue: [^self].
-    turn critical: [
-        self
-            command: 16r2A with: (self bytesFrom: first to: last);
-            command: 16r2B with: (self bytesFrom: from to: to);
-            sendColumns: first to: last lines: from to: to].!
-
-sendColumns: first to: last lines: from to: to
-    "Send the pixels. The first byte says that they come on four lines, and 16r2C is the command."
-
-    | row pixels |
-    row := self width * 2.
-    pixels := self pixels.
-    spi during: [
-        spi write: #[16r32 0 16r2C 0].
-        (first = 0 and: [last = (self width - 1)])
-            ifTrue: [spi writeQuad: pixels from: from * row + 1 to: to + 1 * row]
-            ifFalse: [from to: to do: [:y | spi writeQuad: pixels from: y * row + (first * 2) + 1 to: y * row + (last * 2) + 2]]].!
-
-command: number with: bytes
-    "Send a command. It goes over one line, as the first byte says."
-
-    | start |
-    start := ByteArray new: 4.
-    start at: 1 put: 2; at: 3 put: number.
-    spi write: start , bytes.!
-
-bytesFrom: first to: last
-    "Answer two numbers as the chip wants them, in two bytes each."
-
-    ^(ByteArray new: 4)
-        unsignedShortAt: 1 put: first bigEndian: true;
-        unsignedShortAt: 3 put: last bigEndian: true;
-        yourself.! !
+    self command: 16rFF with: #[16r20 16r10 0]. "the usual commands"
+    super start.! !

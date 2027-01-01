@@ -85,11 +85,22 @@ tests = [  # what to do, and the answer; ! is an error with that text
     # It may miss when a finger leaves. Then there is nothing new, and the next touch must count again.
     ("Seen := #(). Bus report: #[0 0 0 0 1 44 200 16 50 0]. 6 timesRepeat: [t check]. {Seen. t fingers}", "((#down 300 200) ((300 200 50)))"),
     ("t check. Bus report: #[0 0 0 0 1 10 20 0 50 0]. t check. Seen", "(#down 300 200 #up 300 200 #down 10 20)"),
+    # The FT3168 says how many fingers there are. The upper half of the high bytes means something else.
+    ("t := FT3168 on: Bus. Seen := #(). t whenDown: [:x :y | Seen := Seen , {#down. x. y}]; whenMoved: [:x :y | Seen := Seen , {#moved. x. y}]; whenUp: [:x :y | Seen := Seen , {#up. x. y}]. Bus report: #[0 1 2 3 4 5 6 7 8 9 10]. t check. {Seen. t fingers}", "(() ())"),
+    ("Bus report: #[1 129 44 16 200 0 0 0 0 0 0]. t check. {Seen. t fingers}", "((#down 300 200) ((300 200)))"),
+    ("Bus report: #[2 129 45 16 200 0 0 128 9 33 4]. t check. {Seen. t fingers}", "((#down 300 200 #moved 301 200) ((301 200) (9 260)))"),
+    ("Bus report: #[255 255 255 255 255 255 255 255 255 255 255]. t check. Seen", "(#down 300 200 #moved 301 200 #up 301 200)"),
 ]
 
-display = ("(SPD2010 on: (SPI sck: 10 data: #(11 12 13 14) selectPin: 9 frequency: 40000000 mode: 0) width: 16 height: 3)"
-           " fillX: 5 y: 1 width: 1 height: 1 color: 16rFFFFFF; showX: 5 y: 1 width: 3 height: 5")
-sent = ["02 00 2a 00 00 04 00 07", "02 00 2b 00 00 01 00 02", "32 00 2c 00", "8 bytes: 00 00 ff ff 00 00 00 00", "8 bytes: 00 00 00 00 00 00 00 00"]
+# What goes to the displays: columns, and for the SH8601 lines too, in groups, and only lines that are there
+displays = [
+    ("(SPD2010 on: (SPI sck: 10 data: #(11 12 13 14) selectPin: 9 frequency: 40000000 mode: 0) width: 16 height: 3)"
+     " fillX: 5 y: 1 width: 1 height: 1 color: 16rFFFFFF; showX: 5 y: 1 width: 3 height: 5",
+     ["02 00 2a 00 00 04 00 07", "02 00 2b 00 00 01 00 02", "32 00 2c 00", "8 bytes: 00 00 ff ff 00 00 00 00", "8 bytes: 00 00 00 00 00 00 00 00"]),
+    ("(SH8601 on: (SPI sck: 10 data: #(11 12 13 14) selectPin: 9 frequency: 40000000 mode: 0) width: 16 height: 4)"
+     " fillX: 5 y: 1 width: 1 height: 1 color: 16rFFFFFF; brightness: 100; showX: 5 y: 1 width: 2 height: 1",
+     ["02 00 51 00 ff", "02 00 2a 00 00 04 00 07", "02 00 2b 00 00 00 00 01", "32 00 2c 00", "8 bytes: 00 00 00 00 00 00 00 00", "8 bytes: 00 00 ff ff 00 00 00 00"]),
+]
 
 
 def ask(lines, *options):
@@ -113,13 +124,13 @@ if __name__ == "__main__":
         failures += 1
         print("FAIL number of answers", len(got), run.stderr[-900:])
 
-    # What goes to the display: columns in groups of 4, and only lines that are there
-    run = ask([display], "-v")[1]
-    answer = run.stdout + run.stderr
-    lines = [x.split(": ", 1)[1].rstrip("]") if "mode 0: " in x else x.split("lines, ")[1].rstrip("]") for x in answer.split("\n") if x.startswith("[spi")]
-    if lines != sent:
-        failures += 1
-        print("FAIL what is sent to the display:", answer)
+    for display, sent in displays:
+        run = ask([display], "-v")[1]
+        answer = run.stdout + run.stderr
+        lines = [x.split(": ", 1)[1].rstrip("]") if "mode 0: " in x else x.split("lines, ")[1].rstrip("]") for x in answer.split("\n") if x.startswith("[spi")]
+        if lines != sent:
+            failures += 1
+            print("FAIL what is sent to the display:", answer)
 
     # Any numbers at all: nothing outside of the pixels is touched, which the checks of the compiler tell.
     r = random.Random(5)

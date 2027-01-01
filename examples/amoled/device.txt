@@ -1,0 +1,4 @@
+name = AMOLED display
+board = WaveshareAmoled18
+path = ../..
+uses = display examples/round/Dial.st examples/round/Painter.st
