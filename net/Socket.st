@@ -18,8 +18,14 @@ connectTo: host port: port
     "Connect to a host, given by its name or its address, and answer the connection. This waits for it, up
     to 15 seconds. It is a DeviceError if there is none."
 
+    ^self connectTo: host port: port timeout: 15 seconds.!
+
+connectTo: host port: port timeout: milliseconds
+    "The same, but wait no longer than that, now and later: see timeout:."
+
     ^self new
         initialize: {0. host. port};
+        timeout: milliseconds;
         waitUntilOpen;
         yourself.!
 

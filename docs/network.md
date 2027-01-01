@@ -24,7 +24,7 @@ at 192.168.4.1, also while it has joined another. Passwords are not kept by the 
     socket := Socket connectTo: 'example.com' port: 80.
     [socket write: 'hello'. socket nextLine] ensure: [socket close].
 
-`connectSecurelyTo:port:` is the same with encryption (TLS), `ServerSocket port: 5000` waits for others, and `UdpSocket` sends single
+This waits up to 15 seconds for the other end; `connectTo:port:timeout:` takes another time. `connectSecurelyTo:port:` is the same with encryption (TLS), `ServerSocket port: 5000` waits for others, and `UdpSocket` sends single
 packets. Up to 16 can be open. A certificate has to be for the right host and from a known authority, but its dates are not checked,
 because the board may not know what day it is. The board cannot be a server with encryption.
 
