@@ -5,10 +5,12 @@ Instance variables:
     expander    The PinExpander, which has the reset lines.
     display     The SPD2010.
     touch       The SPD2010Touch.
-    light       A PWM for the light behind the display."!
+    light       A PWM for the light behind the display.
+    power       The Pin that keeps the battery on.
+    powerKey    The Pin of the PWR button."!
 
 Object subclass: #RoundBoard
-    instanceVariableNames: 'i2c expander display touch light'!
+    instanceVariableNames: 'i2c expander display touch light power powerKey'!
 
 !RoundBoard class methodsFor: 'instance creation'!
 new
@@ -17,7 +19,11 @@ new
 
 !RoundBoard methodsFor: 'initialization'!
 initialize
+    "With a battery, the board is only on while PWR is pressed, until this switches the power on."
 
+    power := Pin output: #powerHold.
+    power high.
+    powerKey := Pin inputPullUp: #powerKey.
     i2c := I2C scl: #scl sda: #sda.
     expander := PinExpander on: i2c.
     touch := SPD2010Touch on: i2c.
@@ -49,6 +55,22 @@ brightness: percent
     "0 switches the light off."
 
     light duty: percent * 10.! !
+
+!RoundBoard methodsFor: 'power'!
+isPowerKeyDown
+
+    ^powerKey isLow.!
+
+switchOff
+    "Without USB, this is the end as soon as PWR is not pressed any more. With USB only the light goes off."
+
+    self brightness: 0.
+    power low.!
+
+stayOn
+    "Take switchOff back."
+
+    power high.! !
 
 !RoundBoard methodsFor: 'running'!
 start
