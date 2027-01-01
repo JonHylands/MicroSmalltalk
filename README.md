@@ -345,6 +345,7 @@ their own:
     config := Json read: (File named: 'config.json') contents.
     config at: 'speed' put: 40.
     (File named: 'config.json') contents: (Json write: config).
+    Json writeLine: config      "all in one line, for messages"
 
 What is not proper JSON is an error that says in which line and column. Whole numbers go up to 1073741823, and larger ones are an
 error too. Others keep about 6 digits.

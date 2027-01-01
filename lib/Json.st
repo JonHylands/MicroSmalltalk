@@ -24,6 +24,11 @@ write: anObject
 
     ^JsonWriter new write: anObject.!
 
+writeLine: anObject
+    "The same, but all in one line and without spaces: for messages, where people do not look."
+
+    ^JsonWriter new writeLine: anObject.!
+
 depthLimit
     "Answer how many objects and lists can be inside each other. Each takes some of the stack."
 

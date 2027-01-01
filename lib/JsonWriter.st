@@ -4,18 +4,29 @@ list, unless all of them are simple: those lists stay on one line.
 Instance variables:
     text     A String with what has been written, and then room for more.
     count    How many characters of text are in use.
-    depth    How many objects and lists have begun and not ended yet."!
+    depth    How many objects and lists have begun and not ended yet.
+    isShort  Whether to leave out all spaces and new lines."!
 
 Object subclass: #JsonWriter
-    instanceVariableNames: 'text count depth'!
+    instanceVariableNames: 'text count depth isShort'!
 
 !JsonWriter methodsFor: 'writing'!
 write: anObject
     "Answer a String with anObject as JSON, and the end of a line."
 
+    ^self write: anObject short: false.!
+
+writeLine: anObject
+    "Answer a String with anObject as JSON, as short as it can be and without the end of a line."
+
+    ^self write: anObject short: true.!
+
+write: anObject short: aBoolean
+
     text := String new: 100.
     count := 0.
     depth := 0.
+    isShort := aBoolean.
     self
         writeValue: anObject;
         newLineFor: 0.
@@ -55,13 +66,13 @@ writeKey: aString
         self error: 'the key ' , aString printString , ' is not a String'].
     self
         writeString: aString;
-        put: ': '.!
+        put: (isShort ifTrue: [':'] ifFalse: [': ']).!
 
 writeList: anArray
 
     (anArray allSatisfy: [:each | self isSimple: each]) ifTrue: [
         self put: '['.
-        anArray do: [:each | self writeValue: each] separatedBy: [self put: ', '].
+        anArray do: [:each | self writeValue: each] separatedBy: [self put: (isShort ifTrue: [','] ifFalse: [', '])].
         ^self put: ']'].
     self
         put: '[';
@@ -119,6 +130,7 @@ nested: aBlock
 newLineFor: level
     "Begin a line for something that is inside this many objects and lists."
 
+    isShort ifTrue: [^self].
     self put: (String with: 10 asCharacter).
     level timesRepeat: [self put: '    '].!
 

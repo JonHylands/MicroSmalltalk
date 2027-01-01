@@ -78,4 +78,5 @@ encryption yet, so everybody nearby can connect.
   writing, notifying, and `BluetoothSerial`. The same between
   a TinyS3 and a XIAO ESP32-S3 that both run MicroSmalltalk. Bluetooth has not been tried with a phone.
 - The radio sends with 19 dBm at most. At 20, the usual setting, the XIAO garbled most of what it sent. Messages to one board are
-  repeated and arrived all the same, but those to all boards were lost.
+  repeated and arrived all the same, but those to all boards were lost. Later the same XIAO garbled nearly everything at 19 as well,
+  and nothing at 11. For such a board, set `CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=11` in its `sdkconfig` and build again.

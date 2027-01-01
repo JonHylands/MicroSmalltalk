@@ -3,6 +3,7 @@
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 
@@ -118,7 +119,7 @@ FIXED = ["", " ", "1", "-", "-0", "0.0", "01", "1.", ".1", "1e5", "1E+5", "1e-5"
 def main():
     texts = FIXED + [a_text() for _ in range(TEXTS - len(FIXED))]
     source = ["ask := [:bytes | | t | t := String new: bytes size. 1 to: bytes size do: [:i | t at: i put: (bytes at: i) asCharacter]. "
-              "Transcript show: (String with: 1 asCharacter) , ([Json write: (Json read: t)] on: Error do: [:e | '!' , e description]) , (String with: 0 asCharacter)]. 0"]
+              "Transcript show: (String with: 1 asCharacter) , ([ | v | v := Json read: t. (Json write: v) , (String with: 2 asCharacter) , (Json writeLine: v)] on: Error do: [:e | '!' , e description]) , (String with: 0 asCharacter)]. 0"]
     for i in range(0, len(texts), PER_LINE):
         source.append(" ".join("ask value: #[" + " ".join(map(str, t.encode())) + "]." for t in texts[i:i + PER_LINE]) + " 0")
     run = subprocess.run([os.path.join(ROOT, "build/mst")], input="\n".join(source).encode() + b"\n", capture_output=True, timeout=100)
@@ -134,7 +135,10 @@ def main():
             good = want is Refused and answer.startswith("!line ")
         else:
             try:
-                good = want is not Refused and same(want, json.loads(answer, object_pairs_hook=an_object))
+                long, _, short = answer.partition("\2")
+                good = want is not Refused and all(same(want, json.loads(a, object_pairs_hook=an_object)) for a in (long, short))
+                # Only inside a string can there be a space
+                good = good and "\n" not in short and " " not in re.sub(r'"(\\.|[^"\\])*"', "", short)
             except ValueError:  # that is no JSON
                 good = False
         if not good:
